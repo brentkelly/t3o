@@ -168,6 +168,44 @@ it.effect("AC1: a child whose base did not move crosses into merge untouched", (
   ),
 );
 
+it.effect("a child whose pull request already merged is never sent back to sync its base", () => {
+  // Its own merge moved the base, so the recorded tip is always behind: bouncing it would loop
+  // review ↔ merge forever.
+  const merged: BoardCard = {
+    ...childCard(String(BOARD_SEED_STAGE_IDS.merge)),
+    pullRequest: {
+      number: 352,
+      url: "https://github.com/acme/repo/pull/352",
+      state: "merged",
+      title: "Child work",
+      headBranch: "board/card-child",
+      baseRef: "board/card-parent",
+      closedAt: "2026-01-02T00:00:00.000Z",
+      checkedAt: "2026-01-02T00:00:00.000Z",
+    },
+  };
+  return withGovernor(
+    {
+      board: {
+        cards: [makeBoardCard({ id: "card-parent", stage: "building", orderKey: "a" }), merged],
+        stepStates: [settledReviewStep("sha-before-sibling-merged")],
+        stepCompletions: [convergedRound],
+        nextCardNumberByProject: {},
+      },
+      settings: settings(),
+    },
+    ({ pumpDomain, board, decided }) =>
+      Effect.gen(function* () {
+        yield* pumpDomain(cardMoved(merged, "review", "merge", 1));
+        assert.notStrictEqual(
+          cardStage(yield* board, childId),
+          String(BOARD_SEED_STAGE_IDS.review),
+        );
+        assert.strictEqual(staleBaseNotes(yield* decided).length, 0);
+      }),
+  );
+});
+
 it.effect("D2: a top-level card is never intercepted — its base moving is trunk development", () =>
   withGovernor(
     {

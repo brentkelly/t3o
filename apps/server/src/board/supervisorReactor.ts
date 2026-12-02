@@ -4222,8 +4222,13 @@ const make = Effect.gen(function* () {
     const recorded = boardCardStepState(board, card.id)?.baseTipAtRoundStart ?? null;
     if (recorded === null) return false;
     const tip = yield* measureBaseTip(card);
-    if (tip === null) return false;
-    return tip !== recorded;
+    if (tip === null || tip === recorded) return false;
+    // A merged pull request has nothing left to rebase, and its own merge moved the base: holding
+    // it would loop review ↔ merge forever. Refreshed here, only once movement is seen, so the
+    // merged-done gate gets the merged state to settle on.
+    yield* refreshCardPullRequestLink(card);
+    const fresh = (yield* readCard(card.id)) ?? card;
+    return fresh.pullRequest?.state !== "merged";
   });
 
   /**
