@@ -1416,12 +1416,40 @@ describe("worktreeAtDone: kept worktrees are stripped (T3O-123)", () => {
             assert.deepEqual(calls, ["stop /tmp/wt/card-1", "strip"]);
             assert.include(
               cleanupNotes(yield* h.commands)[0],
-              "Stopped esbuild, node and sh, still running in the worktree on",
+              "Stopped esbuild, node and sh, which were still running in the worktree on",
             );
           }),
       );
     },
   );
+
+  it.effect("Check again during a finished card's stop answers busy", () => {
+    let check: Effect.Effect<unknown> = Effect.void;
+    const answers: Array<unknown> = [];
+    return withGovernor(
+      {
+        // Already Done in the read model, so Check again sees a finished card.
+        board: { nextCardNumberByProject: {}, cards: [doneCard()] },
+        settings: settings("keep"),
+        pullRequest: null,
+        workspaces: withWorktreeOps({
+          // The human clicks while the move into Done is stopping the card's processes.
+          stopWorktreeProcesses: () =>
+            (answers.length > 0
+              ? Effect.void
+              : Effect.asVoid(check.pipe(Effect.tap((a) => Effect.sync(() => answers.push(a)))))
+            ).pipe(Effect.as({ stopped: null, left: null })),
+          stripWorktree: () => Effect.succeed({ outcome: "skipped" } as const),
+        }),
+      },
+      (h) =>
+        Effect.gen(function* () {
+          check = Effect.flatMap(h.board, (board) => h.reactor.checkWorktree(board.cards[0]!.id));
+          yield* arriveInDone(h);
+          assert.deepEqual(answers, [{ outcome: "busy" }]);
+        }),
+    );
+  });
 
   it.effect("a routine sweep stops nothing", () => {
     const stops: Array<string> = [];

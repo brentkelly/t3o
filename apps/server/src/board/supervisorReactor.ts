@@ -8708,8 +8708,8 @@ const make = Effect.gen(function* () {
       yield* recordWorktreeCleanup(
         card.id,
         result.left === null
-          ? `Stopped ${result.stopped}, still running in the worktree on ${machine}`
-          : `Stopped ${result.stopped}, still running in the worktree on ${machine}; ${result.left} survived even a kill`,
+          ? `Stopped ${result.stopped}, which were still running in the worktree on ${machine}`
+          : `Stopped ${result.stopped}, which were still running in the worktree on ${machine}; ${result.left} survived even a kill`,
       );
     },
   );
@@ -8812,18 +8812,20 @@ const make = Effect.gen(function* () {
     const mode = (yield* boardSettings).lifecycle.worktreeAtDone;
     const key = String(card.id);
     if (reclaimingCards.has(key)) return { outcome: "busy" } satisfies BoardCardReclaimAttempt;
+    // Claimed before the first yield: a sweep or Check again arriving mid-stop answers busy.
+    reclaimingCards.add(key);
     const stillWanted = cardStillFinished(card, worktree.path);
     if (trigger === "finish") {
-      yield* stopFinishedCardProcesses(card, workspace, worktree.path, stillWanted);
+      yield* stopFinishedCardProcesses(card, workspace, worktree.path, stillWanted).pipe(
+        Effect.onError(() => Effect.sync(() => reclaimingCards.delete(key))),
+      );
     }
     if (mode === "keep") {
-      reclaimingCards.add(key);
       yield* stripKeptWorktree(card, workspace, worktree.path, trigger, stillWanted).pipe(
         Effect.ensuring(Effect.sync(() => reclaimingCards.delete(key))),
       );
       return { outcome: "kept-by-setting" } satisfies BoardCardReclaimAttempt;
     }
-    reclaimingCards.add(key);
     const forced =
       mode === "remove"
         ? yield* removeFinishedWorktree(
