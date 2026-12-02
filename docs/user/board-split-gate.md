@@ -39,7 +39,8 @@ branch usually inherits.
 
 ## Approving
 
-**Approve split** creates the children and makes the card a group, which moves to Ready. Planned
+**Approve split** creates the children and makes the card a group, which moves to Ready. Children keep
+the card's labels, except that a label named epic becomes feature on each child. Planned
 children land in Ready and build by themselves if the group has Auto-build on; children that still
 need planning go to Planning with Auto-plan on, Backlog otherwise. **Ask for changes** puts a reply in the planning thread's
 composer, so you can tell the agent what to change and it can propose again.
