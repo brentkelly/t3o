@@ -132,9 +132,11 @@ live("an interrupted pass stops what escaped a step that outlives its TERM (Linu
     if ((yield* HostProcess.Platform) !== "linux") return;
     const cwd = workdir();
     const started = NodePath.join(cwd, "started");
+    const gone = NodePath.join(cwd, "gone");
     // The step traps TERM, so it lives until the group's SIGKILL; until then the escapee is
-    // its child, and so a descendant of this process.
-    const command = `trap : TERM; setsid sh -c 'echo $$ > escaped; exec sleep 60' </dev/null >/dev/null 2>&1 & while [ ! -s escaped ]; do :; done; echo up > ${started}; while :; do sleep 1; done`;
+    // its child, and so a descendant of this process. The escapee records the TERM it gets.
+    const escapee = `trap "echo gone > ${gone}; exit 0" TERM; echo $$ > escaped; while :; do sleep 1; done`;
+    const command = `trap : TERM; setsid sh -c '${escapee}' </dev/null >/dev/null 2>&1 & while [ ! -s escaped ]; do :; done; echo up > ${started}; while :; do sleep 1; done`;
     const fiber = yield* runPass(
       request(cwd, [{ name: "Stubborn", command, timeoutMinutes: 5 }]),
       () => Effect.void,
@@ -142,21 +144,16 @@ live("an interrupted pass stops what escaped a step that outlives its TERM (Linu
     yield* awaitFile(started);
     const escaped = Number(NodeFS.readFileSync(NodePath.join(cwd, "escaped"), "utf8"));
     yield* Fiber.interrupt(fiber);
-    const alive = () => {
-      try {
-        process.kill(escaped, 0);
-        return true;
-      } catch {
-        return false;
-      }
-    };
-    // No event marks another process's death; bounded well past the kill grace and drain.
-    for (let waited = 0; alive() && waited < 15_000; waited += 100) {
-      yield* Effect.sleep(100);
-    }
-    const survived = alive();
-    if (survived) process.kill(escaped, "SIGKILL");
-    assert.isFalse(survived);
+    yield* awaitFile(gone).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          try {
+            process.kill(escaped, "SIGKILL");
+          } catch {}
+        }),
+      ),
+    );
+    assert.strictEqual(NodeFS.readFileSync(gone, "utf8").trim(), "gone");
   }),
 );
 

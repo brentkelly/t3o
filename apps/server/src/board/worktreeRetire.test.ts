@@ -23,6 +23,7 @@ import {
   parseLsofProcesses,
   parseProcStat,
   retireRemovedThreadWorktree,
+  stopStrayProcesses,
   survivorReason,
   WorktreeRetirer,
   type ProcFs,
@@ -739,6 +740,46 @@ describe("stopAll (a finished card)", () => {
       );
       assert.deepStrictEqual(result, { stopped: null, left: null });
       assert.isFalse(events.some((event) => event.startsWith("SIG")));
+    }),
+  );
+});
+
+describe("stopStrayProcesses", () => {
+  it.live("TERMs every stray, then KILLs only the original ones still there after the grace", () =>
+    Effect.gen(function* () {
+      const signals: Array<string> = [];
+      let calls = 0;
+      const result = yield* stopStrayProcesses("/wt/card", 0, {
+        // Later scans: 2 exited on TERM, 1 holds on, 3 is new and was never seen as a stray.
+        find: async () =>
+          (calls += 1) === 1
+            ? [
+                { pid: 1, name: "node" },
+                { pid: 2, name: "esbuild" },
+              ]
+            : [
+                { pid: 1, name: "node" },
+                { pid: 3, name: "sh" },
+              ],
+        signal: (pid, signal) => Effect.sync(() => void signals.push(`${signal}:${pid}`)),
+        graceMs: 400,
+      });
+      assert.strictEqual(result, "esbuild and node");
+      assert.deepStrictEqual(signals, ["SIGTERM:1", "SIGTERM:2", "SIGKILL:1"]);
+      assert.isAbove(calls, 2);
+    }),
+  );
+
+  it.live("a stray gone within the grace gets no SIGKILL", () =>
+    Effect.gen(function* () {
+      const signals: Array<string> = [];
+      let calls = 0;
+      yield* stopStrayProcesses("/wt/card", 0, {
+        find: async () => ((calls += 1) === 1 ? [{ pid: 7, name: "node" }] : []),
+        signal: (pid, signal) => Effect.sync(() => void signals.push(`${signal}:${pid}`)),
+        graceMs: 400,
+      });
+      assert.deepStrictEqual(signals, ["SIGTERM:7"]);
     }),
   );
 });
