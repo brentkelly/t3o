@@ -7,6 +7,7 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import type {
+  RepositoryIdentity,
   ProjectId,
   PullRequestDetail,
   PullRequestInvalidateInput,
@@ -17,10 +18,13 @@ import {
   GitCommandError,
   PullRequestOperationError,
   PullRequestUnavailableError,
+  SourceControlProviderError,
   SourceControlProviderKind,
 } from "@t3tools/contracts";
 
+import type { GitBranchPullRequest } from "../git/GitManager.ts";
 import * as BoardPullRequestGateway from "./BoardPullRequestGateway.ts";
+import { BoardForgeRecognition, type BoardRecognisedForge } from "./ports/BoardForgeRecognition.ts";
 import { BoardGitStatus } from "./ports/BoardGitStatus.ts";
 import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
@@ -119,8 +123,22 @@ function makeGateway(
     readonly originUrl?: string;
     /** The first `remote.origin.url` read fails, as a spawn error would. */
     readonly originReadFailsOnce?: boolean;
+    /** What each branch lookup finds, read afresh. */
+    readonly findOf?: () => GitBranchPullRequest | null;
+    /** What the remote is recognised as, read afresh; an Error fails the recognition. */
+    readonly forgeOf?: () => BoardRecognisedForge | null | Error;
+    /** Run by a project refresh: a repaired login takes effect here. */
+    readonly onRefresh?: () => void;
+    /** While true, every pull-request operation is refused before the host is asked. */
+    readonly unsupported?: () => boolean;
+    readonly identityOf?: () => RepositoryIdentity | null;
   } = {},
 ) {
+  const refuseUnsupported = Effect.suspend(() =>
+    options.unsupported?.() === true
+      ? Effect.fail(new PullRequestUnavailableError({ reason: "provider-unsupported" }))
+      : Effect.void,
+  );
   const calls: string[] = [];
   const configReads: string[] = [];
   const layer = BoardPullRequestGateway.layer.pipe(
@@ -130,13 +148,38 @@ function makeGateway(
           branchPullRequest: (input) =>
             Effect.sync(() => {
               calls.push(`branchPullRequest:${input.cwd}:${input.branch}`);
-              return null;
+              return options.findOf?.() ?? null;
             }),
           invalidateStatus: (cwd) =>
             Effect.sync(() => {
               calls.push(`invalidateStatus:${cwd}`);
             }),
         }),
+        Layer.succeed(
+          BoardForgeRecognition,
+          BoardForgeRecognition.of({
+            recognise: ({ cwd }) =>
+              Effect.suspend(() => {
+                calls.push(`recognise:${cwd}`);
+                const forge = options.forgeOf?.() ?? null;
+                return forge instanceof Error
+                  ? Effect.fail(
+                      new SourceControlProviderError({
+                        provider: SourceControlProviderKind.make("unknown"),
+                        operation: "detectProvider",
+                        cwd,
+                        detail: forge.message,
+                      }),
+                    )
+                  : Effect.succeed(forge);
+              }),
+            refreshProject: (workspaceRoot) =>
+              Effect.sync(() => {
+                calls.push(`refreshProject:${workspaceRoot}`);
+                options.onRefresh?.();
+              }),
+          }),
+        ),
         Layer.mock(GitVcsDriver.GitVcsDriver)({
           readConfigValue: (cwd, key) =>
             Effect.suspend(() => {
@@ -160,14 +203,16 @@ function makeGateway(
           ThreadGateway,
           inertThreadGateway({
             project: (projectId) =>
-              Effect.succeed(
-                projectId === PROJECT
-                  ? project(
-                      options.repository === undefined
-                        ? "brentkelly/t3code-orchestrator"
-                        : options.repository,
-                    )
-                  : null,
+              Effect.sync(() =>
+                projectId !== PROJECT
+                  ? null
+                  : options.identityOf !== undefined
+                    ? { ...project(null), repositoryIdentity: options.identityOf() }
+                    : project(
+                        options.repository === undefined
+                          ? "brentkelly/t3code-orchestrator"
+                          : options.repository,
+                      ),
               ),
           }),
         ),
@@ -183,7 +228,7 @@ function makeGateway(
               return options.runActionFails === true
                 ? Effect.fail(hostRefusal())
                 : Effect.undefined;
-            }),
+            }).pipe(Effect.tap(() => refuseUnsupported)),
           invalidate: (input: PullRequestInvalidateInput) =>
             Effect.sync(() => {
               calls.push(
@@ -197,32 +242,40 @@ function makeGateway(
               );
             }),
           detail: (input: PullRequestRef) =>
-            Effect.sync(() => {
-              calls.push(
-                `detail:${hostOf(input)}${input.repository}:${input.number}:allowStale=${input.allowStale}`,
-              );
-              return options.detail ?? detail();
-            }),
+            refuseUnsupported.pipe(
+              Effect.andThen(
+                Effect.sync(() => {
+                  calls.push(
+                    `detail:${hostOf(input)}${input.repository}:${input.number}:allowStale=${input.allowStale}`,
+                  );
+                  return options.detail ?? detail();
+                }),
+              ),
+            ),
           summary: (input: PullRequestRef) =>
-            Effect.sync(() => {
-              calls.push(
-                `summary:${hostOf(input)}${input.repository}:${input.number}:allowStale=${input.allowStale}`,
-              );
-              const current = options.detail ?? detail();
-              return {
-                provider: current.provider,
-                projectId: current.projectId,
-                repository: current.repository,
-                number: current.number,
-                title: current.title,
-                url: current.url,
-                state: current.state,
-                ...(current.isDraft === true ? { isDraft: true } : {}),
-                headBranch: current.headBranch,
-                baseBranch: current.baseBranch,
-                updatedAt: current.updatedAt,
-              };
-            }),
+            refuseUnsupported.pipe(
+              Effect.andThen(
+                Effect.sync(() => {
+                  calls.push(
+                    `summary:${hostOf(input)}${input.repository}:${input.number}:allowStale=${input.allowStale}`,
+                  );
+                  const current = options.detail ?? detail();
+                  return {
+                    provider: current.provider,
+                    projectId: current.projectId,
+                    repository: current.repository,
+                    number: current.number,
+                    title: current.title,
+                    url: current.url,
+                    state: current.state,
+                    ...(current.isDraft === true ? { isDraft: true } : {}),
+                    headBranch: current.headBranch,
+                    baseBranch: current.baseBranch,
+                    updatedAt: current.updatedAt,
+                  };
+                }),
+              ),
+            ),
         }),
       ),
     ),
@@ -243,6 +296,7 @@ describe("BoardPullRequestGateway.find", () => {
       assert.deepStrictEqual(calls, [
         "invalidateStatus:/repo",
         "branchPullRequest:/repo:board/t3o-47",
+        "recognise:/repo",
       ]);
       assert.equal(found, null);
     }).pipe(Effect.provide(layer));
@@ -257,7 +311,9 @@ describe("BoardPullRequestGateway.find", () => {
 
       assert.deepStrictEqual(calls, [
         "branchPullRequest:/repo:board/t3o-47",
+        "recognise:/repo",
         "branchPullRequest:/repo:board/t3o-47",
+        "recognise:/repo",
       ]);
     }).pipe(Effect.provide(layer));
   });
@@ -667,4 +723,233 @@ describe("BoardPullRequestGateway in a fork (T3O-24)", () => {
       assert.deepStrictEqual(calls, ["runAction:brentkelly/t3code-orchestrator:110:merge:squash"]);
     }).pipe(Effect.provide(layer));
   });
+});
+
+// Upstream answers a host no forge claims with an empty list, which must never
+// read as "this branch has no pull request" (T3O-148).
+describe("BoardPullRequestGateway on an unrecognised forge (T3O-148)", () => {
+  const kind = SourceControlProviderKind.make;
+  const HOST = "git-back.example.test";
+  const unknown: BoardRecognisedForge = { kind: kind("unknown"), host: HOST };
+  const forgejo: BoardRecognisedForge = { kind: kind("forgejo"), host: HOST };
+  const found = {
+    number: 3855,
+    title: "A change",
+    url: "https://git.example.test/team/repo/pulls/3855",
+    baseRef: "main",
+    headRef: "board/yi-257",
+    state: "open" as const,
+    repositoryKey: null,
+    updatedAt: null,
+  };
+  const find = { cwd: "/worktree", branch: "board/yi-257" };
+
+  it.effect("fails a lookup that found nothing, naming the host and not the remote URL", () => {
+    const { layer, calls } = makeGateway({ forgeOf: () => unknown });
+    return Effect.gen(function* () {
+      const gateway = yield* BoardPullRequestGateway.BoardPullRequestGateway;
+      const error = yield* Effect.flip(gateway.find(find));
+      assert.strictEqual(error.detail, BoardPullRequestGateway.boardUnrecognisedForgeDetail(HOST));
+      assert.include(error.detail, `couldn't identify ${HOST} as a forge`);
+      assert.notInclude(error.detail, "://");
+      // Unforced: polled lookups never re-ask the forge CLIs.
+      assert.deepStrictEqual(calls, [
+        "branchPullRequest:/worktree:board/yi-257",
+        "recognise:/worktree",
+      ]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect.each([
+    ["a recognised forge", forgejo],
+    ["no remote", null],
+  ] as const)("leaves a genuine none on %s a none", ([, forge]) => {
+    const { layer, calls } = makeGateway({ forgeOf: () => forge });
+    return Effect.gen(function* () {
+      const gateway = yield* BoardPullRequestGateway.BoardPullRequestGateway;
+      assert.isNull(yield* gateway.find({ ...find, force: true }));
+      assert.notInclude(calls.join(), "refreshProject");
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("fails with the recognition's own words when it cannot answer", () => {
+    const { layer } = makeGateway({ forgeOf: () => new Error("git remote failed") });
+    return Effect.gen(function* () {
+      const gateway = yield* BoardPullRequestGateway.BoardPullRequestGateway;
+      assert.strictEqual((yield* Effect.flip(gateway.find(find))).detail, "git remote failed");
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("does no extra work for a lookup that finds one", () => {
+    const { layer, calls } = makeGateway({ findOf: () => found, forgeOf: () => unknown });
+    return Effect.gen(function* () {
+      const gateway = yield* BoardPullRequestGateway.BoardPullRequestGateway;
+      assert.strictEqual((yield* gateway.find(find))?.number, 3855);
+      assert.deepStrictEqual(calls, ["branchPullRequest:/worktree:board/yi-257"]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("a forced lookup notices a repaired login, and merge and mergeState follow", () => {
+    let repaired = false;
+    const { layer, calls } = makeGateway({
+      findOf: () => (repaired ? found : null),
+      forgeOf: () => (repaired ? forgejo : unknown),
+      onRefresh: () => {
+        repaired = true;
+      },
+      unsupported: () => !repaired,
+    });
+    return Effect.gen(function* () {
+      const gateway = yield* BoardPullRequestGateway.BoardPullRequestGateway;
+      const result = yield* gateway.find({ ...find, force: true, workspaceRoot: "/repo" });
+      assert.strictEqual(result?.number, 3855);
+      assert.deepStrictEqual(calls, [
+        "invalidateStatus:/worktree",
+        "branchPullRequest:/worktree:board/yi-257",
+        "recognise:/worktree",
+        "refreshProject:/repo",
+        "invalidateStatus:/worktree",
+        "branchPullRequest:/worktree:board/yi-257",
+      ]);
+      yield* gateway.merge({ projectId: PROJECT, number: 110, method: "squash" });
+      yield* gateway.mergeState({ projectId: PROJECT, number: 110 });
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("a forced lookup that finds nothing on the repaired host is a genuine none", () => {
+    let repaired = false;
+    const { layer } = makeGateway({
+      forgeOf: () => (repaired ? forgejo : unknown),
+      onRefresh: () => {
+        repaired = true;
+      },
+    });
+    return Effect.gen(function* () {
+      const gateway = yield* BoardPullRequestGateway.BoardPullRequestGateway;
+      assert.isNull(yield* gateway.find({ ...find, force: true }));
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("a forced lookup refreshes once, then reports the host still unknown", () => {
+    const { layer, calls } = makeGateway({ forgeOf: () => unknown });
+    return Effect.gen(function* () {
+      const gateway = yield* BoardPullRequestGateway.BoardPullRequestGateway;
+      const error = yield* Effect.flip(gateway.find({ ...find, force: true }));
+      assert.include(error.detail, HOST);
+      assert.lengthOf(
+        calls.filter((call) => call.startsWith("refreshProject")),
+        1,
+      );
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("get explains an unsupported host only when no forge claims it", () =>
+    Effect.gen(function* () {
+      const read = (forge: BoardRecognisedForge | null) => {
+        const { layer } = makeGateway({ forgeOf: () => forge, unsupported: () => true });
+        return Effect.gen(function* () {
+          const gateway = yield* BoardPullRequestGateway.BoardPullRequestGateway;
+          return (yield* Effect.flip(gateway.get({ projectId: PROJECT, number: 110 }))).detail;
+        }).pipe(Effect.provide(layer));
+      };
+      assert.strictEqual(
+        yield* read(unknown),
+        BoardPullRequestGateway.boardUnrecognisedForgeDetail(HOST),
+      );
+      assert.notInclude(yield* read(forgejo), HOST);
+      assert.include(yield* read(null), "cannot be browsed");
+    }),
+  );
+
+  it.effect("an unforced get never refreshes", () => {
+    const { layer, calls } = makeGateway({ forgeOf: () => unknown, unsupported: () => true });
+    return Effect.gen(function* () {
+      const gateway = yield* BoardPullRequestGateway.BoardPullRequestGateway;
+      yield* Effect.flip(gateway.get({ projectId: PROJECT, number: 110 }));
+      assert.notInclude(calls.join(), "refreshProject");
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("a forced get re-addresses its retry when the refresh changes the host", () => {
+    let repaired = false;
+    const { layer, calls } = makeGateway({
+      originUrl: "http://git.example.test:3000/team/repo.git",
+      forgeOf: () => (repaired ? forgejo : unknown),
+      unsupported: () => !repaired,
+      onRefresh: () => {
+        repaired = true;
+      },
+      identityOf: () => ({
+        canonicalKey: "git.example.test/upstream/repo",
+        locator: {
+          source: "git-remote",
+          remoteName: "upstream",
+          remoteUrl: "http://git.example.test:3000/upstream/repo.git",
+        },
+        provider: kind(repaired ? "forgejo" : "unknown"),
+        displayName: "upstream/repo",
+      }),
+    });
+    return Effect.gen(function* () {
+      const gateway = yield* BoardPullRequestGateway.BoardPullRequestGateway;
+      yield* gateway.get({ projectId: PROJECT, number: 7, force: true });
+      const invalidated = calls.filter((call) => call.startsWith("invalidate:"));
+      assert.lengthOf(invalidated, 2);
+      assert.notStrictEqual(invalidated[0], invalidated[1]);
+      assert.include(calls.at(-1), "summary:host=git.example.test:3000:team/repo:7");
+      assert.include(calls, "refreshProject:/repo");
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("merge retries once after a refresh, then explains the host", () => {
+    const { layer, calls } = makeGateway({ forgeOf: () => unknown, unsupported: () => true });
+    return Effect.gen(function* () {
+      const gateway = yield* BoardPullRequestGateway.BoardPullRequestGateway;
+      const error = yield* Effect.flip(
+        gateway.merge({ projectId: PROJECT, number: 110, method: "squash" }),
+      );
+      assert.include(error.detail, HOST);
+      assert.strictEqual(error.refusal, "unavailable");
+      assert.lengthOf(
+        calls.filter((call) => call.startsWith("runAction")),
+        2,
+      );
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("merge recovers on its second attempt", () => {
+    let repaired = false;
+    const { layer, calls } = makeGateway({
+      unsupported: () => !repaired,
+      onRefresh: () => {
+        repaired = true;
+      },
+    });
+    return Effect.gen(function* () {
+      const gateway = yield* BoardPullRequestGateway.BoardPullRequestGateway;
+      yield* gateway.merge({ projectId: PROJECT, number: 110, method: "squash" });
+      assert.lengthOf(
+        calls.filter((call) => call.startsWith("runAction")),
+        2,
+      );
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("merge never retries a host refusal, and mergeState never refreshes", () =>
+    Effect.gen(function* () {
+      const refused = makeGateway({ runActionFails: true, forgeOf: () => unknown });
+      yield* Effect.gen(function* () {
+        const gateway = yield* BoardPullRequestGateway.BoardPullRequestGateway;
+        yield* Effect.flip(gateway.merge({ projectId: PROJECT, number: 110, method: "squash" }));
+      }).pipe(Effect.provide(refused.layer));
+      assert.lengthOf(refused.calls, 1);
+
+      const polled = makeGateway({ unsupported: () => true, forgeOf: () => unknown });
+      yield* Effect.gen(function* () {
+        const gateway = yield* BoardPullRequestGateway.BoardPullRequestGateway;
+        yield* Effect.flip(gateway.mergeState({ projectId: PROJECT, number: 110 }));
+      }).pipe(Effect.provide(polled.layer));
+      assert.notInclude(polled.calls.join(), "refreshProject");
+    }),
+  );
 });

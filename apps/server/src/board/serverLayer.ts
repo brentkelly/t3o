@@ -27,6 +27,7 @@ import {
 } from "./schedules/WorkerScheduleRuns.ts";
 import { BoardSetupScriptRunnerLive } from "./ports/BoardSetupScriptRunner.live.ts";
 import { BoardTerminalsLive } from "./ports/BoardTerminals.live.ts";
+import { BoardForgeRecognitionLive } from "./ports/BoardForgeRecognition.live.ts";
 import { BoardGitStatusLive } from "./ports/BoardGitStatus.live.ts";
 import { BoardUsagePricingLive } from "./ports/BoardUsagePricing.live.ts";
 import { BoardUsageRecorder, BoardUsageRecorderLive } from "./usage/BoardUsageRecorder.ts";
@@ -116,7 +117,11 @@ export const BoardServerLive = BoardMcpRelayClientLive.pipe(
   // the card is placed on, read off the board's engine.
   Layer.provideMerge(BoardWorkspacesLive),
   Layer.provideMerge(BoardRuntimeLive),
-  Layer.provideMerge(BoardPullRequestGatewayLive.pipe(Layer.provide(BoardGitStatusLive))),
+  Layer.provideMerge(
+    BoardPullRequestGatewayLive.pipe(
+      Layer.provide(Layer.mergeAll(BoardGitStatusLive, BoardForgeRecognitionLive)),
+    ),
+  ),
   Layer.provideMerge(WorktreeRetirerLive.pipe(Layer.provide(BoardTerminalsLive))),
   Layer.provideMerge(BoardThreadsLive),
   // A board that cannot build is a server that cannot start; nothing upstream

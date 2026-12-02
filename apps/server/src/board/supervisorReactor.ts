@@ -397,7 +397,8 @@ export type BoardMergeAttemptResult =
       readonly permanent?: boolean;
     }
   | { readonly outcome: "not-open"; readonly state: "closed" | "merged" }
-  | { readonly outcome: "no-pull-request" }
+  /** T3o: `detail` says why, when the pull request could not be looked up (T3O-148). */
+  | { readonly outcome: "no-pull-request"; readonly detail?: string }
   | { readonly outcome: "no-workspace" }
   /** The card is not in the merge-role stage. The button only renders there,
       so this is a client that called the RPC without one. */
@@ -708,6 +709,15 @@ type SupervisorInput =
       readonly index: number;
       readonly probe: ForgeProbe;
     }
+  // T3o: a forge-checks step with no open pull request looked one up; `failure` is why it
+  // couldn't, null when the forge answered (T3O-148).
+  | {
+      readonly source: "forge-lookup";
+      readonly cardId: BoardCardId;
+      readonly runId: string;
+      readonly index: number;
+      readonly failure: string | null;
+    }
   // T3o (T3O-130): a human skipped running step `index`, or (`reached`) a step marked to
   // skip started. `token` is the launch it was seen on; null for agent and forge steps.
   | {
@@ -727,6 +737,9 @@ interface ForgeProbe {
   readonly state: BoardMergeState | null;
   readonly failure: string | undefined;
 }
+
+/** A forge's own words, ended so another sentence can follow. */
+const asSentence = (text: string) => (/[.!?]$/.test(text.trim()) ? text.trim() : `${text.trim()}.`);
 
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 
@@ -5332,6 +5345,8 @@ const make = Effect.gen(function* () {
       lastKey: string;
       /** A forge read is out: one at a time per card, so a slow forge cannot stack polls. */
       probing?: boolean;
+      /** T3o: the step's one look for a pull request the card lacks was spent (T3O-148). */
+      lookedUp?: boolean;
     }
   >();
 
@@ -5720,6 +5735,53 @@ const make = Effect.gen(function* () {
     ),
   );
 
+  /** Run one forge read for a step off the serial queue. `read` enqueues its own answer. */
+  const forkForgeRead = Effect.fn("board-supervisor-forkForgeRead")(function* <E>(
+    entry: { probing?: boolean },
+    read: Effect.Effect<void, E>,
+  ) {
+    entry.probing = true;
+    const done = yield* Deferred.make<void>();
+    forgeProbesInFlight.add(done);
+    yield* read.pipe(
+      Effect.onExit((exit) =>
+        Effect.sync(() => {
+          if (exit._tag === "Failure") entry.probing = false;
+        }),
+      ),
+      Effect.ensuring(
+        Effect.suspend(() => {
+          forgeProbesInFlight.delete(done);
+          return Deferred.succeed(done, undefined);
+        }),
+      ),
+      Effect.ignoreCause,
+      FiberSet.run(forgeProbeFibers, { startImmediately: false }),
+    );
+  });
+
+  /** A forced pull request refresh, bounded. Answers why it failed, or null once the forge
+      answered, whatever it said: the caller re-reads the card. */
+  const lookUpCardPullRequest = (card: BoardCard): Effect.Effect<string | null> =>
+    Effect.suspend(() => refreshCardPullRequestLink(card, { force: true })).pipe(
+      Effect.map((outcome) => (outcome.outcome === "lookup-failed" ? outcome.detail : null)),
+      Effect.timeoutOrElse({
+        duration: FORGE_PROBE_TIMEOUT,
+        orElse: () => Effect.succeed("The forge did not answer within 2 minutes."),
+      }),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("board supervisor: forced pull request lookup failed", {
+          cardId: card.id,
+          cause: Cause.pretty(cause),
+        }).pipe(Effect.as("The pull request lookup failed unexpectedly.")),
+      ),
+    );
+
+  const forgeStepNoPullRequestReason = (stepName: string, failure: string | null) =>
+    failure === null
+      ? `${stepName} waits on the pull request's checks, but the card has no open pull request. Open one, then Retry CI, or Skip CI.`
+      : `${stepName} waits on the pull request's checks, but the pull request could not be looked up: ${asSentence(failure)} Fix that, then Retry CI, or Skip CI.`;
+
   /**
    * Start reading one card's forge checks. A draft pull request is marked ready first, since
    * draft-gated workflows never run. The read itself runs on its own fiber, off the serial
@@ -5748,53 +5810,80 @@ const make = Effect.gen(function* () {
         forgeSteps.delete(String(cardId));
         return;
       }
+      const runId = entry.runId;
+      const index = entry.index;
       if (card.pullRequest === null || card.pullRequest.state !== "open") {
-        yield* holdCiPass(
-          card,
-          entry.runId,
-          `${step.name} waits on the pull request's checks, but the card has no open pull request. Open one, then Retry CI, or Skip CI.`,
-        );
+        if (entry.lookedUp !== true) {
+          // Forced: a stale cached "none" must not become the genuine-none hold.
+          entry.lookedUp = true;
+          yield* forkForgeRead(
+            entry,
+            lookUpCardPullRequest(card).pipe(
+              Effect.flatMap((failure) =>
+                worker.enqueue({ source: "forge-lookup", cardId, runId, index, failure }),
+              ),
+            ),
+          );
+          return;
+        }
+        yield* holdCiPass(card, runId, forgeStepNoPullRequestReason(step.name, null));
         return;
       }
       if (!entry.readied) {
         entry.readied = true;
         yield* markCardPullRequestReady(card, { forMerge: true });
       }
-      entry.probing = true;
-      const done = yield* Deferred.make<void>();
-      forgeProbesInFlight.add(done);
-      const runId = entry.runId;
-      const index = entry.index;
-      yield* probeMergeState(card).pipe(
-        // A forge that never answers counts as a failed read, so the step's own limits still apply.
-        Effect.timeoutOrElse({
-          duration: FORGE_PROBE_TIMEOUT,
-          orElse: () =>
-            Effect.succeed<ForgeProbe>({
-              state: null,
-              failure: "the forge did not answer within 2 minutes",
-            }),
-        }),
-        Effect.flatMap((probe) =>
-          worker.enqueue({ source: "forge-probe", cardId, runId, index, probe }),
-        ),
-        Effect.onExit((exit) =>
-          Effect.sync(() => {
-            if (exit._tag === "Failure") entry.probing = false;
+      yield* forkForgeRead(
+        entry,
+        probeMergeState(card).pipe(
+          // A forge that never answers counts as a failed read, so the step's own limits still apply.
+          Effect.timeoutOrElse({
+            duration: FORGE_PROBE_TIMEOUT,
+            orElse: () =>
+              Effect.succeed<ForgeProbe>({
+                state: null,
+                failure: "the forge did not answer within 2 minutes",
+              }),
           }),
+          Effect.flatMap((probe) =>
+            worker.enqueue({ source: "forge-probe", cardId, runId, index, probe }),
+          ),
         ),
-        Effect.ensuring(
-          Effect.suspend(() => {
-            forgeProbesInFlight.delete(done);
-            return Deferred.succeed(done, undefined);
-          }),
-        ),
-        Effect.ignoreCause,
-        FiberSet.run(forgeProbeFibers, { startImmediately: false }),
       );
     },
     Effect.catchCause((cause) =>
       Effect.logWarning("board supervisor: forge check poll failed", {
+        cause: Cause.pretty(cause),
+      }),
+    ),
+  );
+
+  /** Act on a forge step's look for a pull request: poll it, or hold with why there is none. */
+  const settleCiForgeLookup = Effect.fn("board-supervisor-settleCiForgeLookup")(
+    function* (cardId: BoardCardId, runId: string, index: number, failure: string | null) {
+      const entry = forgeSteps.get(String(cardId));
+      if (entry === undefined || entry.runId !== runId || entry.index !== index) return;
+      entry.probing = false;
+      const card = yield* readCard(cardId);
+      if (card === null || !isCiPassLive(card, runId)) {
+        forgeSteps.delete(String(cardId));
+        return;
+      }
+      // With a pull request the poll readies and probes it; with none it holds for a genuine none.
+      if (card.pullRequest?.state === "open" || failure === null) {
+        yield* pollCiForgeStep(cardId);
+        return;
+      }
+      const { steps } = yield* ciPassSnapshot(card.id, runId);
+      const step = steps?.[index];
+      if (step === undefined) {
+        forgeSteps.delete(String(cardId));
+        return;
+      }
+      yield* holdCiPass(card, runId, forgeStepNoPullRequestReason(step.name, failure));
+    },
+    Effect.catchCause((cause) =>
+      Effect.logWarning("board supervisor: forge step lookup failed", {
         cause: Cause.pretty(cause),
       }),
     ),
@@ -6663,6 +6752,22 @@ const make = Effect.gen(function* () {
    * the count is kept. Refused while the project's CI is off.
    */
   const retryCi = Effect.fn("board-supervisor-retryCi")(function* (cardId: BoardCardId) {
+    const before = yield* retryableCiCard(cardId);
+    if (before.card === undefined) return before;
+    // A signed-in forge can now show a pull request the held pass never saw. The answer is not
+    // needed: CI without a forge step must still retry.
+    yield* lookUpCardPullRequest(before.card);
+    const after = yield* retryableCiCard(cardId);
+    if (after.card === undefined) return after;
+    const { card } = after;
+    yield* startCiPass(card.id, { fixThreadId: null, fresh: card.ci?.phase === "stopped" });
+    return { outcome: "retried" } as const;
+  });
+
+  /** The card Retry CI would restart, or why it can't. */
+  const retryableCiCard = Effect.fn("board-supervisor-retryableCiCard")(function* (
+    cardId: BoardCardId,
+  ) {
     const board = yield* readBoard;
     const card = board.cards.find((candidate) => candidate.id === cardId);
     if (card === undefined || card.archivedAt !== null) return { outcome: "unknown-card" } as const;
@@ -6677,8 +6782,7 @@ const make = Effect.gen(function* () {
     ) {
       return { outcome: "running" } as const;
     }
-    yield* startCiPass(card.id, { fixThreadId: null, fresh: card.ci?.phase === "stopped" });
-    return { outcome: "retried" } as const;
+    return { card };
   });
 
   /**
@@ -7269,7 +7373,9 @@ const make = Effect.gen(function* () {
       outcome.outcome === "not-open"
         ? `Its pull request is ${outcome.state}, so there was nothing to merge.`
         : outcome.outcome === "no-pull-request"
-          ? "It has no pull request to merge. Auto-merge tries again once one is linked."
+          ? outcome.detail === undefined
+            ? "It has no pull request to merge. Auto-merge tries again once one is linked."
+            : `It has no pull request to merge: ${asSentence(outcome.detail)} Auto-merge tries again once one is linked.`
           : outcome.outcome === "no-workspace"
             ? "Its project has no checkout on this machine to merge from."
             : outcome.outcome === "refused" && outcome.permanent === true
@@ -8240,30 +8346,36 @@ const make = Effect.gen(function* () {
 
       // A failure carries the forge's words out: "there is none" and "could not look" are
       // different answers. Neither branch below records anything.
-      const found = yield* workspace
-        .pullRequestByBranch({
-          branch: worktree.branch,
-          worktreePath: worktree.path,
-          force: options?.force === true,
-        })
-        .pipe(
-          Effect.catch((error) =>
-            Effect.logDebug("board supervisor: pull request lookup failed; keeping last known", {
-              cardId: card.id,
-              branch: worktree.branch,
-              detail: error.detail,
-            }).pipe(Effect.as({ failure: error.detail } as const)),
-          ),
-          Effect.catchCause((cause) =>
-            Effect.logDebug("board supervisor: pull request lookup died; keeping last known", {
-              cardId: card.id,
-              branch: worktree.branch,
-              cause: Cause.pretty(cause),
-            }).pipe(
-              Effect.as({ failure: "The pull request lookup failed unexpectedly." } as const),
+      const lookUpByBranch = (force: boolean) =>
+        workspace
+          .pullRequestByBranch({ branch: worktree.branch, worktreePath: worktree.path, force })
+          .pipe(
+            Effect.catch((error) =>
+              Effect.logDebug("board supervisor: pull request lookup failed; keeping last known", {
+                cardId: card.id,
+                branch: worktree.branch,
+                detail: error.detail,
+              }).pipe(Effect.as({ failure: error.detail } as const)),
             ),
-          ),
-        );
+            Effect.catchCause((cause) =>
+              Effect.logDebug("board supervisor: pull request lookup died; keeping last known", {
+                cardId: card.id,
+                branch: worktree.branch,
+                cause: Cause.pretty(cause),
+              }).pipe(
+                Effect.as({ failure: "The pull request lookup failed unexpectedly." } as const),
+              ),
+            ),
+          );
+      let found = yield* lookUpByBranch(options?.force === true);
+      if (found === null && options?.force !== true) {
+        // An unrecognised host's empty answer stays cached for minutes after it recovers, so a
+        // cached none never clears an open link: ask the forge first (T3O-148).
+        const held = ((yield* readCard(card.id)) ?? card).pullRequest;
+        if (held !== null && held.state === "open" && held.linked !== true) {
+          found = yield* lookUpByBranch(true);
+        }
+      }
       if (found !== null && "failure" in found) {
         return { outcome: "lookup-failed", detail: found.failure } as const;
       }
@@ -10001,11 +10113,15 @@ const make = Effect.gen(function* () {
 
     // A cached re-check (2-minute TTL): it narrows the staleness window, not closes it. Acting on a
     // stale `open` costs a refused merge, never a wrong one, because the forge decides.
-    yield* refreshCardPullRequest(card);
+    const refreshed = yield* refreshCardPullRequest(card);
     const fresh = (yield* readCard(cardId)) ?? card;
 
     const pullRequest = fresh.pullRequest;
-    if (pullRequest === null) return { outcome: "no-pull-request" } as const;
+    if (pullRequest === null) {
+      return refreshed.outcome === "lookup-failed" && refreshed.detail.length > 0
+        ? ({ outcome: "no-pull-request", detail: refreshed.detail } as const)
+        : ({ outcome: "no-pull-request" } as const);
+    }
     if (pullRequest.state !== "open") {
       return { outcome: "not-open" as const, state: pullRequest.state };
     }
@@ -14593,6 +14709,8 @@ const make = Effect.gen(function* () {
         return handleCiPassFinished(input.finished);
       case "forge-probe":
         return settleCiForgeProbe(input.cardId, input.runId, input.index, input.probe);
+      case "forge-lookup":
+        return settleCiForgeLookup(input.cardId, input.runId, input.index, input.failure);
       case "ci-skip":
         return handleCiStepSkip(input);
       case "workers":

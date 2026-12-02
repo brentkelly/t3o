@@ -8,11 +8,12 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import type {
-  ProjectId,
-  PullRequestMergeMethod,
-  PullRequestSummary,
-  VcsStatusChangeRequest,
+import {
+  type ProjectId,
+  type PullRequestMergeMethod,
+  type PullRequestSummary,
+  PullRequestUnavailableError,
+  type VcsStatusChangeRequest,
 } from "@t3tools/contracts";
 
 import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
@@ -20,6 +21,7 @@ import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { boardMergeStateOf, type BoardMergeState } from "./boardMergeState.ts";
 import { boardRepositoryOf, type BoardRepository } from "./boardRepository.ts";
+import { BoardForgeRecognition } from "./ports/BoardForgeRecognition.ts";
 import { BoardGitStatus } from "./ports/BoardGitStatus.ts";
 import { ThreadGateway } from "./ThreadGateway.ts";
 
@@ -50,6 +52,16 @@ export class BoardPullRequestGatewayError extends Schema.TaggedError<BoardPullRe
     return `Board pull-request operation '${this.operation}' failed: ${this.detail}`;
   }
 }
+
+const isUnavailableError = Schema.is(PullRequestUnavailableError);
+
+/** Raised before the host is contacted, so retrying it can never repeat a write. */
+const isUnsupportedForge = (error: unknown): boolean =>
+  isUnavailableError(error) && error.reason === "provider-unsupported";
+
+/** What a card shows when no forge claims its project's host. */
+export const boardUnrecognisedForgeDetail = (host: string): string =>
+  `T3 Code couldn't identify ${host} as a forge, so it can't read pull requests. If it is a Forgejo or Gitea server, sign in with fj or gt on the machine that runs this project, and map the SSH host if it differs from the web address.`;
 
 const isProviderError = Schema.is(PullRequestProviderError);
 
@@ -139,6 +151,7 @@ export class BoardPullRequestGateway extends Context.Service<
     /**
      * The pull request open on `branch`, or null when there is none. A failure
      * is an error, not a null, so a transient blip never blanks a card's link.
+     * A host no forge claims is a failure too: nothing was asked.
      */
     readonly find: (input: {
       readonly cwd: string;
@@ -146,6 +159,9 @@ export class BoardPullRequestGateway extends Context.Service<
       /** Skip the lookup cache and its failure backoff and ask the forge now:
        * a human's "Check again" questions the very answer the cache holds. */
       readonly force?: boolean;
+      /** The project's checkout, whose identity a forced lookup may refresh; `cwd` may be a
+       * worktree of it. */
+      readonly workspaceRoot?: string;
     }) => Effect.Effect<BoardFoundPullRequest | null, BoardPullRequestGatewayError>;
     /**
      * The pull request with this number on the board's repository, independent
@@ -209,11 +225,16 @@ export class BoardPullRequestGateway extends Context.Service<
 export const layer: Layer.Layer<
   BoardPullRequestGateway,
   never,
-  BoardGitStatus | GitVcsDriver.GitVcsDriver | PullRequestService.PullRequestService | ThreadGateway
+  | BoardForgeRecognition
+  | BoardGitStatus
+  | GitVcsDriver.GitVcsDriver
+  | PullRequestService.PullRequestService
+  | ThreadGateway
 > = Layer.effect(
   BoardPullRequestGateway,
   Effect.gen(function* () {
     const gitManager = yield* BoardGitStatus;
+    const forges = yield* BoardForgeRecognition;
     const git = yield* GitVcsDriver.GitVcsDriver;
     const pullRequests = yield* PullRequestService.PullRequestService;
     const threads = yield* ThreadGateway;
@@ -353,52 +374,151 @@ export const layer: Layer.Layer<
         ),
       );
 
+    /** The branch lookup, bypassing its cache when forced. The epoch is part of the cache key,
+        so bumping it skips both the lookup TTL and the failure backoff; `{ refresh: true }` covers
+        successful answers only and would re-serve a cached lookup error. */
+    const lookUp = (input: {
+      readonly cwd: string;
+      readonly branch: string;
+      readonly force?: boolean;
+    }) =>
+      (input.force === true ? gitManager.invalidateStatus(input.cwd) : Effect.void).pipe(
+        Effect.andThen(gitManager.branchPullRequest({ cwd: input.cwd, branch: input.branch })),
+      );
+
+    /** The host when no forge claims it. Upstream answers such a host with an empty list, which
+        reads exactly like a branch with no pull request. */
+    const unrecognisedHost = (cwd: string) =>
+      forges
+        .recognise({ cwd })
+        .pipe(Effect.map((forge) => (forge?.kind === "unknown" ? forge.host : null)));
+
+    const find = Effect.fn("BoardPullRequestGateway.find")(
+      function* (input: {
+        readonly cwd: string;
+        readonly branch: string;
+        readonly force?: boolean;
+        readonly workspaceRoot?: string;
+      }) {
+        const found = yield* lookUp(input);
+        if (found !== null) return found;
+        let host = yield* unrecognisedHost(input.cwd);
+        if (host !== null && input.force === true) {
+          yield* forges.refreshProject(input.workspaceRoot ?? input.cwd);
+          const retried = yield* lookUp(input);
+          if (retried !== null) return retried;
+          host = yield* unrecognisedHost(input.cwd);
+        }
+        if (host === null) return null;
+        return yield* new BoardPullRequestGatewayError({
+          operation: "find",
+          detail: boardUnrecognisedForgeDetail(host),
+        });
+      },
+      Effect.catch(fail("find")),
+    );
+
+    const workspaceRootOf = (projectId: ProjectId) =>
+      threads.project(projectId).pipe(
+        Effect.map((project) => project?.workspaceRoot ?? null),
+        Effect.orElseSucceed(() => null),
+      );
+
+    /**
+     * Run a pull-request operation, naming the host when no forge claims it. With `retry`, an
+     * unsupported host first refreshes the project and runs `attempt` once more; `attempt`
+     * builds its own reference, since the refresh can change the host it is addressed to.
+     */
+    const explainingUnsupported = <A>(
+      operation: string,
+      projectId: ProjectId,
+      attempt: Effect.Effect<A, unknown>,
+      retry: boolean,
+    ) => {
+      const refreshed = retry
+        ? attempt.pipe(
+            Effect.catchIf(isUnsupportedForge, (error) =>
+              workspaceRootOf(projectId).pipe(
+                Effect.flatMap((root) =>
+                  root === null
+                    ? Effect.fail(error)
+                    : forges.refreshProject(root).pipe(Effect.andThen(attempt)),
+                ),
+              ),
+            ),
+          )
+        : attempt;
+      return refreshed.pipe(
+        Effect.catchIf(isUnsupportedForge, (error) =>
+          workspaceRootOf(projectId).pipe(
+            Effect.flatMap((root) =>
+              root === null
+                ? Effect.succeed(null)
+                : unrecognisedHost(root).pipe(Effect.orElseSucceed(() => null)),
+            ),
+            Effect.flatMap((host) =>
+              Effect.fail<unknown>(
+                host === null
+                  ? error
+                  : new BoardPullRequestGatewayError({
+                      operation,
+                      detail: boardUnrecognisedForgeDetail(host),
+                    }),
+              ),
+            ),
+          ),
+        ),
+      );
+    };
+
     return BoardPullRequestGateway.of({
       repository: Effect.fn("BoardPullRequestGateway.repository")((projectId) =>
         repository(projectId),
       ),
       markReady,
       close,
-      find: Effect.fn("BoardPullRequestGateway.find")((input) =>
-        // The epoch is part of the cache key, so bumping it bypasses both the
-        // lookup TTL and the failure backoff. `{ refresh: true }` applies to
-        // successful answers only and would re-serve a cached lookup error.
-        (input.force === true ? gitManager.invalidateStatus(input.cwd) : Effect.void).pipe(
-          Effect.andThen(gitManager.branchPullRequest({ cwd: input.cwd, branch: input.branch })),
-          Effect.catch(fail("find")),
-        ),
-      ),
+      find,
       get: Effect.fn("BoardPullRequestGateway.get")((input) =>
-        repositoryOf("get", input.projectId).pipe(
-          Effect.flatMap((repository) => {
-            const reference = {
-              projectId: input.projectId,
-              ...addressOf(repository),
-              number: input.number,
-              allowStale: false,
-            } as const;
-            const load =
-              input.force === true
-                ? pullRequests
-                    .invalidate({ reference })
-                    .pipe(Effect.andThen(pullRequests.summary(reference)))
-                : pullRequests.summary(reference);
-            return load.pipe(Effect.map(vcsStatusOf));
-          }),
-          Effect.catch(fail("get")),
-        ),
-      ),
-      merge: Effect.fn("BoardPullRequestGateway.merge")((input) =>
-        repositoryOf("merge", input.projectId, "blocked").pipe(
-          Effect.flatMap((repository) =>
-            pullRequests.runAction({
-              projectId: input.projectId,
-              ...addressOf(repository),
-              number: input.number,
-              action: "merge",
-              mergeMethod: input.method,
+        explainingUnsupported(
+          "get",
+          input.projectId,
+          repositoryOf("get", input.projectId).pipe(
+            Effect.flatMap((repository) => {
+              const reference = {
+                projectId: input.projectId,
+                ...addressOf(repository),
+                number: input.number,
+                allowStale: false,
+              } as const;
+              const load =
+                input.force === true
+                  ? pullRequests
+                      .invalidate({ reference })
+                      .pipe(Effect.andThen(pullRequests.summary(reference)))
+                  : pullRequests.summary(reference);
+              return load.pipe(Effect.map(vcsStatusOf));
             }),
           ),
+          input.force === true,
+        ).pipe(Effect.catch(fail("get"))),
+      ),
+      merge: Effect.fn("BoardPullRequestGateway.merge")((input) =>
+        explainingUnsupported(
+          "merge",
+          input.projectId,
+          repositoryOf("merge", input.projectId, "blocked").pipe(
+            Effect.flatMap((repository) =>
+              pullRequests.runAction({
+                projectId: input.projectId,
+                ...addressOf(repository),
+                number: input.number,
+                action: "merge",
+                mergeMethod: input.method,
+              }),
+            ),
+          ),
+          true,
+        ).pipe(
           Effect.mapError(
             (error) =>
               new BoardPullRequestGatewayError({

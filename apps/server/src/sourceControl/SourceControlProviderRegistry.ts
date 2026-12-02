@@ -66,6 +66,8 @@ export class SourceControlProviderRegistry extends Context.Service<
       SourceControlProviderError
     >;
     readonly discover: Effect.Effect<ReadonlyArray<SourceControlProviderDiscoveryItem>>;
+    // T3o: the board's forced lookups notice a repaired forge login (T3O-148).
+    readonly refreshRemotes: Effect.Effect<void>;
   }
 >()("t3/sourceControl/SourceControlProviderRegistry") {}
 
@@ -367,6 +369,10 @@ export const makeWithProviders = Effect.fn("makeSourceControlProviderRegistryWit
       resolve: Effect.fn("SourceControlProviderRegistry.resolve")(function (input) {
         return resolveHandle(input).pipe(Effect.map((handle) => handle.provider));
       }),
+      // T3o: forget every cached remote verdict, so the next read asks the forge CLIs (T3O-148).
+      refreshRemotes: Cache.invalidateAll(unknownRemoteCache).pipe(
+        Effect.andThen(Cache.invalidateAll(providerContextCache)),
+      ),
       discover: Effect.forEach(
         discoverySpecs,
         (spec) =>

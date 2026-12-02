@@ -958,9 +958,15 @@ export function makeLocalBoardWorkspace(
       : Effect.succeed(worktreePath)
     ).pipe(
       Effect.flatMap((cwd) =>
-        pullRequests
-          .find({ cwd, branch, ...(force ? { force: true } : {}) })
-          .pipe(Effect.mapError(forgeFailed("find"))),
+        Effect.gen(function* () {
+          if (!force) return yield* pullRequests.find({ cwd, branch });
+          // A forced lookup may refresh the project's identity, which is keyed by its root, not
+          // by a card's worktree. A missing root never costs the lookup itself.
+          const workspaceRoot = yield* rootOf("pullRequestByBranch", projectId).pipe(
+            Effect.orElseSucceed(() => cwd),
+          );
+          return yield* pullRequests.find({ cwd, branch, force: true, workspaceRoot });
+        }).pipe(Effect.mapError(forgeFailed("find"))),
       ),
     );
 
