@@ -204,7 +204,7 @@ const saveUnpushedHead = Effect.fn("saveUnpushedHead")(function* (
   cardKey: string,
   nowMs: number,
 ) {
-  const nothing = { outcome: "nothing" } satisfies BoardWorkspaceSnapshotResult;
+  const nothing: BoardWorkspaceSnapshotResult = { outcome: "nothing" };
   const own = yield* run(git, "ownBranch", cwd, ["symbolic-ref", "-q", "--short", "HEAD"]);
   const exclude = own.exitCode === 0 ? [`--exclude=${own.stdout.trim()}`] : [];
   const unpushed = yield* run(git, "unpushed", cwd, [
@@ -223,13 +223,14 @@ const saveUnpushedHead = Effect.fn("saveUnpushedHead")(function* (
   const sha = head.stdout.trim();
   const earlier = yield* newestSnapshotRef(git, cwd, cardKey);
   if (earlier !== null && earlier.sha === sha) {
-    return {
+    const reused: BoardWorkspaceSnapshotResult = {
       outcome: "snapshotted",
       ref: earlier.ref,
       sha,
       reused: true,
       commitsOnly: true,
-    } satisfies BoardWorkspaceSnapshotResult;
+    };
+    return reused;
   }
   const ref = `${BOARD_DISCARDED_REF_PREFIX}${cardKey}-${snapshotStamp(nowMs)}`;
   const updated = yield* run(git, "updateRef", cwd, ["update-ref", ref, sha]);
@@ -239,12 +240,13 @@ const saveUnpushedHead = Effect.fn("saveUnpushedHead")(function* (
       detail: `git update-ref failed: ${updated.stderr.trim().split("\n").at(-1) ?? ""}`,
     });
   }
-  return {
+  const saved: BoardWorkspaceSnapshotResult = {
     outcome: "snapshotted",
     ref,
     sha,
     commitsOnly: true,
-  } satisfies BoardWorkspaceSnapshotResult;
+  };
+  return saved;
 });
 
 /**

@@ -161,6 +161,8 @@ describe("snapshotBoardWorktree", () => {
       const snapshot = (nowMs: number) =>
         snapshotBoardWorktree({ worktreePath: worktree, cardKey: "T3O-1", capBytes: 1024, nowMs });
       const first = yield* snapshot(NOW);
+      assert.strictEqual(first.outcome, "snapshotted");
+      if (first.outcome !== "snapshotted") return;
       const again = yield* snapshot(NOW + 60_000);
       assert.deepStrictEqual(again, { ...first, reused: true });
       yield* sh(repo, ["branch", "elsewhere", "board/t3o-1"]);
