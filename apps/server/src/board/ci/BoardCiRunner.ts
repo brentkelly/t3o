@@ -809,15 +809,23 @@ export const runBoardCiPass: BoardCiRunnerShape["run"] = Effect.fn("BoardCiRunne
       // T3o (T3O-127): read once per group, before its parallel siblings add their own load.
       const load = boardCiLoadOf(yield* machine.cpuPressure, threshold);
       const groupStartedMs = yield* Clock.currentTimeMillis;
-      // T3o: a step's own group dies with it, but what escaped the group (Playwright's web
-      // servers run in their own) would outlive the pass. An interrupted pass doesn't wait: it
-      // looks again once the group's SIGKILL has landed, as an escapee whose step still runs
-      // reads as the server's own descendant.
-      const stopStrays = stopStrayProcesses(request.cwd, groupStartedMs).pipe(Effect.asVoid);
-      const stopStraysAfterKill = stopStrays.pipe(
-        Effect.andThen(Effect.sleep(KILL_GRACE_MS + EXIT_DRAIN_MS)),
-        Effect.andThen(stopStrays),
-      );
+      // T3o: what escaped a step's group (Playwright's web servers) would outlive the pass. An
+      // interrupted pass looks again after the group's SIGKILL, since an escapee whose step still
+      // runs reads as the server's descendant; both looks stop at the interrupt, so the second
+      // can't reach into a pass started meanwhile.
+      const stopStrays = (untilMs?: number) =>
+        stopStrayProcesses(
+          request.cwd,
+          untilMs === undefined
+            ? { sinceMs: groupStartedMs }
+            : { sinceMs: groupStartedMs, untilMs },
+        ).pipe(Effect.asVoid);
+      const stopStraysAfterKill = Effect.gen(function* () {
+        const interruptedMs = yield* Clock.currentTimeMillis;
+        yield* stopStrays(interruptedMs);
+        yield* Effect.sleep(KILL_GRACE_MS + EXIT_DRAIN_MS);
+        yield* stopStrays(interruptedMs);
+      });
       const settled = yield* Effect.forEach(
         group,
         ({ definition, index }) =>
@@ -938,7 +946,7 @@ export const runBoardCiPass: BoardCiRunnerShape["run"] = Effect.fn("BoardCiRunne
         Effect.onExit((exit) =>
           Exit.hasInterrupts(exit)
             ? Effect.forkDetach(stopStraysAfterKill).pipe(Effect.asVoid)
-            : stopStrays,
+            : stopStrays(),
         ),
       );
       // A group that edited tracked files fails as a whole: CI checks the

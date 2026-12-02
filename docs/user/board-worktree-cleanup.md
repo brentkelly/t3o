@@ -113,8 +113,10 @@ worktree setting. That covers the card's terminals and agent sessions, and anyth
 there, such as a dev server, a build or a test run's web servers. The card's activity names what it
 stopped.
 
-CI does the same as it goes: once a step finishes, anything it started that is still running in
-the worktree is stopped, so nothing it left behind holds a port or the folder. This works on Linux.
+CI does the same as it goes: once a step finishes, anything that started in the worktree while it
+ran and is still running there is stopped, so nothing it left behind holds a port or the folder.
+That includes a process you started in the worktree yourself, outside T3 Code, during the step.
+This works on Linux.
 
 ## Before a worktree is removed
 

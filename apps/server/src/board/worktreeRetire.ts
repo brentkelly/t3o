@@ -187,15 +187,21 @@ const STRAY_POLL_MS = 200;
 /** `btime` is whole seconds, so a start time read from it can be up to a second early. */
 const BOOT_TIME_SLACK_MS = 1_000;
 
+/** When a CI step group ran: a stray started in `[sinceMs, untilMs]`. No `untilMs`, no bound. */
+export interface StrayWindow {
+  readonly sinceMs: number;
+  readonly untilMs?: number;
+}
+
 /**
- * Linux: processes in `directory` started at or after `sinceMs` that are not descendants of
+ * Linux: processes in `directory` started within `window` that are not descendants of
  * this server. A finished CI step's group is already dead, so what this finds escaped it (a
  * `setsid` web server, a daemon); the server's own sessions and terminals are its children.
  * Elsewhere start times aren't read, so nothing is found.
  */
 export const findStrayProcessesLinux = async (
   directory: string,
-  sinceMs: number,
+  window: StrayWindow,
   options: { readonly procFs?: ProcFs; readonly selfPid?: number } = {},
 ): Promise<ReadonlyArray<WorktreeProcess>> => {
   const procFs = options.procFs ?? nodeProcFs;
@@ -226,11 +232,24 @@ export const findStrayProcessesLinux = async (
     const stat = await statOf(candidate.pid);
     if (stat === null) continue;
     const startedMs = bootMs + (stat.startTicks * 1000) / USER_HZ;
-    if (startedMs < sinceMs - BOOT_TIME_SLACK_MS) continue;
+    if (startedMs < window.sinceMs - BOOT_TIME_SLACK_MS) continue;
+    if (window.untilMs !== undefined && startedMs > window.untilMs) continue;
     if (await descendsFromSelf(stat.ppid)) continue;
     found.push(candidate);
   }
   return found;
+};
+
+/** Linux: whether `pid` still runs in `directory`, read from its own `/proc` entry alone. */
+const stillInDirectoryLinux = async (
+  directory: string,
+  pid: number,
+  procFs: ProcFs = nodeProcFs,
+): Promise<boolean> => {
+  const cwd = await procFs.readlink(`/proc/${pid}/cwd`).catch(() => null);
+  if (cwd === null) return false;
+  const root = await procFs.realpath(directory).catch(() => directory);
+  return isWithin(await procFs.realpath(cwd).catch(() => cwd), root);
 };
 
 /**
@@ -240,12 +259,13 @@ export const findStrayProcessesLinux = async (
 export const stopStrayProcesses = Effect.fn("worktreeRetire.stopStrayProcesses")(
   function* (
     directory: string,
-    sinceMs: number,
+    window: StrayWindow,
     options: {
       readonly find?: (
         directory: string,
-        sinceMs: number,
+        window: StrayWindow,
       ) => Promise<ReadonlyArray<WorktreeProcess>>;
+      readonly stillThere?: (directory: string, pid: number) => Promise<boolean>;
       readonly signal?: (pid: number, signal: NodeJS.Signals) => Effect.Effect<void>;
       readonly graceMs?: number;
     } = {},
@@ -253,18 +273,19 @@ export const stopStrayProcesses = Effect.fn("worktreeRetire.stopStrayProcesses")
     const platform = yield* HostProcessPlatform;
     const find =
       options.find ?? (platform === "linux" ? findStrayProcessesLinux : () => Promise.resolve([]));
+    const stillThere = options.stillThere ?? stillInDirectoryLinux;
     const signal = options.signal ?? signalProcessDefault;
-    const strays = yield* Effect.promise(() => find(directory, sinceMs));
+    const strays = yield* Effect.promise(() => find(directory, window));
     if (strays.length === 0) return null;
     yield* Effect.logWarning("board CI: stopping processes a step left running", {
       directory,
       processes: strays.map((stray) => `${stray.name} (${stray.pid})`),
     });
     for (const stray of strays) yield* signal(stray.pid, "SIGTERM");
-    const pids = new Set(strays.map((stray) => stray.pid));
-    const remaining = Effect.promise(() => find(directory, sinceMs)).pipe(
-      Effect.map((found) => found.filter((stray) => pids.has(stray.pid))),
-    );
+    const remaining = Effect.promise(async () => {
+      const alive = await Promise.all(strays.map((stray) => stillThere(directory, stray.pid)));
+      return strays.filter((_, index) => alive[index]);
+    });
     const graceMs = options.graceMs ?? KILL_GRACE_MS;
     let stubborn = yield* remaining;
     for (let waited = 0; stubborn.length > 0 && waited < graceMs; waited += STRAY_POLL_MS) {
