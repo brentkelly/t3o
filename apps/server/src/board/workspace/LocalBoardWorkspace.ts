@@ -1013,6 +1013,13 @@ export function makeLocalBoardWorkspace(
     return { outcome: "stripped", freedBytes } as const;
   });
 
+  const stopWorktreeProcesses: BoardWorkspace["stopWorktreeProcesses"] = Effect.fn(
+    "LocalBoardWorkspace.stopWorktreeProcesses",
+  )(function* ({ projectId, worktreePath }) {
+    yield* rootOf("stopWorktreeProcesses", projectId);
+    return yield* retirer.stopAll(worktreePath);
+  });
+
   const pruneDiscarded: BoardWorkspace["pruneDiscardedRefs"] = Effect.fn(
     "LocalBoardWorkspace.pruneDiscardedRefs",
   )(function* ({ projectId }) {
@@ -1076,6 +1083,7 @@ export function makeLocalBoardWorkspace(
     pushCardBranch,
     snapshotWorktree,
     stripWorktree,
+    stopWorktreeProcesses,
     pruneDiscardedRefs: pruneDiscarded,
     deleteLeftoverBranch: deleteLeftover,
     pullRequestByBranch,

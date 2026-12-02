@@ -159,6 +159,14 @@ export const BoardWorkspaceStripResult = Schema.Union([
 ]);
 export type BoardWorkspaceStripResult = typeof BoardWorkspaceStripResult.Type;
 
+/** What was still running in a finished card's worktree and was killed, and what even
+    SIGKILL left; each names the programs, or is null. */
+export const BoardWorkspaceStopResult = Schema.Struct({
+  stopped: Schema.NullOr(Schema.String),
+  left: Schema.NullOr(Schema.String),
+});
+export type BoardWorkspaceStopResult = typeof BoardWorkspaceStopResult.Type;
+
 export const BoardWorkspaceBaseBranchSync = Schema.Struct({
   updated: Schema.Boolean,
   skippedReason: Schema.NullOr(Schema.String),
@@ -269,6 +277,8 @@ export const BOARD_WORKER_GIT_WS_METHODS = {
   // an old worker would drop an unknown field and force-remove without the snapshot.
   snapshotWorktree: "boardWorker.git.snapshotWorktree",
   stripWorktree: "boardWorker.git.stripWorktree",
+  // T3o: a finished card leaves nothing running in its worktree, whatever the setting.
+  stopWorktreeProcesses: "boardWorker.git.stopWorktreeProcesses",
   pruneDiscardedRefs: "boardWorker.git.pruneDiscardedRefs",
   deleteLeftoverBranch: "boardWorker.git.deleteLeftoverBranch",
   pullRequestByBranch: "boardWorker.git.pullRequestByBranch",
@@ -450,6 +460,11 @@ export const BOARD_WORKER_GIT_RPCS = [
     success: BoardWorkspaceStripResult,
     error: gitError,
   }),
+  Rpc.make(M.stopWorktreeProcesses, {
+    payload: { ...onProject, worktreePath: path },
+    success: BoardWorkspaceStopResult,
+    error: gitError,
+  }),
   Rpc.make(M.pruneDiscardedRefs, {
     payload: onProject,
     success: Schema.Struct({ deleted: NonNegativeInt }),
@@ -544,6 +559,7 @@ export const BOARD_WORKER_GIT_RPC_SCOPES = {
   [M.pushCardBranch]: AuthSourceControlWriteScope,
   [M.snapshotWorktree]: AuthSourceControlWriteScope,
   [M.stripWorktree]: AuthSourceControlWriteScope,
+  [M.stopWorktreeProcesses]: AuthSourceControlWriteScope,
   [M.pruneDiscardedRefs]: AuthSourceControlWriteScope,
   [M.deleteLeftoverBranch]: AuthSourceControlWriteScope,
   [M.pullRequestByBranch]: AuthOrchestrationReadScope,

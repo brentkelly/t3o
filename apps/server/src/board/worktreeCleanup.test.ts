@@ -925,7 +925,10 @@ describe("the move into Done", () => {
 // ── worktreeAtDone (T3O-123) ────────────────────────────────────────────
 
 type WorktreeOps = Partial<
-  Pick<BoardCardWorkspace, "snapshotWorktree" | "stripWorktree" | "retireWorktree">
+  Pick<
+    BoardCardWorkspace,
+    "snapshotWorktree" | "stripWorktree" | "retireWorktree" | "stopWorktreeProcesses"
+  >
 >;
 
 /** The harness's real local workspace, with some worktree operations replaced. */
@@ -1378,6 +1381,68 @@ describe("worktreeAtDone: kept worktrees are stripped (T3O-123)", () => {
           backToWork.model = h.model;
           yield* h.reactor.drainWorktreeSweep;
           assert.deepEqual(calls, []);
+        }),
+    );
+  });
+
+  it.effect(
+    "arriving in Done stops what runs in the worktree before the strip, and says so",
+    () => {
+      const calls: Array<string> = [];
+      return withGovernor(
+        {
+          board: {
+            nextCardNumberByProject: {},
+            cards: [doneCard({ stage: String(BOARD_SEED_STAGE_IDS.merge) })],
+          },
+          settings: settings("keep"),
+          pullRequest: null,
+          workspaces: withWorktreeOps({
+            stopWorktreeProcesses: (input) =>
+              Effect.sync(() => {
+                calls.push(`stop ${input.worktreePath}`);
+                return { stopped: "esbuild, node and sh", left: null };
+              }),
+            stripWorktree: () =>
+              Effect.sync(() => {
+                calls.push("strip");
+                return { outcome: "stripped", freedBytes: 0 } as const;
+              }),
+          }),
+        },
+        (h) =>
+          Effect.gen(function* () {
+            yield* arriveInDone(h);
+            assert.deepEqual(calls, ["stop /tmp/wt/card-1", "strip"]);
+            assert.include(
+              cleanupNotes(yield* h.commands)[0],
+              "Stopped esbuild, node and sh, still running in the worktree on",
+            );
+          }),
+      );
+    },
+  );
+
+  it.effect("a routine sweep stops nothing", () => {
+    const stops: Array<string> = [];
+    return withGovernor(
+      {
+        board: { nextCardNumberByProject: {}, cards: [doneCard()] },
+        settings: settings("keep"),
+        pullRequest: null,
+        workspaces: withWorktreeOps({
+          stopWorktreeProcesses: (input) =>
+            Effect.sync(() => {
+              stops.push(input.worktreePath);
+              return { stopped: null, left: null };
+            }),
+          stripWorktree: () => Effect.succeed({ outcome: "skipped" } as const),
+        }),
+      },
+      (h) =>
+        Effect.gen(function* () {
+          yield* h.reactor.drainWorktreeSweep;
+          assert.deepEqual(stops, []);
         }),
     );
   });

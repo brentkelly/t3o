@@ -62,6 +62,7 @@ const failingHookRetirer = Layer.effect(
     const git = yield* GitVcsDriver.GitVcsDriver;
     return WorktreeRetirer.of({
       stopForStrip: () => Effect.succeed(null),
+      stopAll: () => Effect.succeed({ stopped: null, left: null }),
       retire: (input) =>
         git
           .removeWorktree({ cwd: input.projectCwd, path: input.worktreePath, force: true })
@@ -156,6 +157,7 @@ describe("card delete (T3O-23)", () => {
         const git = yield* GitVcsDriver.GitVcsDriver;
         return WorktreeRetirer.of({
           stopForStrip: () => Effect.succeed(null),
+          stopAll: () => Effect.succeed({ stopped: null, left: null }),
           retire: (input) =>
             Effect.gen(function* () {
               calls.push(input);
@@ -224,6 +226,7 @@ describe("card delete (T3O-23)", () => {
         const git = yield* GitVcsDriver.GitVcsDriver;
         return WorktreeRetirer.of({
           stopForStrip: () => Effect.succeed(null),
+          stopAll: () => Effect.succeed({ stopped: null, left: null }),
           retire: (input) =>
             Effect.gen(function* () {
               const doomed = input.worktreePath === "/tmp/wt/doomed";

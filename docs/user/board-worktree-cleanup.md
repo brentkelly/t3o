@@ -66,9 +66,9 @@ Tracked files are never touched. The card's activity says how much was freed, an
 the worktree at its new size when it decides where cards can run.
 
 This happens once, when the card reaches Done, is archived or has its work cancelled, and when you
-use **Check again**. The board first stops the card's own terminals and agent sessions. If anything
-else is still running in the worktree, such as a dev server you started, it leaves the files alone,
-says so, and tries again on later checks until it can. Later checks also catch a slim-down that
+use **Check again**. By then the board has already stopped everything running in the worktree (see
+[Nothing keeps running](#nothing-keeps-running)). If something still won't stop, it leaves the files
+alone, says so, and tries again on later checks until it can. Later checks also catch a slim-down that
 couldn't run at the time, for example because the worker was offline. Worktrees kept before this
 existed are not touched until one of those events happens to them. Setup runs again if the card later reuses the
 worktree.
@@ -105,13 +105,24 @@ Open the card. Its banner names the reason and the worktree's folder, and offers
 - **Remove worktree** removes it anyway, after asking you to confirm. Uncommitted changes in it are
   lost. Committed work is not: the branch stays, so you can check it out again any time.
 
+## Nothing keeps running
+
+When a card reaches Done, is archived or has its work cancelled, and when you use **Check again**,
+the board stops everything running in its worktree before it does anything else, whatever the
+worktree setting. That covers the card's terminals and agent sessions, and anything else working
+there, such as a dev server, a build or a test run's web servers. The card's activity names what it
+stopped.
+
+CI does the same as it goes: once a step finishes, anything it started that is still running in
+the worktree is stopped, so nothing it left behind holds a port or the folder. This works on Linux.
+
 ## Before a worktree is removed
 
 Before T3 Code removes a worktree, it closes the terminals and stops the agent sessions working in
-it. Under **Removed if everything is committed and pushed**, a finished card whose worktree still
-has something running in it, such as a dev server or a build, is kept with a reason like
-`cargo is still running in the worktree`. **Check again** retries once it has stopped. **Removed**,
-**Remove worktree** and deleting a card stop those processes for you.
+it. **Removed**, **Remove worktree** and deleting a card also stop anything else still running there.
+Under **Removed if everything is committed and pushed**, a worktree that still has something running
+in it that couldn't be stopped is kept, with a reason like `cargo is still running in the worktree`.
+**Check again** retries.
 
 A project can also run its own script just before the removal, for example to move build caches
 somewhere the next worktree can pick them up. Mark a project action **Run before the worktree is
