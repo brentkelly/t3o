@@ -67,8 +67,21 @@ describe("worker status", () => {
     const offline = worker("offline", "2026-10-21T09:10:00.000Z");
     expect(workerStatusPresentation(offline, NOW).detail).toMatch(/^Last seen .+ · 50 min ago$/);
     expect(workerStatusPresentation(worker("offline"), NOW).detail).toBe("Never connected");
-    expect(workersNeedAttention([worker("online"), worker("unauthorized")])).toBe(false);
-    expect(workersNeedAttention([worker("online"), worker("incompatible")])).toBe(true);
+    expect(workersNeedAttention([worker("online"), worker("unauthorized")], new Map())).toBe(false);
+    expect(workersNeedAttention([worker("online"), worker("incompatible")], new Map())).toBe(true);
+    expect(workersNeedAttention([worker("online")], new Map([["env-linux-box", ["z5"]]]))).toBe(
+      true,
+    );
+  });
+
+  it("an online worker too old for a project's readiness checks needs an update (T3O-124)", () => {
+    const status = workerStatusPresentation(worker("online"), NOW, ["z5", "walls"]);
+    expect([status.label, status.tone, status.detail]).toEqual([
+      "Needs update",
+      "warning",
+      "Connected · no z5 and walls cards",
+    ]);
+    expect(status.tooltip).toContain("pnpm t3o-update");
   });
 
   it("says when an offline worker was last seen", () => {

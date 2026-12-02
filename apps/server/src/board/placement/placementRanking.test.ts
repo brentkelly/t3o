@@ -378,7 +378,14 @@ describe("remote workers before the board server (T3O-143)", () => {
       name: "the board server takes the card when no remote worker can",
       workers: [worker(LOCAL), worker(W1, { closed: true }), worker(W2, { online: false })],
       expected: [LOCAL],
-      reason: "no other worker could take it",
+      reason:
+        "no other worker could take it: env-w1 is reserved for another card; env-w2 is offline",
+    },
+    {
+      name: "a worker too old for the project's readiness checks is named as needing an update",
+      workers: [worker(LOCAL, { activeCards: 1 }), worker(W1, { readiness: "outdated" })],
+      expected: [LOCAL],
+      reason: "no other worker could take it: env-w1 needs a T3o update",
     },
     {
       name: "on a board with no other worker, the board server is the only ready worker",
@@ -390,6 +397,16 @@ describe("remote workers before the board server (T3O-143)", () => {
     const result = rank(workers);
     expect(order(result)).toEqual(expected);
     expect(result.ranked[0]!.reason).toBe(reason);
+  });
+
+  it("a worker too old for the project's readiness checks waits as needs-update, not not-ready", () => {
+    const result = rank([worker(W1, { readiness: "outdated" })]);
+    expect(result.verdicts).toEqual([{ workerId: W1, ineligible: "needs-update" }]);
+    expect(placementWait({ verdicts: result.verdicts, pinned: true })).toEqual({
+      kind: "queued",
+      reason: "needs-update",
+      workerId: W1,
+    });
   });
 
   it("a sole remote ranked behind a leading board server doesn't claim it kept the server free", () => {

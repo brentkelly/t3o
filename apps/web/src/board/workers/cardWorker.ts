@@ -27,7 +27,7 @@ import {
 } from "./boardQuotaBanner.logic";
 import { boardShellHoldsWorktree } from "./boardWorkerFilter";
 import { localWorkerLabel } from "./threadWorker";
-import { clockTime } from "./workerCopy";
+import { boardProjectList, clockTime, T3O_UPDATE_COMMAND } from "./workerCopy";
 
 /** Whether the board has workers to choose between. */
 export function boardShowsWorkers(state: BoardWorkersState): boolean {
@@ -493,12 +493,42 @@ export interface BoardWorkerAttentionRow {
   /** "when it reconnects", "once it is upgraded". */
   readonly resumesWhen: string;
   readonly pausedCards: ReadonlyArray<Pick<BoardCardShell, "cardId" | "key" | "title">>;
+  /** Said instead of the paused cards, for a worker that pauses none but takes fewer. */
+  readonly note: string | null;
+}
+
+/** T3o: per connected worker too old to run readiness checks (T3O-124), the projects with
+    checks whose cards it can't take. Only workers with at least one such project. */
+export type BoardReadinessUpdates = ReadonlyMap<BoardWorkerId, ReadonlyArray<string>>;
+
+const NO_READINESS_UPDATES: BoardReadinessUpdates = new Map();
+
+export function boardReadinessUpdates(input: {
+  readonly outdated: ReadonlySet<string>;
+  readonly state: BoardWorkersState;
+  readonly projects: ReadonlyArray<{
+    readonly title: string;
+    readonly readinessConfigured: boolean;
+  }>;
+}): BoardReadinessUpdates {
+  if (input.outdated.size === 0) return NO_READINESS_UPDATES;
+  const titles = input.projects
+    .filter((project) => project.readinessConfigured)
+    .map((project) => project.title);
+  if (titles.length === 0) return NO_READINESS_UPDATES;
+  const updates = new Map<BoardWorkerId, ReadonlyArray<string>>();
+  for (const worker of input.state.workers) {
+    if (worker.status.state === "online" && input.outdated.has(worker.id)) {
+      updates.set(worker.id, titles);
+    }
+  }
+  return updates.size === 0 ? NO_READINESS_UPDATES : updates;
 }
 
 /**
  * The board header's worker indicator: "1 worker offline", or "N workers need
- * attention" once any is incompatible — and each of them with the
- * cards it has paused. Null when every worker is fine, and on a local-only
+ * attention" once any is incompatible or too old for a project's readiness checks — and each
+ * of them with the cards it has paused. Null when every worker is fine, and on a local-only
  * board.
  */
 export function boardWorkersAttention(
@@ -516,9 +546,24 @@ export function boardWorkersAttention(
     >
   >,
   state: BoardWorkersState,
+  readinessUpdates: BoardReadinessUpdates = NO_READINESS_UPDATES,
 ): { readonly label: string; readonly rows: ReadonlyArray<BoardWorkerAttentionRow> } | null {
   const troubled = state.workers.filter(boardWorkerOutOfReach);
-  if (troubled.length === 0) return null;
+  const outdated = state.workers.flatMap((worker): ReadonlyArray<BoardWorkerAttentionRow> => {
+    const projects = readinessUpdates.get(worker.id);
+    if (projects === undefined || troubled.includes(worker)) return [];
+    return [
+      {
+        workerId: worker.id,
+        label: worker.label,
+        status: "Needs update",
+        resumesWhen: "",
+        pausedCards: [],
+        note: `Too old for readiness checks, so it takes no ${boardProjectList(projects)} cards. Run ${T3O_UPDATE_COMMAND} on it.`,
+      },
+    ];
+  });
+  if (troubled.length === 0 && outdated.length === 0) return null;
   const rows = troubled.map((worker): BoardWorkerAttentionRow => ({
     workerId: worker.id,
     label: worker.label,
@@ -532,14 +577,16 @@ export function boardWorkersAttention(
     pausedCards: cards.filter(
       (card) => boardCardWorkerTrouble(card, state)?.workerId === worker.id,
     ),
+    note: null,
   }));
-  const allOffline = troubled.every((worker) => worker.status.state === "offline");
-  const count = troubled.length;
+  const allOffline =
+    outdated.length === 0 && troubled.every((worker) => worker.status.state === "offline");
+  const count = troubled.length + outdated.length;
   return {
     label: allOffline
       ? `${count} ${count === 1 ? "worker" : "workers"} offline`
       : `${count} ${count === 1 ? "worker needs" : "workers need"} attention`,
-    rows,
+    rows: [...rows, ...outdated],
   };
 }
 

@@ -6,6 +6,7 @@
  */
 import {
   BOARD_WORKERS_WS_METHODS,
+  boardWorkerSpeaksReadiness,
   type BoardResourceProfile,
   type BoardWorkerCapacitySnapshot,
   type BoardWorkerProviderCapacity,
@@ -65,6 +66,26 @@ export function boardQuotaView(view: BoardCapacityView, previous: BoardQuotaView
   }
   if (next.size === 0) return EMPTY_BOARD_QUOTA_VIEW;
   return JSON.stringify([...next]) === JSON.stringify([...previous]) ? previous : next;
+}
+
+/** T3o: the workers too old to run readiness checks (T3O-124), `previous` while unchanged. */
+export type BoardReadinessOutdatedView = ReadonlySet<string>;
+
+export const EMPTY_BOARD_READINESS_OUTDATED_VIEW: BoardReadinessOutdatedView = new Set();
+
+export function boardReadinessOutdatedView(
+  view: BoardCapacityView,
+  previous: BoardReadinessOutdatedView,
+): BoardReadinessOutdatedView {
+  const next = new Set(
+    [...view].flatMap(([workerId, snapshot]) =>
+      boardWorkerSpeaksReadiness(snapshot) ? [] : [workerId],
+    ),
+  );
+  if (next.size === 0) return EMPTY_BOARD_READINESS_OUTDATED_VIEW;
+  return next.size === previous.size && [...next].every((workerId) => previous.has(workerId))
+    ? previous
+    : next;
 }
 
 /** Re-check readiness, or read a readiness or setup log. */

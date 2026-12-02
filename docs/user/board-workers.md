@@ -376,7 +376,7 @@ Readiness can't close that; only running workers under a separate account would.
 
 A board that doesn't know a check ignores it with a warning on import, so a newer `t3o.json` still
 imports on an older board. A worker on an older T3o can't run checks, and could run a script you
-haven't trusted, so the board doesn't ask it: its row says to update it, and it takes no cards for
+haven't trusted, so the board doesn't ask it: it reads **Needs update**, and it takes no cards for
 projects that have checks or a trusted script.
 
 Only readiness is limited this way. Setup scripts and CI still run the branch's code when a card
@@ -403,7 +403,9 @@ popover lists the cards each one has paused, with **Open Workers settings**.
 - **Reconnecting** — the worker is connected but the board's access there has to be renewed; it
   happens by itself on the worker's next connection.
 - **Needs update** — the worker is connected but too old for this board, so it takes no new cards;
-  its threads stay readable. Run `pnpm t3o-update` on the worker, or let auto-update do it (below).
+  its threads stay readable. A worker too old to run readiness checks reads the same, naming the
+  projects whose cards it can't take; it keeps taking the rest. Run `pnpm t3o-update` on the
+  worker, or let auto-update do it (below).
 
 ## Keeping a worker up to date
 

@@ -2820,7 +2820,8 @@ export const BoardStepQueuedBy = Schema.Literals([
   "worker-offline",
   // T3o: the worker's own reasons (T3O-86). `capacity` names its dimension and worker in
   // `queuedDetail`; `quota` is a provider near its limit; `agent-cap` is the worker's agent
-  // cap; `needs-update` is a worker below the protocol floor.
+  // cap; `needs-update` is a worker below the protocol floor, or too old for the project's
+  // readiness checks (T3O-124).
   "capacity",
   "quota",
   "agent-cap",

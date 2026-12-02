@@ -27,6 +27,13 @@ export function clockTime(iso: string): string {
   return new Date(iso).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
 }
 
+/** "z5", "z5 and walls", "z5, walls and t3o". */
+export function boardProjectList(titles: ReadonlyArray<string>): string {
+  return titles.length <= 1
+    ? (titles[0] ?? "")
+    : `${titles.slice(0, -1).join(", ")} and ${titles.at(-1)}`;
+}
+
 /** The command that updates a T3o release checkout, shown with Needs update. */
 export const T3O_UPDATE_COMMAND = "pnpm t3o-update";
 
@@ -37,10 +44,19 @@ export const T3O_UPDATE_COMMAND = "pnpm t3o-update";
 export function workerStatusPresentation(
   worker: BoardWorkerView,
   nowMs?: number,
+  /** T3o (T3O-124): the projects with readiness checks it's too old to run, if any. */
+  readinessUpdate?: ReadonlyArray<string>,
 ): WorkerStatusPresentation {
   switch (worker.status.state) {
     case "online":
-      return { label: "Connected", detail: null, tone: "neutral", tooltip: null };
+      return readinessUpdate === undefined
+        ? { label: "Connected", detail: null, tone: "neutral", tooltip: null }
+        : {
+            label: "Needs update",
+            detail: `Connected · no ${boardProjectList(readinessUpdate)} cards`,
+            tone: "warning",
+            tooltip: `${worker.label} runs T3o ${worker.status.t3oVersion ?? "an older release"}, too old to run readiness checks, so it takes no cards for projects that have them: run ${T3O_UPDATE_COMMAND} on it.`,
+          };
     case "connecting":
     case "unauthorized":
       return {
@@ -82,9 +98,15 @@ function workerLastSeenLine(seenAt: string, nowMs: number): string {
 }
 
 /** Whether the Workers settings item carries its amber dot. */
-export function workersNeedAttention(workers: ReadonlyArray<BoardWorkerView>): boolean {
-  return workers.some(
-    (worker) => worker.status.state === "offline" || worker.status.state === "incompatible",
+export function workersNeedAttention(
+  workers: ReadonlyArray<BoardWorkerView>,
+  readinessUpdates: ReadonlyMap<string, unknown>,
+): boolean {
+  return (
+    readinessUpdates.size > 0 ||
+    workers.some(
+      (worker) => worker.status.state === "offline" || worker.status.state === "incompatible",
+    )
   );
 }
 

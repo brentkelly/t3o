@@ -1590,6 +1590,7 @@ function EnvironmentBoard({
           {/* T3o: workers that are offline or need an update,
             and the cards they hold. Renders nothing otherwise. */}
           <BoardWorkersAttentionPill
+            environmentId={environmentId}
             cards={everyCard}
             onOpenCard={(cardId) => patchSearch((previous) => ({ ...previous, card: cardId }))}
             workers={cardWorkersState}

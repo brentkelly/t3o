@@ -41,8 +41,10 @@ import { useNowAtDeadlines, type BoardWorkersView } from "./boardWorkersState";
 import { joinCodeInPlay, joinDialogPhase, openJoinCodes } from "./joinDialog";
 import { RemoveWorkerDialog } from "./RemoveWorkerDialog";
 import { RenameWorkerDialog } from "./RenameWorkerDialog";
+import { useBoardReadinessUpdates } from "./useBoardReadinessUpdates";
 import { localWorkerLabel } from "./threadWorker";
 import {
+  boardProjectList,
   clockTime,
   SETUP_JUST_NOW_MS,
   T3O_UPDATE_COMMAND,
@@ -187,6 +189,7 @@ export function WorkersSection(props: {
       ).configured,
     ),
   );
+  const readinessUpdates = useBoardReadinessUpdates(environmentId, workers.state);
   const cardsByProject = useAtomValue(boardEnvironment.cardsByProjectAtom(environmentId));
   const cardKeyOf = (cardId: string) =>
     [...cardsByProject.values()]
@@ -327,7 +330,7 @@ export function WorkersSection(props: {
               name={worker.label}
               abbreviation={worker.abbreviation ?? null}
               subline={`${release === null ? "" : `T3o ${release} · `}joined ${joinedDate(joined)}`}
-              status={workerStatusPresentation(worker, nowMs)}
+              status={workerStatusPresentation(worker, nowMs, readinessUpdates.get(worker.id))}
               snapshot={snapshot}
               cardKeyOf={cardKeyOf}
               live={live}
@@ -336,6 +339,15 @@ export function WorkersSection(props: {
                   <div className="flex flex-col gap-1">
                     <span className="text-board-11-5 text-muted-foreground">
                       Needs T3o {BOARD_WORKER_PROTOCOL_FLOOR_T3O_VERSION} or newer. On{" "}
+                      {worker.label}, run:
+                    </span>
+                    <CopyCommand command={T3O_UPDATE_COMMAND} target="update command" />
+                  </div>
+                ) : readinessUpdates.has(worker.id) ? (
+                  <div className="flex flex-col gap-1">
+                    <span className="text-board-11-5 text-muted-foreground">
+                      Too old to run readiness checks, so it takes no{" "}
+                      {boardProjectList(readinessUpdates.get(worker.id) ?? [])} cards. On{" "}
                       {worker.label}, run:
                     </span>
                     <CopyCommand command={T3O_UPDATE_COMMAND} target="update command" />

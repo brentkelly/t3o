@@ -4,6 +4,7 @@ import type { EnvironmentId } from "@t3tools/contracts";
 
 import { boardEnvironment } from "../../state/board";
 import { useBoardEnvironmentId } from "../useBoardEnvironmentId";
+import { useBoardReadinessUpdates } from "./useBoardReadinessUpdates";
 import { workersNeedAttention } from "./workerCopy";
 
 export function SettingsNavAttentionDot(props: { readonly to: string }) {
@@ -13,8 +14,9 @@ export function SettingsNavAttentionDot(props: { readonly to: string }) {
 }
 
 function WorkersAttentionDot(props: { readonly environmentId: EnvironmentId }) {
-  const { workers } = useAtomValue(boardEnvironment.workersAtom(props.environmentId));
-  if (!workersNeedAttention(workers)) return null;
+  const state = useAtomValue(boardEnvironment.workersAtom(props.environmentId));
+  const readinessUpdates = useBoardReadinessUpdates(props.environmentId, state);
+  if (!workersNeedAttention(state.workers, readinessUpdates)) return null;
   return (
     <span
       aria-label="A worker needs attention"

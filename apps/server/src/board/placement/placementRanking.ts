@@ -41,8 +41,9 @@ export interface PlacementWorkerFacts {
   readonly atFloor: boolean;
   /** Has a checkout of the project's repository. */
   readonly hasCheckout: boolean;
-  /** The project's readiness there: ready, still on its way, or failed and needing a human. */
-  readonly readiness: "ready" | "pending" | "failed";
+  /** The project's readiness there: ready, still on its way, failed and needing a human, or
+      `outdated`: the project has readiness checks and the worker is too old to run them. */
+  readonly readiness: "ready" | "pending" | "failed" | "outdated";
   readonly providerSignedIn: boolean;
   readonly quotaRoom: boolean;
   /** Held for another card, or being removed. */
@@ -94,6 +95,7 @@ function placementVerdict(
   if (!facts.online) return no("offline");
   if (!facts.atFloor) return no("needs-update");
   if (!facts.hasCheckout) return no("no-checkout");
+  if (facts.readiness === "outdated") return no("needs-update");
   if (facts.readiness === "failed") return no("not-ready");
   if (facts.readiness === "pending") return no("setting-up");
   if (!facts.providerSignedIn) return no("provider");
@@ -240,12 +242,41 @@ export function rankPlacement(input: {
             ? localFirst
               ? "this server had nothing running"
               : otherWorkers
-                ? "no other worker could take it"
+                ? noOtherWorkerReason(input.workers, verdicts)
                 : "the only ready worker"
             : remoteReason(worker, remotes.indexOf(worker));
     return { workerId: worker.workerId, reason };
   });
   return { ranked, verdicts };
+}
+
+const INELIGIBLE_PHRASES: Record<PlacementIneligibility, string> = {
+  offline: "is offline",
+  "needs-update": "needs a T3o update",
+  "no-checkout": "has no checkout of the project",
+  "not-ready": "failed the project's readiness checks",
+  "setting-up": "is still setting up the project",
+  provider: "isn't signed in to the provider",
+  quota: "is at its provider's quota threshold",
+  closed: "is reserved for another card",
+  "too-big": "is too small for the card",
+  capacity: "has no room",
+};
+
+/** Why the board server took a card other workers exist for: each other worker and what ruled
+    it out, so a worker that quietly can't take the project's cards shows on the card. */
+function noOtherWorkerReason(
+  workers: ReadonlyArray<PlacementWorkerFacts>,
+  verdicts: ReadonlyArray<PlacementVerdict>,
+): string {
+  const ruledOut = verdicts.flatMap((verdict) => {
+    if (verdict.workerId === BOARD_LOCAL_WORKER_ID || verdict.ineligible === null) return [];
+    const label = workers.find((worker) => worker.workerId === verdict.workerId)?.label;
+    return [`${label ?? verdict.workerId} ${INELIGIBLE_PHRASES[verdict.ineligible]}`];
+  });
+  return ruledOut.length === 0
+    ? "no other worker could take it"
+    : `no other worker could take it: ${ruledOut.join("; ")}`;
 }
 
 /** The board server goes first only with no active card, no busy thread, and every eligible
@@ -447,7 +478,7 @@ export function placementFacts(input: {
   const tooOld =
     input.readinessConfigured && snapshot !== null && !boardWorkerSpeaksReadiness(snapshot);
   const readiness: PlacementWorkerFacts["readiness"] = tooOld
-    ? "failed"
+    ? "outdated"
     : readinessEntry === null || readinessEntry.state === "ready"
       ? "ready"
       : readinessEntry.state === "cloning" || readinessEntry.state === "checking"

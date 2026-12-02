@@ -12,6 +12,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   boardCardWorkerTrouble,
+  boardReadinessUpdates,
   boardWorkersAttention,
   boardCardMoveNotice,
   boardMoveDialogStatus,
@@ -612,5 +613,40 @@ describe("worker trouble (T3O-66)", () => {
       "Offline",
       `Needs T3o ${BOARD_WORKER_PROTOCOL_FLOOR_T3O_VERSION} or newer`,
     ]);
+  });
+
+  it("a connected worker too old for a project's readiness checks needs attention (T3O-124)", () => {
+    const workers = state([
+      worker(GPU, "gpu-rig", { state: "offline" }),
+      worker(MBP, "old-mini"),
+      worker(LINUX, "linux-box"),
+    ]);
+    const updates = boardReadinessUpdates({
+      outdated: new Set([MBP, GPU]),
+      state: workers,
+      projects: [
+        { title: "z5", readinessConfigured: true },
+        { title: "site", readinessConfigured: false },
+      ],
+    });
+    // The offline worker is flagged as offline already; only a connected one is listed here.
+    expect([...updates]).toEqual([[MBP, ["z5"]]]);
+    const attention = boardWorkersAttention([], workers, updates);
+    expect(attention?.label).toBe("2 workers need attention");
+    expect(attention?.rows.map((row) => [row.label, row.status])).toEqual([
+      ["gpu-rig", "Offline"],
+      ["old-mini", "Needs update"],
+    ]);
+    expect(attention?.rows[1]?.note).toBe(
+      "Too old for readiness checks, so it takes no z5 cards. Run pnpm t3o-update on it.",
+    );
+    // With no project asking for readiness checks, an old worker is fine.
+    expect(
+      boardReadinessUpdates({
+        outdated: new Set([MBP]),
+        state: workers,
+        projects: [{ title: "site", readinessConfigured: false }],
+      }).size,
+    ).toBe(0);
   });
 });

@@ -3,7 +3,7 @@
  * or needs an update, listing the cards each has paused. Amber: the cards
  * are held on something outside themselves.
  */
-import type { BoardCardShell, BoardWorkersState } from "@t3tools/contracts";
+import type { BoardCardShell, BoardWorkersState, EnvironmentId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { ServerOffIcon } from "lucide-react";
 import { useState } from "react";
@@ -12,15 +12,18 @@ import { Button } from "../../components/ui/button";
 import { Popover, PopoverTrigger } from "../../components/ui/popover";
 import { boardWorkersAttention } from "./cardWorker";
 import { BoardPopoverPopup } from "../ui/BoardPopoverPopup";
+import { useBoardReadinessUpdates } from "./useBoardReadinessUpdates";
 
 export function BoardWorkersAttentionPill(props: {
+  readonly environmentId: EnvironmentId;
   readonly cards: ReadonlyArray<BoardCardShell>;
   readonly workers: BoardWorkersState;
   readonly onOpenCard: (cardId: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const navigate = useNavigate();
-  const attention = boardWorkersAttention(props.cards, props.workers);
+  const readinessUpdates = useBoardReadinessUpdates(props.environmentId, props.workers);
+  const attention = boardWorkersAttention(props.cards, props.workers, readinessUpdates);
   if (attention === null) return null;
 
   return (
@@ -49,9 +52,11 @@ export function BoardWorkersAttentionPill(props: {
               <span className="text-board-11-5 text-warning-foreground">{row.status}</span>
             </div>
             <span className="text-board-11-5 text-muted-foreground">
-              {row.pausedCards.length === 0
-                ? "No cards are paused."
-                : `${row.pausedCards.length} ${row.pausedCards.length === 1 ? "card" : "cards"} paused. They carry on ${row.resumesWhen}.`}
+              {row.note !== null
+                ? row.note
+                : row.pausedCards.length === 0
+                  ? "No cards are paused."
+                  : `${row.pausedCards.length} ${row.pausedCards.length === 1 ? "card" : "cards"} paused. They carry on ${row.resumesWhen}.`}
             </span>
             {row.pausedCards.map((card) => (
               <button

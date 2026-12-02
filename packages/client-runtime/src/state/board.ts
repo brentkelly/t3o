@@ -192,6 +192,8 @@ import {
   boardRefreshAccounts,
   boardQuotaView,
   EMPTY_BOARD_QUOTA_VIEW,
+  boardReadinessOutdatedView,
+  EMPTY_BOARD_READINESS_OUTDATED_VIEW,
 } from "./boardCapacity.ts";
 import {
   boardCardLinkedThreadIds,
@@ -1067,11 +1069,25 @@ export function createBoardEnvironmentAtoms<R, ER>(
     }).pipe(Atom.withLabel(`environment-board-quota:${environmentId}`));
   });
 
+  /** T3o: the workers too old to run readiness checks (T3O-124), for the board header and the
+      Workers nav dot. Changes only when a worker's release does. */
+  const readinessOutdatedAtom = Atom.family((environmentId: EnvironmentId) => {
+    let previous = EMPTY_BOARD_READINESS_OUTDATED_VIEW;
+    return Atom.make((get) => {
+      const result = get(capacityAtom({ environmentId, input: {} }));
+      previous = AsyncResult.isSuccess(result)
+        ? boardReadinessOutdatedView(result.value, previous)
+        : previous;
+      return previous;
+    }).pipe(Atom.withLabel(`environment-board-readiness-outdated:${environmentId}`));
+  });
+
   return {
     boardAtom,
     cardThreadShellsAtom,
     capacityAtom,
     quotaAtom,
+    readinessOutdatedAtom,
     capacityAction: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:board:capacity-action",
       execute: (input: BoardWorkersCapacityActionInput) => boardCapacityAction(input),
