@@ -1038,35 +1038,81 @@ describe("worktreeAtDone: remove (T3O-123)", () => {
     ),
   );
 
-  it.effect("a merged card whose branch Done deletes is removed only when clean", () =>
-    withGovernor(
-      {
-        board: {
-          nextCardNumberByProject: {},
-          cards: [doneCard({ pullRequest: cachedPr("merged") })],
+  it.effect(
+    "a dirty merged card whose branch Done deletes is snapshotted and force-removed",
+    () => {
+      const retires: Array<string> = [];
+      return withGovernor(
+        {
+          board: {
+            nextCardNumberByProject: {},
+            cards: [doneCard({ pullRequest: cachedPr("merged") })],
+          },
+          settings: settings("remove"),
+          pullRequest: forgePr("merged"),
+          // A stray pnpm-lock.yaml edit after the merge kept these worktrees for good (PLA-16).
+          worktreeDirty: true,
+          worktreeUndurable: true,
+          workspaces: withWorktreeOps({
+            snapshotWorktree: () =>
+              Effect.succeed({
+                outcome: "snapshotted",
+                ref: SNAPSHOT_REF,
+                sha: "a".repeat(40),
+              } as const),
+            retireWorktree: (input) =>
+              Effect.sync(() => {
+                retires.push(`${input.worktreePath} ${input.kind}`);
+                return { outcome: "removed", hookWarning: null } as const;
+              }),
+          }),
         },
-        settings: settings("remove"),
-        pullRequest: forgePr("merged"),
-        // Commits made after the merge live only on the branch Done is about to delete.
-        worktreeUndurable: true,
-        workspaces: withWorktreeOps({
-          snapshotWorktree: () => Effect.die("a branch Done deletes must not be force-removed"),
-          retireWorktree: () => Effect.die("a branch Done deletes must not be force-removed"),
-        }),
-      },
-      (h) =>
-        Effect.gen(function* () {
-          yield* h.reactor.drainWorktreeSweep;
-          assert.deepEqual(yield* h.removedWorktrees, []);
-          const kept = (yield* h.board).cards[0]!.worktree;
-          assert.equal(kept?.status, "ready");
-          assert.include(kept?.reclaimBlockedReason ?? "", "its branch is deleted at Done");
-        }),
-    ),
+        (h) =>
+          Effect.gen(function* () {
+            yield* h.reactor.drainWorktreeSweep;
+            assert.deepEqual(retires, ["/tmp/wt/card-1 forced"]);
+            assert.equal((yield* h.board).cards[0]!.worktree?.status, "reclaimed");
+            const [note] = cleanupNotes(yield* h.commands);
+            assert.include(note, "and the commits under it");
+            assert.include(note, SNAPSHOT_REF);
+          }),
+      );
+    },
   );
 
-  it.effect("an open pull request that merges after the reclaim found its worktree kept", () => {
-    let forge = forgePr("open");
+  it.effect(
+    "a clean worktree whose unpushed commits only its branch holds is still removed",
+    () => {
+      const retires: Array<string> = [];
+      return withGovernor(
+        {
+          board: {
+            nextCardNumberByProject: {},
+            cards: [doneCard({ pullRequest: cachedPr("merged") })],
+          },
+          settings: settings("remove"),
+          pullRequest: forgePr("merged"),
+          worktreeUndurable: true,
+          workspaces: withWorktreeOps({
+            snapshotWorktree: () => Effect.succeed({ outcome: "nothing" } as const),
+            retireWorktree: (input) =>
+              Effect.sync(() => {
+                retires.push(`${input.worktreePath} ${input.kind}`);
+                return { outcome: "removed", hookWarning: null } as const;
+              }),
+          }),
+        },
+        (h) =>
+          Effect.gen(function* () {
+            yield* h.reactor.drainWorktreeSweep;
+            assert.deepEqual(retires, ["/tmp/wt/card-1 forced"]);
+            assert.equal((yield* h.board).cards[0]!.worktree?.status, "reclaimed");
+          }),
+      );
+    },
+  );
+
+  it.effect("an open pull request Done deletes on merge is force-removed too", () => {
     const forced: Array<string> = [];
     return withGovernor(
       {
@@ -1075,7 +1121,8 @@ describe("worktreeAtDone: remove (T3O-123)", () => {
           cards: [doneCard({ pullRequest: cachedPr("open") })],
         },
         settings: settings("remove"),
-        pullRequestOf: () => forge,
+        pullRequest: forgePr("open"),
+        worktreeDirty: true,
         worktreeUndurable: true,
         workspaces: withWorktreeOps({
           snapshotWorktree: () =>
@@ -1093,20 +1140,21 @@ describe("worktreeAtDone: remove (T3O-123)", () => {
       (h) =>
         Effect.gen(function* () {
           yield* h.reactor.drainWorktreeSweep;
-          assert.deepEqual(forced, []);
-          assert.equal((yield* h.board).cards[0]!.worktree?.status, "ready");
-          // The merge lands later; Done's branch cleanup runs with the worktree still holding it.
-          forge = forgePr("merged");
-          yield* h.reactor.refreshPullRequest((yield* h.board).cards[0]!.id);
-          assert.equal((yield* h.board).cards[0]!.pullRequest?.state, "merged");
-          assert.deepEqual(forced, []);
-          assert.equal((yield* h.board).cards[0]!.worktree?.status, "ready");
+          assert.deepEqual(forced, ["snapshot", "retire"]);
+          assert.equal((yield* h.board).cards[0]!.worktree?.status, "reclaimed");
         }),
     );
   });
 
-  it.effect("falls back to the safety rule, saying why, when the changes are over the cap", () =>
-    withGovernor(
+  const forcedRetires = (retires: Array<string>) => (input: { readonly worktreePath: string }) =>
+    Effect.sync(() => {
+      retires.push(input.worktreePath);
+      return { outcome: "removed", hookWarning: null } as const;
+    });
+
+  it.effect("force-removes changes over the snapshot cap, saying they weren't saved", () => {
+    const retires: Array<string> = [];
+    return withGovernor(
       {
         board: { nextCardNumberByProject: {}, cards: [doneCard()] },
         settings: settings("remove"),
@@ -1115,25 +1163,59 @@ describe("worktreeAtDone: remove (T3O-123)", () => {
         workspaces: withWorktreeOps({
           snapshotWorktree: () =>
             Effect.succeed({ outcome: "over-cap", bytes: 300 * 1024 * 1024 } as const),
-          retireWorktree: () => Effect.die("a worktree over the cap must not be force-removed"),
+          retireWorktree: forcedRetires(retires),
         }),
       },
       (h) =>
         Effect.gen(function* () {
           yield* h.reactor.drainWorktreeSweep;
-          assert.deepEqual(yield* h.removedWorktrees, []);
-          const kept = (yield* h.board).cards[0]!.worktree;
-          assert.equal(kept?.status, "ready");
-          assert.equal(
-            kept?.reclaimBlockedReason,
-            "1 uncommitted change (README.md). It was not force-removed: its uncommitted changes (300 MB) are over the 200 MB snapshot cap",
-          );
+          assert.deepEqual(retires, ["/tmp/wt/card-1"]);
+          assert.equal((yield* h.board).cards[0]!.worktree?.status, "reclaimed");
+          const [note] = cleanupNotes(yield* h.commands);
+          assert.include(note, "without saving its uncommitted changes (300 MB)");
         }),
-    ),
+    );
+  });
+
+  it.effect(
+    "says a nested repository's changes weren't saved, but its unpushed commits were",
+    () => {
+      const retires: Array<string> = [];
+      const ref = "refs/t3o/discarded/T3O-1-20261118T100503";
+      return withGovernor(
+        {
+          board: { nextCardNumberByProject: {}, cards: [doneCard()] },
+          settings: settings("remove"),
+          pullRequest: null,
+          worktreeDirty: true,
+          workspaces: withWorktreeOps({
+            snapshotWorktree: () =>
+              Effect.succeed({
+                outcome: "nested-repository",
+                path: "vendor/lib",
+                commits: { ref, sha: "abc123" },
+              } as const),
+            retireWorktree: forcedRetires(retires),
+          }),
+        },
+        (h) =>
+          Effect.gen(function* () {
+            yield* h.reactor.drainWorktreeSweep;
+            assert.deepEqual(retires, ["/tmp/wt/card-1"]);
+            const [saved, unsaved] = cleanupNotes(yield* h.commands);
+            assert.include(saved, `Saved the worktree's unpushed commits to ${ref}`);
+            assert.include(
+              unsaved,
+              "without saving its uncommitted changes, since vendor/lib is a nested repository",
+            );
+          }),
+      );
+    },
   );
 
-  it.effect("an old worker that lacks the snapshot falls back to the safety rule", () =>
-    withGovernor(
+  it.effect("force-removes when the snapshot fails, saying the work wasn't saved", () => {
+    const retires: Array<string> = [];
+    return withGovernor(
       {
         board: { nextCardNumberByProject: {}, cards: [doneCard()] },
         settings: settings("remove"),
@@ -1147,39 +1229,82 @@ describe("worktreeAtDone: remove (T3O-123)", () => {
                 detail: "This worker's T3o is too old for the board's git operations; update it.",
               }),
             ),
-          retireWorktree: () => Effect.die("an unsnapshotted worktree must not be force-removed"),
+          retireWorktree: forcedRetires(retires),
         }),
       },
       (h) =>
         Effect.gen(function* () {
           yield* h.reactor.drainWorktreeSweep;
-          assert.deepEqual(yield* h.removedWorktrees, []);
-          assert.include(
-            (yield* h.board).cards[0]!.worktree?.reclaimBlockedReason ?? "",
-            "couldn't be saved first (This worker's T3o is too old",
-          );
+          assert.deepEqual(retires, ["/tmp/wt/card-1"]);
+          assert.equal((yield* h.board).cards[0]!.worktree?.status, "reclaimed");
+          const [note] = cleanupNotes(yield* h.commands);
+          assert.include(note, "couldn't be checked or saved: This worker's T3o is too old");
         }),
-    ),
-  );
+    );
+  });
 
-  it.effect("a clean worktree a failed snapshot held back is still removed by the rule", () =>
+  it.effect("notes nothing unsaved when the removal after a failed snapshot fails too", () =>
     withGovernor(
       {
         board: { nextCardNumberByProject: {}, cards: [doneCard()] },
         settings: settings("remove"),
         pullRequest: null,
+        worktreeDirty: true,
         workspaces: withWorktreeOps({
           snapshotWorktree: () =>
-            Effect.fail(new BoardWorkerGitError({ operation: "snapshotWorktree", detail: "old" })),
+            Effect.fail(
+              new BoardWorkerGitError({
+                operation: "snapshotWorktree",
+                detail: "git status failed",
+              }),
+            ),
+          retireWorktree: () =>
+            Effect.fail(
+              new BoardWorkerGitError({ operation: "retireWorktree", detail: "index.lock exists" }),
+            ),
         }),
       },
       (h) =>
         Effect.gen(function* () {
           yield* h.reactor.drainWorktreeSweep;
-          assert.deepEqual(yield* h.removedWorktrees, ["/tmp/wt/card-1"]);
+          yield* h.reactor.drainWorktreeSweep;
+          assert.notEqual((yield* h.board).cards[0]!.worktree?.status, "reclaimed");
+          assert.deepEqual(cleanupNotes(yield* h.commands), []);
         }),
     ),
   );
+
+  it.effect("says a clean worktree's unpushed commits were saved before it went", () => {
+    const retires: Array<string> = [];
+    return withGovernor(
+      {
+        board: {
+          nextCardNumberByProject: {},
+          cards: [doneCard({ pullRequest: cachedPr("merged") })],
+        },
+        settings: settings("remove"),
+        pullRequest: forgePr("merged"),
+        worktreeUndurable: true,
+        workspaces: withWorktreeOps({
+          snapshotWorktree: () =>
+            Effect.succeed({
+              outcome: "snapshotted",
+              ref: SNAPSHOT_REF,
+              sha: "a".repeat(40),
+              commitsOnly: true,
+            } as const),
+          retireWorktree: forcedRetires(retires),
+        }),
+      },
+      (h) =>
+        Effect.gen(function* () {
+          yield* h.reactor.drainWorktreeSweep;
+          assert.deepEqual(retires, ["/tmp/wt/card-1"]);
+          const [note] = cleanupNotes(yield* h.commands);
+          assert.include(note, `Saved the worktree's unpushed commits to ${SNAPSHOT_REF}`);
+        }),
+    );
+  });
 });
 
 describe("worktreeAtDone: kept worktrees are stripped (T3O-123)", () => {

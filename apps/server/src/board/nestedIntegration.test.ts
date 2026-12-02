@@ -35,6 +35,11 @@ import {
 } from "./supervisorHarness.testkit.ts";
 
 const settings = settingsWith({ building: [codexStep], globalMaxConcurrent: 4 });
+const keepUnsafeSettings = settingsWith({
+  building: [codexStep],
+  globalMaxConcurrent: 4,
+  worktreeAtDone: "remove-if-clean",
+});
 const building = String(BOARD_SEED_STAGE_IDS.building);
 const review = String(BOARD_SEED_STAGE_IDS.review);
 const merge = String(BOARD_SEED_STAGE_IDS.merge);
@@ -648,14 +653,31 @@ describe("cancelling a started leaf's work to make it a parent (T3O-28)", () => 
       ),
   );
 
-  // Under the default `remove`, too: cancelled work is never force-removed (T3O-123), since its
-  // branch is deleted once the worktree goes.
-  it.effect("a kept worktree keeps its branch, and Remove worktree then takes both", () => {
+  it.effect("under remove, unpushed cancelled work is removed with its branch all the same", () => {
     const cancelled = asCancelled(card("card-x", building, { worktree: readyWorktree("card-x") }));
     return withGovernor(
       {
         board: { cards: [cancelled], nextCardNumberByProject: {} },
         settings,
+        worktreeUndurable: true,
+      },
+      (h) =>
+        Effect.gen(function* () {
+          yield* h.pumpDomain(workCancelledEvent(cancelled, 1));
+          yield* h.reactor.drainWorktreeSweep;
+          assert.include(yield* h.removedWorktrees, "/tmp/wt/card-x");
+          assert.deepStrictEqual(remoteDeletes(yield* h.gitInvocations), ["board/card-x"]);
+        }),
+    );
+  });
+
+  // Under `remove-if-clean`, cancelled work that exists nowhere else keeps its worktree.
+  it.effect("a kept worktree keeps its branch, and Remove worktree then takes both", () => {
+    const cancelled = asCancelled(card("card-x", building, { worktree: readyWorktree("card-x") }));
+    return withGovernor(
+      {
+        board: { cards: [cancelled], nextCardNumberByProject: {} },
+        settings: keepUnsafeSettings,
         worktreeUndurable: true,
       },
       (h) =>
@@ -678,7 +700,7 @@ describe("cancelling a started leaf's work to make it a parent (T3O-28)", () => 
     return withGovernor(
       {
         board: { cards: [cancelled], nextCardNumberByProject: {} },
-        settings,
+        settings: keepUnsafeSettings,
         worktreeUndurable: true,
       },
       (h) =>
@@ -700,7 +722,7 @@ describe("cancelling a started leaf's work to make it a parent (T3O-28)", () => 
     return withGovernor(
       {
         board: { cards: [cancelled], nextCardNumberByProject: {} },
-        settings,
+        settings: keepUnsafeSettings,
         worktreeUndurable: true,
       },
       (h) =>

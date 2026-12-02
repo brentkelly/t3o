@@ -115,7 +115,7 @@ function LifecycleSection({ board, update }: { board: BoardSettings; update: Upd
       <BoardSettingsCard id="board-worktree-at-done">
         <BoardSettingsCardRow
           label="At Done, a card's worktree is…"
-          description="Also applies when a card is archived or its work is cancelled. Removed saves uncommitted changes to a snapshot ref first; its branch stays. A worktree that stays has the files git ignores (build output, node_modules) deleted, keeping .env files and editor folders."
+          description="Also applies when a card is archived or its work is cancelled. Removed always removes it, stopping anything still running there, and first saves uncommitted changes or unpushed commits to a snapshot ref when it can. A worktree that stays has the files git ignores (build output, node_modules) deleted, keeping .env files and editor folders."
           control={
             <Select
               value={board.lifecycle.worktreeAtDone}
