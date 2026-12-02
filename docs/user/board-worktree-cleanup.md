@@ -52,10 +52,11 @@ Moving the card back out of Done does not restore it for you.
 
 The saved ref also holds the branch's commits, so it survives the branch being deleted.
 
-Some work can't be saved: more than 200 MB of changed and untracked files, changes inside a
-nested repository or submodule (a snapshot would hold only its commit pointer), git failing, or a
-worker running an older T3o (which also doesn't save unpushed commits from a clean worktree). The
-worktree is removed anyway, and once it is gone the card's activity says what wasn't saved and why.
+Some uncommitted work can't be saved: more than 200 MB of changed and untracked files, or changes
+inside a nested repository or submodule (a snapshot would hold only its commit pointer). The
+branch's unpushed commits are still saved then. Nothing is saved when git fails, or on a worker
+running an older T3o. The worktree is removed anyway, and once it is gone the card's activity says
+what wasn't saved and why.
 
 ## Kept worktrees are slimmed down
 

@@ -114,6 +114,15 @@ export const BOARD_DISCARDED_REF_MAX_AGE_DAYS = 30;
 /** Over this much changed and untracked data, a worktree's uncommitted work is not snapshotted. */
 export const BOARD_WORKTREE_SNAPSHOT_CAP_BYTES = 200 * 1024 * 1024;
 
+/** HEAD's commits that no remote or other branch has, saved under `ref` on a commit of their own. */
+const BoardWorkspaceSavedCommits = Schema.Struct({
+  ref: TrimmedNonEmptyString,
+  sha: TrimmedNonEmptyString,
+  /** Already saved under `ref` by an earlier, failed removal. */
+  reused: Schema.optionalKey(Schema.Boolean),
+});
+export type BoardWorkspaceSavedCommits = typeof BoardWorkspaceSavedCommits.Type;
+
 export const BoardWorkspaceSnapshotResult = Schema.Union([
   Schema.Struct({
     outcome: Schema.Literal("snapshotted"),
@@ -121,12 +130,23 @@ export const BoardWorkspaceSnapshotResult = Schema.Union([
     sha: TrimmedNonEmptyString,
     /** The same work was already saved under `ref` by an earlier, failed removal. */
     reused: Schema.optionalKey(Schema.Boolean),
-    /** Nothing was uncommitted: `ref` points at HEAD, whose commits are on no remote. */
+    /** Nothing was uncommitted: `ref` holds only HEAD's commits, which are on no remote. */
     commitsOnly: Schema.optionalKey(Schema.Boolean),
   }),
   /** Nothing uncommitted: the worktree can go as it is. */
   Schema.Struct({ outcome: Schema.Literal("nothing") }),
-  Schema.Struct({ outcome: Schema.Literal("over-cap"), bytes: NonNegativeInt }),
+  /** Uncommitted work too big to snapshot; `commits` when unpushed HEAD was saved instead. */
+  Schema.Struct({
+    outcome: Schema.Literal("over-cap"),
+    bytes: NonNegativeInt,
+    commits: Schema.optionalKey(BoardWorkspaceSavedCommits),
+  }),
+  /** Uncommitted work includes a dirty nested repository, which a snapshot can only point at. */
+  Schema.Struct({
+    outcome: Schema.Literal("nested-repository"),
+    path: TrimmedNonEmptyString,
+    commits: Schema.optionalKey(BoardWorkspaceSavedCommits),
+  }),
 ]);
 export type BoardWorkspaceSnapshotResult = typeof BoardWorkspaceSnapshotResult.Type;
 

@@ -11,6 +11,7 @@ import * as NodePath from "node:path";
 import {
   BOARD_DISCARDED_REF_PREFIX,
   BoardWorkerGitError,
+  type BoardWorkspaceSavedCommits as SavedCommits,
   type BoardWorkspaceSnapshotResult,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -194,9 +195,34 @@ const newestSnapshotRef = Effect.fn("newestSnapshotRef")(function* (
   return newest;
 });
 
+/** Commit `tree` on HEAD, dated `nowMs` so pruning ages a snapshot ref from when it was saved. */
+const commitOnHead = Effect.fn("commitOnHead")(function* (
+  git: GitVcsDriver.GitVcsDriver["Service"],
+  cwd: string,
+  tree: string,
+  message: string,
+  nowMs: number,
+) {
+  const ident = yield* run(git, "ident", cwd, ["var", "GIT_COMMITTER_IDENT"]);
+  const date = `${Math.floor(nowMs / 1000)} +0000`;
+  return yield* run(git, "commitTree", cwd, ["commit-tree", tree, "-p", "HEAD", "-m", message], {
+    GIT_AUTHOR_DATE: date,
+    GIT_COMMITTER_DATE: date,
+    ...(ident.exitCode === 0
+      ? {}
+      : {
+          GIT_AUTHOR_NAME: "t3o",
+          GIT_AUTHOR_EMAIL: "t3o@localhost",
+          GIT_COMMITTER_NAME: "t3o",
+          GIT_COMMITTER_EMAIL: "t3o@localhost",
+        }),
+  });
+});
+
 /**
- * With nothing uncommitted: point a snapshot ref at HEAD when it holds commits no remote-tracking
- * ref or other local branch has, since the card's branch may be deleted with its worktree.
+ * Save HEAD under a snapshot ref when it holds commits no remote-tracking ref or other local
+ * branch has, since the card's branch may be deleted with its worktree. The ref is a fresh
+ * commit on HEAD with HEAD's tree, so its age is the save's, not the last commit's.
  */
 const saveUnpushedHead = Effect.fn("saveUnpushedHead")(function* (
   git: GitVcsDriver.GitVcsDriver["Service"],
@@ -204,7 +230,6 @@ const saveUnpushedHead = Effect.fn("saveUnpushedHead")(function* (
   cardKey: string,
   nowMs: number,
 ) {
-  const nothing: BoardWorkspaceSnapshotResult = { outcome: "nothing" };
   const own = yield* run(git, "ownBranch", cwd, ["symbolic-ref", "-q", "--short", "HEAD"]);
   const exclude = own.exitCode === 0 ? [`--exclude=${own.stdout.trim()}`] : [];
   const unpushed = yield* run(git, "unpushed", cwd, [
@@ -217,42 +242,48 @@ const saveUnpushedHead = Effect.fn("saveUnpushedHead")(function* (
     "--branches",
   ]);
   // Unknowable is treated as nothing to save: the clean worktree's files are all committed.
-  if (unpushed.exitCode !== 0 || unpushed.stdout.trim() === "") return nothing;
-  const head = yield* run(git, "head", cwd, ["rev-parse", "HEAD"]);
-  if (head.exitCode !== 0) return nothing;
-  const sha = head.stdout.trim();
+  if (unpushed.exitCode !== 0 || unpushed.stdout.trim() === "") return null;
+  const head = yield* run(git, "head", cwd, ["rev-parse", "HEAD", "HEAD^{tree}"]);
+  if (head.exitCode !== 0) return null;
+  const [headSha = "", headTree = ""] = head.stdout.trim().split("\n");
   const earlier = yield* newestSnapshotRef(git, cwd, cardKey);
-  if (earlier !== null && earlier.sha === sha) {
-    const reused: BoardWorkspaceSnapshotResult = {
-      outcome: "snapshotted",
-      ref: earlier.ref,
-      sha,
-      reused: true,
-      commitsOnly: true,
-    };
-    return reused;
+  if (earlier !== null && earlier.parent === headSha && earlier.tree === headTree) {
+    return { ref: earlier.ref, sha: earlier.sha, reused: true } satisfies SavedCommits;
   }
+  const failed = (step: string, result: { readonly stderr: string }) =>
+    new BoardWorkerGitError({
+      operation: "snapshotWorktree",
+      detail: `git ${step} failed: ${result.stderr.trim().split("\n").at(-1) ?? ""}`,
+    });
+  const commit = yield* commitOnHead(
+    git,
+    cwd,
+    headTree,
+    `t3o: unpushed commits of ${cardKey} before its worktree was removed`,
+    nowMs,
+  );
+  if (commit.exitCode !== 0) return yield* failed("commit-tree", commit);
+  const sha = commit.stdout.trim();
   const ref = `${BOARD_DISCARDED_REF_PREFIX}${cardKey}-${snapshotStamp(nowMs)}`;
   const updated = yield* run(git, "updateRef", cwd, ["update-ref", ref, sha]);
-  if (updated.exitCode !== 0) {
-    return yield* new BoardWorkerGitError({
-      operation: "snapshotWorktree",
-      detail: `git update-ref failed: ${updated.stderr.trim().split("\n").at(-1) ?? ""}`,
-    });
-  }
-  const saved: BoardWorkspaceSnapshotResult = {
-    outcome: "snapshotted",
-    ref,
-    sha,
-    commitsOnly: true,
-  };
-  return saved;
+  if (updated.exitCode !== 0) return yield* failed("update-ref", updated);
+  return { ref, sha } satisfies SavedCommits;
 });
+
+/** With nothing uncommitted to save: the unpushed HEAD's ref, or nothing. */
+const asSnapshot = <E, R>(
+  commitsOnly: Effect.Effect<{ readonly commits?: SavedCommits }, E, R>,
+): Effect.Effect<BoardWorkspaceSnapshotResult, E, R> =>
+  Effect.map(commitsOnly, ({ commits }): BoardWorkspaceSnapshotResult =>
+    commits === undefined
+      ? { outcome: "nothing" }
+      : { outcome: "snapshotted", ...commits, commitsOnly: true },
+  );
 
 /**
  * Save uncommitted and untracked (not ignored) work as a commit on HEAD under
- * `refs/t3o/discarded/<key>-<stamp>`, leaving the worktree and index; with none, save unpushed
- * HEAD. Over `capBytes` it saves nothing. Fails on git errors and dirty nested repositories.
+ * `refs/t3o/discarded/<key>-<stamp>`, leaving the worktree and index. With none, over `capBytes`,
+ * or with a dirty nested repository (which a snapshot can't hold), it saves only unpushed HEAD.
  */
 export const snapshotBoardWorktree = Effect.fn("snapshotBoardWorktree")(function* (input: {
   readonly worktreePath: string;
@@ -276,16 +307,19 @@ export const snapshotBoardWorktree = Effect.fn("snapshotBoardWorktree")(function
   ]);
   if (status.exitCode !== 0) return yield* fail("status", status);
   const changed = statusPaths(status.stdout);
-  if (changed.length === 0) {
-    return yield* saveUnpushedHead(git, input.worktreePath, input.cardKey, input.nowMs);
-  }
+  const commitsOnly = Effect.map(
+    saveUnpushedHead(git, input.worktreePath, input.cardKey, input.nowMs),
+    (commits) => (commits === null ? {} : { commits }),
+  );
+  if (changed.length === 0) return yield* asSnapshot(commitsOnly);
 
   let bytes = 0;
   for (const entry of changed) {
     bytes += yield* Effect.promise(() => diskBytes(NodePath.join(input.worktreePath, entry.path)));
   }
   if (bytes > input.capBytes) {
-    return { outcome: "over-cap", bytes } satisfies BoardWorkspaceSnapshotResult;
+    const saved = yield* commitsOnly;
+    return { outcome: "over-cap", bytes, ...saved } satisfies BoardWorkspaceSnapshotResult;
   }
   // `add -A` records a nested repository or submodule as a bare commit pointer, so its own
   // uncommitted or unpushed work would not be in the snapshot.
@@ -299,10 +333,12 @@ export const snapshotBoardWorktree = Effect.fn("snapshotBoardWorktree")(function
         ),
       )
     ) {
-      return yield* new BoardWorkerGitError({
-        operation: "snapshotWorktree",
-        detail: `${entry.path.replace(/\/$/, "")} is a nested repository or submodule with changes, which a snapshot can't hold`,
-      });
+      const saved = yield* commitsOnly;
+      return {
+        outcome: "nested-repository",
+        path: entry.path.replace(/\/$/, ""),
+        ...saved,
+      } satisfies BoardWorkspaceSnapshotResult;
     }
   }
 
@@ -332,9 +368,7 @@ export const snapshotBoardWorktree = Effect.fn("snapshotBoardWorktree")(function
     if (tree.exitCode !== 0) return yield* fail("write-tree", tree);
     const headTree = yield* run(git, "headTree", input.worktreePath, ["rev-parse", "HEAD^{tree}"]);
     if (headTree.exitCode !== 0) return yield* fail("rev-parse", headTree);
-    if (tree.stdout.trim() === headTree.stdout.trim()) {
-      return yield* saveUnpushedHead(git, input.worktreePath, input.cardKey, input.nowMs);
-    }
+    if (tree.stdout.trim() === headTree.stdout.trim()) return yield* asSnapshot(commitsOnly);
     const head = yield* run(git, "head", input.worktreePath, ["rev-parse", "HEAD"]);
     if (head.exitCode !== 0) return yield* fail("rev-parse", head);
     // A removal that failed after an earlier snapshot retries: the same work keeps its one ref.
@@ -351,29 +385,12 @@ export const snapshotBoardWorktree = Effect.fn("snapshotBoardWorktree")(function
         reused: true,
       } satisfies BoardWorkspaceSnapshotResult;
     }
-    const ident = yield* run(git, "ident", input.worktreePath, ["var", "GIT_COMMITTER_IDENT"]);
-    const identityEnv =
-      ident.exitCode === 0
-        ? undefined
-        : {
-            GIT_AUTHOR_NAME: "t3o",
-            GIT_AUTHOR_EMAIL: "t3o@localhost",
-            GIT_COMMITTER_NAME: "t3o",
-            GIT_COMMITTER_EMAIL: "t3o@localhost",
-          };
-    const commit = yield* run(
+    const commit = yield* commitOnHead(
       git,
-      "commitTree",
       input.worktreePath,
-      [
-        "commit-tree",
-        tree.stdout.trim(),
-        "-p",
-        "HEAD",
-        "-m",
-        `t3o: uncommitted work of ${input.cardKey} before its worktree was removed`,
-      ],
-      identityEnv,
+      tree.stdout.trim(),
+      `t3o: uncommitted work of ${input.cardKey} before its worktree was removed`,
+      input.nowMs,
     );
     if (commit.exitCode !== 0) return yield* fail("commit-tree", commit);
     const sha = commit.stdout.trim();

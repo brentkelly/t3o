@@ -8684,8 +8684,9 @@ const make = Effect.gen(function* () {
 
   /**
    * T3o (T3O-123): the `remove` mode always removes, snapshotting uncommitted work or unpushed
-   * commits first when it can. `fallback` is a folder already gone, for the safety rule to tidy;
-   * null is abandoned; `failed` is the worker out of reach.
+   * commits first when it can. `fallback` hands the worktree to the safety rule: a folder already
+   * gone (null) to tidy, or a forced removal that was blocked (its reason), which keeps it. null
+   * is abandoned; `failed` is the worker out of reach.
    */
   const removeFinishedWorktree = Effect.fn("board-supervisor-removeFinishedWorktree")(function* (
     card: BoardCard,
@@ -8706,20 +8707,33 @@ const make = Effect.gen(function* () {
     // Said only once the worktree is gone: an abandoned or failed removal retries, and would
     // otherwise repeat a note about a removal that never happened.
     let unsaved: string | null = null;
+    const noteSaved = (ref: string, saved: string) =>
+      recordWorktreeCleanup(
+        card.id,
+        `Saved ${saved} to ${ref} in ${workspace.checkoutPath ?? "the project checkout"} on ${machine}, kept for ${BOARD_DISCARDED_REF_MAX_AGE_DAYS} days. Restore it there with git checkout -b <name> ${ref}`,
+      );
     if (Result.isFailure(snapshot)) {
       if (snapshot.failure._tag === "WorkerUnavailable") return "failed" as const;
       unsaved = `Removed the worktree on ${machine} without saving any uncommitted work or unpushed commits in it, which couldn't be checked or saved: ${snapshot.failure.detail}`;
-    } else if (snapshot.success.outcome === "over-cap") {
-      unsaved = `Removed the worktree on ${machine} without saving its uncommitted changes (${formatBoardBytes(snapshot.success.bytes)}), which are over the ${formatBoardBytes(BOARD_WORKTREE_SNAPSHOT_CAP_BYTES)} snapshot cap`;
+    } else if (
+      snapshot.success.outcome === "over-cap" ||
+      snapshot.success.outcome === "nested-repository"
+    ) {
+      const { commits } = snapshot.success;
+      if (commits !== undefined && commits.reused !== true) {
+        yield* noteSaved(commits.ref, "the worktree's unpushed commits");
+      }
+      const why =
+        snapshot.success.outcome === "over-cap"
+          ? ` (${formatBoardBytes(snapshot.success.bytes)}), which are over the ${formatBoardBytes(BOARD_WORKTREE_SNAPSHOT_CAP_BYTES)} snapshot cap`
+          : `, since ${snapshot.success.path} is a nested repository or submodule with changes, which a snapshot can't hold`;
+      unsaved = `Removed the worktree on ${machine} without saving its uncommitted changes${why}`;
     } else if (snapshot.success.outcome === "snapshotted" && snapshot.success.reused !== true) {
-      const { ref } = snapshot.success;
-      const saved =
+      yield* noteSaved(
+        snapshot.success.ref,
         snapshot.success.commitsOnly === true
           ? "the worktree's unpushed commits"
-          : "the worktree's uncommitted work, and the commits under it,";
-      yield* recordWorktreeCleanup(
-        card.id,
-        `Saved ${saved} to ${ref} in ${workspace.checkoutPath ?? "the project checkout"} on ${machine}, kept for ${BOARD_DISCARDED_REF_MAX_AGE_DAYS} days. Restore it there with git checkout -b <name> ${ref}`,
+          : "the worktree's uncommitted work, and the commits under it,",
       );
     }
     if (!(yield* stillWanted)) return null;

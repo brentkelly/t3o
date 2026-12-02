@@ -1177,6 +1177,42 @@ describe("worktreeAtDone: remove (T3O-123)", () => {
     );
   });
 
+  it.effect(
+    "says a nested repository's changes weren't saved, but its unpushed commits were",
+    () => {
+      const retires: Array<string> = [];
+      const ref = "refs/t3o/discarded/T3O-1-20261118T100503";
+      return withGovernor(
+        {
+          board: { nextCardNumberByProject: {}, cards: [doneCard()] },
+          settings: settings("remove"),
+          pullRequest: null,
+          worktreeDirty: true,
+          workspaces: withWorktreeOps({
+            snapshotWorktree: () =>
+              Effect.succeed({
+                outcome: "nested-repository",
+                path: "vendor/lib",
+                commits: { ref, sha: "abc123" },
+              } as const),
+            retireWorktree: forcedRetires(retires),
+          }),
+        },
+        (h) =>
+          Effect.gen(function* () {
+            yield* h.reactor.drainWorktreeSweep;
+            assert.deepEqual(retires, ["/tmp/wt/card-1"]);
+            const [saved, unsaved] = cleanupNotes(yield* h.commands);
+            assert.include(saved, `Saved the worktree's unpushed commits to ${ref}`);
+            assert.include(
+              unsaved,
+              "without saving its uncommitted changes, since vendor/lib is a nested repository",
+            );
+          }),
+      );
+    },
+  );
+
   it.effect("force-removes when the snapshot fails, saying the work wasn't saved", () => {
     const retires: Array<string> = [];
     return withGovernor(

@@ -126,29 +126,43 @@ describe("snapshotBoardWorktree", () => {
     }).pipe(Effect.scoped, Effect.provide(GitLayer)),
   );
 
-  it.effect("points a ref at HEAD when a clean worktree has commits on no remote", () =>
+  it.effect("saves a clean worktree's commits on no remote under a ref of their own", () =>
     Effect.gen(function* () {
       const { repo, worktree } = yield* repoWithWorktree;
       write(NodePath.join(worktree, "feature.ts"), "export {};\n");
       yield* sh(worktree, ["add", "."]);
-      yield* sh(worktree, ["commit", "-m", "unpushed"]);
-      const snapshot = (nowMs: number) =>
-        snapshotBoardWorktree({ worktreePath: worktree, cardKey: "T3O-1", capBytes: 1024, nowMs });
-      const result = yield* snapshot(NOW);
+      // Committed long before the save: the ref must still age from when it was saved.
+      yield* sh(worktree, ["commit", "-m", "unpushed"], {
+        GIT_COMMITTER_DATE: "2020-01-01T00:00:00Z",
+        GIT_AUTHOR_DATE: "2020-01-01T00:00:00Z",
+      });
+      const result = yield* snapshotBoardWorktree({
+        worktreePath: worktree,
+        cardKey: "T3O-1",
+        capBytes: 1024,
+        nowMs: NOW,
+      });
       const head = yield* sh(worktree, ["rev-parse", "HEAD"]);
+      const ref = "refs/t3o/discarded/T3O-1-20261118T100503";
       assert.deepStrictEqual(result, {
         outcome: "snapshotted",
-        ref: "refs/t3o/discarded/T3O-1-20261118T100503",
-        sha: head,
+        ref,
+        sha: yield* sh(repo, ["rev-parse", ref]),
         commitsOnly: true,
       });
-      // It outlives the branch.
+      assert.strictEqual(yield* sh(repo, ["rev-parse", `${ref}^`]), head);
+      assert.strictEqual(
+        yield* sh(repo, ["rev-parse", `${ref}^{tree}`]),
+        yield* sh(repo, ["rev-parse", `${head}^{tree}`]),
+      );
+      // It outlives the branch, and the daily prune.
       yield* sh(repo, ["worktree", "remove", "--force", worktree]);
       yield* sh(repo, ["branch", "-D", "board/t3o-1"]);
-      assert.strictEqual(
-        yield* sh(repo, ["log", "-1", "--format=%s", "refs/t3o/discarded/T3O-1-20261118T100503"]),
-        "unpushed",
+      assert.deepStrictEqual(
+        yield* pruneDiscardedRefs({ cwd: repo, nowMs: NOW + 86_400_000, maxAgeDays: 30 }),
+        { deleted: 0 },
       );
+      assert.strictEqual(yield* sh(repo, ["log", "-1", "--format=%s", `${ref}^`]), "unpushed");
     }).pipe(Effect.scoped, Effect.provide(GitLayer)),
   );
 
@@ -171,18 +185,34 @@ describe("snapshotBoardWorktree", () => {
     }).pipe(Effect.scoped, Effect.provide(GitLayer)),
   );
 
-  it.effect("refuses changes over the cap, saving nothing", () =>
+  it.effect("refuses changes over the cap, saving only unpushed commits", () =>
     Effect.gen(function* () {
       const { repo, worktree } = yield* repoWithWorktree;
       write(NodePath.join(worktree, "data", "dump.sql"), "y".repeat(5000));
-      const result = yield* snapshotBoardWorktree({
-        worktreePath: worktree,
-        cardKey: "T3O-1",
-        capBytes: 4096,
-        nowMs: NOW,
-      });
-      assert.deepStrictEqual(result, { outcome: "over-cap", bytes: 5000 });
+      const snapshot = () =>
+        snapshotBoardWorktree({
+          worktreePath: worktree,
+          cardKey: "T3O-1",
+          capBytes: 4096,
+          nowMs: NOW,
+        });
+      assert.deepStrictEqual(yield* snapshot(), { outcome: "over-cap", bytes: 5000 });
       assert.strictEqual(yield* sh(repo, ["for-each-ref", "refs/t3o/"]), "");
+
+      write(NodePath.join(worktree, "feature.ts"), "export {};\n");
+      yield* sh(worktree, ["add", "feature.ts"]);
+      yield* sh(worktree, ["commit", "-m", "unpushed"]);
+      const result = yield* snapshot();
+      const ref = "refs/t3o/discarded/T3O-1-20261118T100503";
+      assert.deepStrictEqual(result, {
+        outcome: "over-cap",
+        bytes: 5000,
+        commits: { ref, sha: yield* sh(repo, ["rev-parse", ref]) },
+      });
+      assert.strictEqual(
+        yield* sh(repo, ["rev-parse", `${ref}^`]),
+        yield* sh(worktree, ["rev-parse", "HEAD"]),
+      );
     }).pipe(Effect.scoped, Effect.provide(GitLayer)),
   );
 
@@ -202,7 +232,7 @@ describe("snapshotBoardWorktree", () => {
   );
 
   it.effect(
-    "fails, rather than saving a bare pointer, on a nested repository or dirty submodule",
+    "saves no bare pointer for a nested repository or dirty submodule, only unpushed commits",
     () =>
       Effect.gen(function* () {
         const { root, repo, worktree } = yield* repoWithWorktree;
@@ -212,7 +242,7 @@ describe("snapshotBoardWorktree", () => {
             cardKey: "T3O-1",
             capBytes: 1024 * 1024,
             nowMs: NOW,
-          }).pipe(Effect.flip);
+          });
 
         const nested = NodePath.join(worktree, "vendor", "lib");
         NodeFS.mkdirSync(nested, { recursive: true });
@@ -220,8 +250,10 @@ describe("snapshotBoardWorktree", () => {
         write(NodePath.join(nested, "work.ts"), "unsaved\n");
         yield* sh(nested, ["-c", "user.email=t@t", "-c", "user.name=T", "add", "."]);
         yield* sh(nested, ["-c", "user.email=t@t", "-c", "user.name=T", "commit", "-m", "x"]);
-        const untracked = yield* snapshot();
-        assert.include(untracked.detail, "vendor/lib is a nested repository or submodule");
+        assert.deepStrictEqual(yield* snapshot(), {
+          outcome: "nested-repository",
+          path: "vendor/lib",
+        });
         NodeFS.rmSync(NodePath.join(worktree, "vendor"), { recursive: true, force: true });
 
         // A registered submodule whose only change is uncommitted work inside it.
@@ -241,9 +273,15 @@ describe("snapshotBoardWorktree", () => {
         ]);
         yield* sh(worktree, ["commit", "-m", "add sub"]);
         write(NodePath.join(worktree, "sub", "a.txt"), "changed\n");
+        // Its commit adding the submodule is on no remote, so that much is saved.
         const dirty = yield* snapshot();
-        assert.include(dirty.detail, "sub is a nested repository or submodule");
-        assert.strictEqual(yield* sh(repo, ["for-each-ref", "refs/t3o/"]), "");
+        assert.strictEqual(dirty.outcome, "nested-repository");
+        if (dirty.outcome !== "nested-repository") return;
+        assert.strictEqual(dirty.path, "sub");
+        assert.strictEqual(
+          yield* sh(repo, ["for-each-ref", "--format=%(refname)", "refs/t3o/"]),
+          dirty.commits?.ref,
+        );
       }).pipe(Effect.scoped, Effect.provide(GitLayer)),
   );
 
