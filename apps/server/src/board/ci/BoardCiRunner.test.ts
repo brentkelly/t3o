@@ -127,6 +127,39 @@ live("stops what a step left running outside its process group (Linux)", () =>
   }),
 );
 
+live("an interrupted pass stops what escaped a step that outlives its TERM (Linux)", () =>
+  Effect.gen(function* () {
+    if ((yield* HostProcess.Platform) !== "linux") return;
+    const cwd = workdir();
+    const started = NodePath.join(cwd, "started");
+    // The step traps TERM, so it lives until the group's SIGKILL; until then the escapee is
+    // its child, and so a descendant of this process.
+    const command = `trap : TERM; setsid sh -c 'echo $$ > escaped; exec sleep 60' </dev/null >/dev/null 2>&1 & while [ ! -s escaped ]; do :; done; echo up > ${started}; while :; do sleep 1; done`;
+    const fiber = yield* runPass(
+      request(cwd, [{ name: "Stubborn", command, timeoutMinutes: 5 }]),
+      () => Effect.void,
+    ).pipe(Effect.forkChild);
+    yield* awaitFile(started);
+    const escaped = Number(NodeFS.readFileSync(NodePath.join(cwd, "escaped"), "utf8"));
+    yield* Fiber.interrupt(fiber);
+    const alive = () => {
+      try {
+        process.kill(escaped, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    // No event marks another process's death; bounded well past the kill grace and drain.
+    for (let waited = 0; alive() && waited < 15_000; waited += 100) {
+      yield* Effect.sleep(100);
+    }
+    const survived = alive();
+    if (survived) process.kill(escaped, "SIGKILL");
+    assert.isFalse(survived);
+  }),
+);
+
 live("stops at the first failing step", () =>
   Effect.gen(function* () {
     const cwd = workdir();

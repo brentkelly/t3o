@@ -810,8 +810,14 @@ export const runBoardCiPass: BoardCiRunnerShape["run"] = Effect.fn("BoardCiRunne
       const load = boardCiLoadOf(yield* machine.cpuPressure, threshold);
       const groupStartedMs = yield* Clock.currentTimeMillis;
       // T3o: a step's own group dies with it, but what escaped the group (Playwright's web
-      // servers run in their own) would outlive the pass. An interrupted pass doesn't wait.
+      // servers run in their own) would outlive the pass. An interrupted pass doesn't wait: it
+      // looks again once the group's SIGKILL has landed, as an escapee whose step still runs
+      // reads as the server's own descendant.
       const stopStrays = stopStrayProcesses(request.cwd, groupStartedMs).pipe(Effect.asVoid);
+      const stopStraysAfterKill = stopStrays.pipe(
+        Effect.andThen(Effect.sleep(KILL_GRACE_MS + EXIT_DRAIN_MS)),
+        Effect.andThen(stopStrays),
+      );
       const settled = yield* Effect.forEach(
         group,
         ({ definition, index }) =>
@@ -930,7 +936,9 @@ export const runBoardCiPass: BoardCiRunnerShape["run"] = Effect.fn("BoardCiRunne
         { concurrency: "unbounded" },
       ).pipe(
         Effect.onExit((exit) =>
-          Exit.hasInterrupts(exit) ? Effect.forkDetach(stopStrays).pipe(Effect.asVoid) : stopStrays,
+          Exit.hasInterrupts(exit)
+            ? Effect.forkDetach(stopStraysAfterKill).pipe(Effect.asVoid)
+            : stopStrays,
         ),
       );
       // A group that edited tracked files fails as a whole: CI checks the
