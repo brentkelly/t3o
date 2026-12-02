@@ -280,6 +280,72 @@ describe("card ↔ pull request link", () => {
     );
   });
 
+  describe("a cached none against an open link (T3O-148)", () => {
+    const linkedCard = (): BoardCard => ({
+      ...cardInMerge(),
+      pullRequest: {
+        number: 284,
+        url: openPr.url,
+        state: "open",
+        title: openPr.title,
+        headBranch: openPr.headRef,
+        baseRef: openPr.baseRef,
+        checkedAt: "2026-01-01T00:00:00.000Z",
+      },
+    });
+    it.effect.each([
+      ["a forced hit keeps it", openPr, 284, "linked"],
+      ["a forced none clears it", null, undefined, "none"],
+      ["a forced failure keeps it", { failWith: "unknown host" }, 284, "lookup-failed"],
+    ] as const)("%s", ([, forced, number, outcome]) =>
+      withGovernor(
+        {
+          board: { nextCardNumberByProject: {}, cards: [linkedCard()] },
+          settings: settings(),
+          pullRequestOf: (lookup) => (lookup?.forced === true ? forced : null),
+        },
+        (h) =>
+          Effect.gen(function* () {
+            const result = yield* h.reactor.refreshPullRequest(linkedCard().id);
+            assert.equal(result.outcome, outcome);
+            assert.equal((yield* h.board).cards[0]!.pullRequest?.number, number);
+            assert.deepEqual(yield* h.pullRequestLookups, [{ forced: false }, { forced: true }]);
+          }),
+      ),
+    );
+
+    it.effect("a failed lookup keeps it, without asking twice", () =>
+      withGovernor(
+        {
+          board: { nextCardNumberByProject: {}, cards: [linkedCard()] },
+          settings: settings(),
+          pullRequest: { failWith: "unknown host" },
+        },
+        (h) =>
+          Effect.gen(function* () {
+            yield* h.reactor.refreshPullRequest(linkedCard().id);
+            assert.equal((yield* h.board).cards[0]!.pullRequest?.number, 284);
+            assert.deepEqual(yield* h.pullRequestLookups, [{ forced: false }]);
+          }),
+      ),
+    );
+
+    it.effect("a card with no link makes one lookup", () =>
+      withGovernor(
+        {
+          board: { nextCardNumberByProject: {}, cards: [cardInMerge()] },
+          settings: settings(),
+          pullRequest: null,
+        },
+        (h) =>
+          Effect.gen(function* () {
+            yield* h.reactor.refreshPullRequest(cardInMerge().id);
+            assert.deepEqual(yield* h.pullRequestLookups, [{ forced: false }]);
+          }),
+      ),
+    );
+  });
+
   // T3o: "Check again" is a human asking whether the answer they were
   // just given is still true. Answering that out of the cache that produced it
   // — or out of the failure backoff — is a button that does nothing.
@@ -1920,6 +1986,23 @@ describe("merging a card's pull request", () => {
           }),
       );
     }),
+  );
+
+  it.effect("says why no pull request is known when it could not be looked up (T3O-148)", () =>
+    withGovernor(
+      {
+        board: { nextCardNumberByProject: {}, cards: [cardInMerge()] },
+        settings: settings(),
+        pullRequest: { failWith: "unknown host" },
+      },
+      (h) =>
+        Effect.gen(function* () {
+          assert.deepEqual(yield* h.reactor.mergePullRequest(cardInMerge().id), {
+            outcome: "no-pull-request",
+            detail: "unknown host",
+          });
+        }),
+    ),
   );
 
   it.effect("reports no-pull-request rather than merging blind", () =>

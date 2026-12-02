@@ -590,11 +590,9 @@ export function withGovernor(
         whose point is that the answer CHANGED between two of them — a pull
         request opened after the board was last told there was none. Takes
         precedence over `pullRequest` when both are given. */
-    readonly pullRequestOf?: () =>
-      | BoardFoundPullRequest
-      | { readonly failWith: string }
-      | null
-      | undefined;
+    readonly pullRequestOf?: (lookup?: {
+      readonly forced: boolean;
+    }) => BoardFoundPullRequest | { readonly failWith: string } | null | undefined;
     /** What a number lookup answers. `undefined` reuses `pullRequest` /
         `pullRequestOf` so fixtures that only care about the forge's one
         answer stay as they are. `null` is "this number is gone". */
@@ -1158,7 +1156,8 @@ export function withGovernor(
           Effect.andThen(() => {
             const byBranch = input.pullRequestsByBranch?.get(request.branch);
             if (byBranch !== undefined) return Effect.succeed(byBranch);
-            const configured = input.pullRequestOf?.() ?? input.pullRequest;
+            const configured =
+              input.pullRequestOf?.({ forced: request.force === true }) ?? input.pullRequest;
             if (configured !== undefined && configured !== null && "failWith" in configured) {
               return Effect.fail(
                 new BoardPullRequestGatewayError({

@@ -1373,6 +1373,237 @@ it.effect("a forge-checks step with no pull request holds the card for a human",
   }),
 );
 
+/** The answer a lookup on an unrecognised host gives (T3O-148). */
+const lookupFailed = { failWith: "T3 Code couldn't identify git.test as a forge." };
+const noOpenPr =
+  "GitHub checks waits on the pull request's checks, but the card has no open pull request. Open one, then Retry CI, or Skip CI.";
+const forgeCi = (subject: BoardCard) => ({
+  board: boardWith([subject], mixedConfig([SCRIPT_A, FORGE])),
+  settings,
+});
+const passesScript = Effect.map(
+  scriptedRunner([{ result: "passed", failedIndex: null }]),
+  ({ runner }) => runner,
+);
+
+it.effect("T3O-148: a forge step whose lookup fails holds with the reason", () =>
+  Effect.gen(function* () {
+    const subject = card("forge-unknown", review);
+    yield* withGovernor({ ...forgeCi(subject), pullRequest: lookupFailed }, (h) =>
+      Effect.gen(function* () {
+        yield* enterCiAndRun(h, subject, 1);
+        const held = (yield* live(h, subject.id)).ci;
+        assert.strictEqual(held?.phase, "held");
+        assert.strictEqual(
+          held?.stopReason,
+          "GitHub checks waits on the pull request's checks, but the pull request could not be looked up: T3 Code couldn't identify git.test as a forge. Fix that, then Retry CI, or Skip CI.",
+        );
+      }),
+    ).pipe(Effect.provideService(BoardCiRunner, yield* passesScript));
+  }),
+);
+
+it.effect("T3O-148: a genuine none keeps its hold, after one forced lookup", () =>
+  Effect.gen(function* () {
+    const subject = card("forge-none", review);
+    yield* withGovernor({ ...forgeCi(subject), pullRequest: null }, (h) =>
+      Effect.gen(function* () {
+        yield* enterCiAndRun(h, subject, 1);
+        assert.strictEqual((yield* live(h, subject.id)).ci?.stopReason, noOpenPr);
+        assert.lengthOf(
+          (yield* h.pullRequestLookups).filter((lookup) => lookup.forced),
+          1,
+        );
+      }),
+    ).pipe(Effect.provideService(BoardCiRunner, yield* passesScript));
+  }),
+);
+
+it.effect("T3O-148: a stale cached none is not the genuine-none hold", () =>
+  Effect.gen(function* () {
+    const subject = card("forge-stale", review);
+    yield* withGovernor(
+      {
+        ...forgeCi(subject),
+        pullRequestOf: (lookup) => (lookup?.forced === true ? lookupFailed : null),
+      },
+      (h) =>
+        Effect.gen(function* () {
+          yield* enterCiAndRun(h, subject, 1);
+          assert.include((yield* live(h, subject.id)).ci?.stopReason, "could not be looked up");
+        }),
+    ).pipe(Effect.provideService(BoardCiRunner, yield* passesScript));
+  }),
+);
+
+it.effect("T3O-148: a forge step proceeds when the late lookup finds a draft, readied first", () =>
+  Effect.gen(function* () {
+    const subject = card("forge-late", review);
+    const readiedAtProbe: Array<number> = [];
+    let readied: Effect.Effect<ReadonlyArray<{ readonly number: number }>> = Effect.succeed([]);
+    yield* withGovernor(
+      {
+        ...forgeCi(subject),
+        pullRequestOf: (lookup) => (lookup?.forced === true ? { ...foundPr, isDraft: true } : null),
+        markReadyOutcomes: ["readied"],
+        mergeState: mergeStateWith({ passed: 2, pending: 0, failed: 0 }),
+        mergeStateGate: Effect.suspend(() => readied).pipe(
+          Effect.map((calls) => void readiedAtProbe.push(calls.length)),
+        ),
+      },
+      (h) =>
+        Effect.gen(function* () {
+          readied = h.markReadyCalls;
+          yield* enterCiAndRun(h, subject, 1);
+          assert.deepStrictEqual(
+            (yield* h.markReadyCalls).map((call) => call.number),
+            [7],
+          );
+          assert.strictEqual(readiedAtProbe[0], 1);
+          assert.strictEqual(cardStage(yield* h.board, subject.id), merge);
+        }),
+    ).pipe(Effect.provideService(BoardCiRunner, yield* passesScript));
+  }),
+);
+
+it.effect("T3O-148: a closed pull request's replacement is looked up", () =>
+  Effect.gen(function* () {
+    const subject = card("forge-closed", review, {
+      pullRequest: { ...prOpen, number: 6, state: "closed" } as never,
+    });
+    yield* withGovernor(
+      {
+        ...forgeCi(subject),
+        pullRequestOf: (lookup) =>
+          lookup?.forced === true ? foundPr : { ...foundPr, number: 6, state: "closed" as const },
+        mergeState: mergeStateWith({ passed: 1, pending: 0, failed: 0 }),
+      },
+      (h) =>
+        Effect.gen(function* () {
+          yield* enterCiAndRun(h, subject, 1);
+          assert.strictEqual((yield* live(h, subject.id)).pullRequest?.number, 7);
+          assert.strictEqual(cardStage(yield* h.board, subject.id), merge);
+        }),
+    ).pipe(Effect.provideService(BoardCiRunner, yield* passesScript));
+  }),
+);
+
+it.effect("T3O-148: a pass stopped mid-lookup keeps its own hold", () =>
+  Effect.gen(function* () {
+    const subject = card("forge-stopped", review);
+    const asked = yield* Deferred.make<void>();
+    const answer = yield* Deferred.make<void>();
+    let forced = 0;
+    yield* withGovernor(
+      {
+        ...forgeCi(subject),
+        pullRequest: lookupFailed,
+        // Only the forge step's own lookup is gated: boot and the move pass.
+        onPullRequestLookup: Effect.suspend(() =>
+          forced > 0
+            ? Deferred.succeed(asked, undefined).pipe(Effect.andThen(Deferred.await(answer)))
+            : Effect.void,
+        ),
+        onDispatch: (command) =>
+          Effect.sync(() => {
+            if (
+              command.type === "board.card.record-ci" &&
+              JSON.stringify(command).includes("Waiting for the pull request's checks")
+            ) {
+              forced += 1;
+            }
+          }),
+      },
+      (h) =>
+        Effect.gen(function* () {
+          yield* enterCi(h, subject, 1);
+          yield* Deferred.await(asked);
+          assert.deepStrictEqual(yield* h.reactor.retryCi(subject.id, "stop"), {
+            outcome: "stopped",
+          });
+          yield* Deferred.succeed(answer, undefined);
+          yield* h.reactor.drainCi;
+          const held = (yield* live(h, subject.id)).ci;
+          assert.strictEqual(held?.phase, "held");
+          assert.strictEqual(held?.stopReason, "Stopped by you. Retry CI to run it again.");
+        }),
+    ).pipe(Effect.provideService(BoardCiRunner, yield* passesScript));
+  }),
+);
+
+it.effect("T3O-148: Retry CI links a pull request that became readable", () =>
+  Effect.gen(function* () {
+    const subject = card("forge-retry", review);
+    let repaired = false;
+    yield* withGovernor(
+      {
+        ...forgeCi(subject),
+        pullRequestOf: (lookup) =>
+          repaired && lookup?.forced === true ? foundPr : repaired ? null : lookupFailed,
+        mergeState: mergeStateWith({ passed: 1, pending: 0, failed: 0 }),
+      },
+      (h) =>
+        Effect.gen(function* () {
+          yield* enterCiAndRun(h, subject, 1);
+          assert.strictEqual((yield* live(h, subject.id)).ci?.phase, "held");
+          repaired = true;
+          assert.deepStrictEqual(yield* h.reactor.retryCi(subject.id), { outcome: "retried" });
+          // Linked before the pass starts, not by the forge step.
+          assert.strictEqual((yield* live(h, subject.id)).pullRequest?.number, 7);
+          yield* h.reactor.drainCi;
+          assert.strictEqual(cardStage(yield* h.board, subject.id), merge);
+        }),
+    ).pipe(Effect.provideService(BoardCiRunner, yield* passesScript));
+  }),
+);
+
+it.effect("T3O-148: Retry CI still runs when the lookup fails", () =>
+  Effect.gen(function* () {
+    const { runner } = yield* scriptedRunner(["hang", "hang"]);
+    const subject = card("retry-lookup-fails", review);
+    yield* withGovernor({ board: boardWith([subject]), settings, pullRequest: lookupFailed }, (h) =>
+      Effect.gen(function* () {
+        yield* enterCi(h, subject, 1);
+        yield* h.reactor.drain;
+        yield* h.reactor.retryCi(subject.id, "stop");
+        assert.deepStrictEqual(yield* h.reactor.retryCi(subject.id), { outcome: "retried" });
+      }),
+    ).pipe(Effect.provideService(BoardCiRunner, runner));
+  }),
+);
+
+it.effect("T3O-148: Retry CI still runs when the forge never answers", () =>
+  Effect.gen(function* () {
+    const { runner } = yield* scriptedRunner(["hang", "hang"]);
+    const subject = card("retry-never", review);
+    let stuck = false;
+    const asked = yield* Deferred.make<void>();
+    yield* withGovernor(
+      {
+        board: boardWith([subject]),
+        settings,
+        pullRequest: null,
+        onPullRequestLookup: Effect.suspend(() =>
+          stuck
+            ? Deferred.succeed(asked, undefined).pipe(Effect.andThen(Effect.never))
+            : Effect.void,
+        ),
+      },
+      (h) =>
+        Effect.gen(function* () {
+          yield* enterCi(h, subject, 1);
+          yield* h.reactor.drain;
+          yield* h.reactor.retryCi(subject.id, "stop");
+          stuck = true;
+          const retrying = yield* h.reactor.retryCi(subject.id).pipe(Effect.forkChild);
+          yield* Deferred.await(asked);
+          yield* TestClock.adjust("2 minutes");
+          assert.deepStrictEqual(yield* Fiber.join(retrying), { outcome: "retried" });
+        }),
+    ).pipe(Effect.provideService(BoardCiRunner, runner));
+  }),
+);
+
 const noStopConfig = (steps: ReadonlyArray<BoardCiStep>) =>
   withBoardProjectConfigVersion({ ...ciConfig(), ci: { steps, stopOnFailure: false } });
 

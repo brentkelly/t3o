@@ -6,6 +6,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   describeBoardCheckWorktreeOutcome,
+  describeBoardMergeOutcome,
   describeBoardRefreshOutcome,
 } from "./boardCommandFeedback";
 
@@ -32,12 +33,12 @@ describe("describeBoardRefreshOutcome", () => {
         { outcome: "lookup-failed", detail: "GitHub API rate limit exceeded." },
         "board/t3o-46",
       ),
-    ).toBe("Could not reach the forge: GitHub API rate limit exceeded.");
+    ).toBe("Could not look up the pull request: GitHub API rate limit exceeded.");
   });
 
   it("still says the forge could not be reached when it gave no reason", () => {
     expect(describeBoardRefreshOutcome({ outcome: "lookup-failed", detail: "" }, null)).toBe(
-      "Could not reach the forge.",
+      "Could not look up the pull request.",
     );
   });
 
@@ -62,6 +63,17 @@ describe("describeBoardRefreshOutcome", () => {
 
   it("drops the branch clause rather than printing an empty one", () => {
     expect(describeBoardRefreshOutcome({ outcome: "none" }, null)).toBe("Still no pull request.");
+  });
+});
+
+describe("describeBoardMergeOutcome", () => {
+  it("says why no pull request is known when the lookup failed", () => {
+    expect(describeBoardMergeOutcome({ outcome: "no-pull-request" })).toBe(
+      "This card has no pull request to merge.",
+    );
+    expect(describeBoardMergeOutcome({ outcome: "no-pull-request", detail: "Unknown host." })).toBe(
+      "This card has no pull request to merge: Unknown host.",
+    );
   });
 });
 
