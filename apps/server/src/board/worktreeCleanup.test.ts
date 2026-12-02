@@ -1416,8 +1416,9 @@ describe("worktreeAtDone: kept worktrees are stripped (T3O-123)", () => {
             assert.deepEqual(calls, ["stop /tmp/wt/card-1", "strip"]);
             assert.include(
               cleanupNotes(yield* h.commands)[0],
-              "Stopped esbuild, node and sh, which were still running in the worktree on",
+              "Stopped what was still running in the worktree on",
             );
+            assert.match(cleanupNotes(yield* h.commands)[0]!, /: esbuild, node and sh$/);
           }),
       );
     },

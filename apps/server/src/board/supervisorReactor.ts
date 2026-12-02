@@ -8708,8 +8708,8 @@ const make = Effect.gen(function* () {
       yield* recordWorktreeCleanup(
         card.id,
         result.left === null
-          ? `Stopped ${result.stopped}, which were still running in the worktree on ${machine}`
-          : `Stopped ${result.stopped}, which were still running in the worktree on ${machine}; ${result.left} survived even a kill`,
+          ? `Stopped what was still running in the worktree on ${machine}: ${result.stopped}`
+          : `Stopped what was still running in the worktree on ${machine}: ${result.stopped}; ${result.left} survived even a kill`,
       );
     },
   );
