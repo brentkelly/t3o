@@ -9,9 +9,10 @@ script installs or builds into it. Once the card is finished, the board gets tha
 when a card is archived or its work is cancelled. (Archiving used to remove the worktree whatever
 the setting said; it now follows it.)
 
-- **Removed** (the default). The worktree is removed as the card arrives, whether or not its work
-  is committed or pushed. The card's branch stays, so committed work is never lost. Uncommitted
-  and untracked changes are saved first (see [Getting uncommitted work back](#getting-uncommitted-work-back)).
+- **Removed** (the default). The worktree is always removed as the card arrives, whatever is in
+  it or running in it: the card's sessions and anything else still running there are stopped, and
+  committed or not, pushed or not, it goes. Uncommitted and untracked changes are saved first when
+  they can be (see [Getting uncommitted work back](#getting-uncommitted-work-back)).
 - **Removed if everything is committed and pushed.** The worktree is removed only when nothing in
   it would be lost (see [What it will not remove](#what-it-will-not-remove)); otherwise it is kept
   and the card says why.
@@ -20,9 +21,9 @@ the setting said; it now follows it.)
 A worktree that stays, for either reason, has the files git ignores deleted (see
 [Kept worktrees are slimmed down](#kept-worktrees-are-slimmed-down)).
 
-Cancelled work, and a card whose branch is deleted at Done once its pull request merges, is never
-removed with changes in it, even under **Removed**: its branch goes with the worktree, so commits
-that exist nowhere else keep the worktree.
+Cancelled work's branch goes with its worktree. Under **Removed**, so does any commit that exists
+nowhere else, unless the worktree also had uncommitted changes to save (the saved ref holds the
+commits under them). Choose **Removed if everything is committed and pushed** to keep such work.
 
 The board also checks again when the server starts and whenever a worktree is created or removed,
 so a worktree that was kept earlier is collected once whatever held it back is gone. Leftover
@@ -47,10 +48,12 @@ git checkout -b recovered-work refs/t3o/discarded/T3O-42-20261118T101500
 
 Moving the card back out of Done does not restore it for you.
 
-The worktree is not force-removed, and is kept as under the second option instead, when its
-changes can't be saved: more than 200 MB of changed and untracked files, changes inside a nested
-repository or submodule (a snapshot would hold only its commit pointer), git failing, or a worker
-running an older T3o. The card's **Worktree kept** reason says which.
+The saved ref also holds the branch's commits, so it survives the branch being deleted at Done.
+
+Some changes can't be saved: more than 200 MB of changed and untracked files, changes inside a
+nested repository or submodule (a snapshot would hold only its commit pointer), git failing, or a
+worker running an older T3o. The worktree is removed anyway, and the card's activity says its
+changes weren't saved and why.
 
 ## Kept worktrees are slimmed down
 

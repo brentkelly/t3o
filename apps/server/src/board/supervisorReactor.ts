@@ -8512,27 +8512,6 @@ const make = Effect.gen(function* () {
   );
 
   /**
-   * T3o (T3O-123): whether Done's branch cleanup will, now or once its open PR merges, delete
-   * this card's own branch: the tests `cleanupBranchOnDone` applies, bar the merge itself. A
-   * forced removal must not run then: the branch is the only place unpushed commits survive.
-   */
-  const branchDeletedAtDone = Effect.fn("board-supervisor-branchDeletedAtDone")(function* (
-    card: BoardCard,
-  ) {
-    const pullRequest = card.pullRequest;
-    if (card.worktree === null || pullRequest === null || pullRequest.state === "closed") {
-      return false;
-    }
-    if (pullRequest.headBranch !== card.worktree.branch) return false;
-    if (pullRequest.linked !== true && boardPullRequestPredatesCard(pullRequest, card.createdAt)) {
-      return false;
-    }
-    const stage = boardStageById(yield* readBoard, card.stage);
-    if (stage === null || effectiveBoardStageRole(stage) !== "done") return false;
-    return yield* deleteBranchOnDoneEnabled(card);
-  });
-
-  /**
    * Delete a card's branch on arrival at Done when its PR is merged and `deleteBranchOnDone`
    * is on. Runs after a refresh, against what the forge says now. Best-effort: a failure is
    * reported on the card and never blocks the move to Done.
@@ -8704,9 +8683,10 @@ const make = Effect.gen(function* () {
   });
 
   /**
-   * T3o (T3O-123): the `remove` mode. Saves uncommitted work into a snapshot ref, then removes the
-   * worktree forced. `fallback` names why it could not (the caller then keeps the safety rule);
-   * null is abandoned, the card being wanted again; `failed` is the worker out of reach.
+   * T3o (T3O-123): the `remove` mode: always removes. Uncommitted work is snapshotted first when
+   * it can be (a snapshot that can't be taken is noted, not a reason to keep). `fallback` is a
+   * folder already gone, for the safety rule to tidy; null is abandoned; `failed` is the worker
+   * out of reach.
    */
   const removeFinishedWorktree = Effect.fn("board-supervisor-removeFinishedWorktree")(function* (
     card: BoardCard,
@@ -8725,21 +8705,23 @@ const make = Effect.gen(function* () {
       .pipe(Effect.result);
     if (Result.isFailure(snapshot)) {
       if (snapshot.failure._tag === "WorkerUnavailable") return "failed" as const;
-      return {
-        fallback: `It was not force-removed: its uncommitted work couldn't be saved first (${snapshot.failure.detail})`,
-      } as const;
-    }
-    if (snapshot.success.outcome === "over-cap") {
-      return {
-        fallback: `It was not force-removed: its uncommitted changes (${formatBoardBytes(snapshot.success.bytes)}) are over the ${formatBoardBytes(BOARD_WORKTREE_SNAPSHOT_CAP_BYTES)} snapshot cap`,
-      } as const;
-    }
-    if (snapshot.success.outcome === "snapshotted" && snapshot.success.reused !== true) {
+      const machine = yield* machineOf(workspace);
+      yield* recordWorktreeCleanup(
+        card.id,
+        `Removing the worktree on ${machine} without saving its uncommitted work, which couldn't be saved: ${snapshot.failure.detail}`,
+      );
+    } else if (snapshot.success.outcome === "over-cap") {
+      const machine = yield* machineOf(workspace);
+      yield* recordWorktreeCleanup(
+        card.id,
+        `Removing the worktree on ${machine} without saving its uncommitted changes (${formatBoardBytes(snapshot.success.bytes)}), which are over the ${formatBoardBytes(BOARD_WORKTREE_SNAPSHOT_CAP_BYTES)} snapshot cap`,
+      );
+    } else if (snapshot.success.outcome === "snapshotted" && snapshot.success.reused !== true) {
       const machine = yield* machineOf(workspace);
       const { ref } = snapshot.success;
       yield* recordWorktreeCleanup(
         card.id,
-        `Saved the worktree's uncommitted work to ${ref} in ${workspace.checkoutPath ?? "the project checkout"} on ${machine}, kept for ${BOARD_DISCARDED_REF_MAX_AGE_DAYS} days. Restore it there with git checkout -b <name> ${ref}`,
+        `Saved the worktree's uncommitted work, and the commits under it, to ${ref} in ${workspace.checkoutPath ?? "the project checkout"} on ${machine}, kept for ${BOARD_DISCARDED_REF_MAX_AGE_DAYS} days. Restore it there with git checkout -b <name> ${ref}`,
       );
     }
     if (!(yield* stillWanted)) return null;
@@ -8758,16 +8740,14 @@ const make = Effect.gen(function* () {
   });
 
   /**
-   * Give a finished card's worktree back as `worktreeAtDone` says; cancelled work is removed only
-   * when clean, since its branch goes with it. A worktree that stays is stripped. A repeated
-   * refusal dispatches nothing; `stillWanted` is re-asked before removal.
+   * Give a finished card's worktree back as `worktreeAtDone` says, cancelled work included. A
+   * worktree that stays is stripped. A repeated refusal dispatches nothing; `stillWanted` is
+   * re-asked before removal.
    */
   const reclaimCardWorktree = Effect.fn("board-supervisor-reclaimCardWorktree")(function* (
     card: BoardCard,
     fetchedBases?: Set<string>,
     options?: {
-      /** Its work was cancelled; its branch is deleted once the worktree goes. */
-      readonly cancelled?: boolean;
       /** `finish` when the card just finished (or Check again); else a sweep's re-probe. */
       readonly trigger?: "finish" | "sweep";
     },
@@ -8784,15 +8764,7 @@ const make = Effect.gen(function* () {
       return { outcome: "failed" } satisfies BoardCardReclaimAttempt;
     }
     const trigger = options?.trigger ?? "sweep";
-    const configured = (yield* boardSettings).lifecycle.worktreeAtDone;
-    // Cancelled work, and a card whose branch Done deletes (now or on merge), go only when clean:
-    // the branch goes with the worktree, so it cannot keep their unpushed commits.
-    const branchGoes =
-      configured === "remove" && options?.cancelled !== true && (yield* branchDeletedAtDone(card));
-    const mode =
-      configured === "remove" && (options?.cancelled === true || branchGoes)
-        ? "remove-if-clean"
-        : configured;
+    const mode = (yield* boardSettings).lifecycle.worktreeAtDone;
     const key = String(card.id);
     if (reclaimingCards.has(key)) return { outcome: "busy" } satisfies BoardCardReclaimAttempt;
     const stillWanted = cardStillFinished(card, worktree.path);
@@ -8820,11 +8792,7 @@ const make = Effect.gen(function* () {
             ),
             Effect.tapCause(() => Effect.sync(() => reclaimingCards.delete(key))),
           )
-        : {
-            fallback: branchGoes
-              ? "It was not force-removed: its branch is deleted at Done once its pull request merges, so only a clean worktree goes"
-              : null,
-          };
+        : { fallback: null };
     if (forced === null || forced === "failed") {
       reclaimingCards.delete(key);
       return forced === null ? null : ({ outcome: "failed" } satisfies BoardCardReclaimAttempt);
@@ -12714,15 +12682,15 @@ const make = Effect.gen(function* () {
   });
 
   /**
-   * A cancelled card's worktree (decision 12): reclaimed by the usual
-   * safety rule, so work that exists nowhere else is kept and said so. The
+   * A cancelled card's worktree, reclaimed as `worktreeAtDone` says (under
+   * `remove-if-clean`, work that exists nowhere else is kept and said so). The
    * branch is kept until that reclaim removes the checkout, and goes with it.
    */
   const reclaimCancelledCardWorktree = Effect.fn("board-supervisor-reclaimCancelledCardWorktree")(
     function* (cardId: BoardCardId, trigger: "finish" | "sweep" = "sweep") {
       const card = yield* readCard(cardId);
       if (card === null) return null;
-      const attempt = yield* reclaimCardWorktree(card, undefined, { cancelled: true, trigger });
+      const attempt = yield* reclaimCardWorktree(card, undefined, { trigger });
       if (attempt?.outcome === "removed") yield* deleteCancelledCardBranch(cardId);
       return attempt;
     },
