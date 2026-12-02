@@ -76,6 +76,13 @@ export interface WorktreeProcess {
   readonly name: string;
 }
 
+/** What `stopAll` found still running and killed, then what even SIGKILL left, as
+    `programNames`; null for none. */
+export interface WorktreeStopResult {
+  readonly stopped: string | null;
+  readonly left: string | null;
+}
+
 export class WorktreeRetirer extends Context.Service<
   WorktreeRetirer,
   {
@@ -83,6 +90,7 @@ export class WorktreeRetirer extends Context.Service<
       input: WorktreeRetireInput,
     ) => Effect.Effect<WorktreeRetireResult, GitCommandError>;
     readonly stopForStrip: (worktreePath: string) => Effect.Effect<string | null>;
+    readonly stopAll: (worktreePath: string) => Effect.Effect<WorktreeStopResult>;
   }
 >()("t3/board/worktreeRetire/WorktreeRetirer") {}
 
@@ -162,6 +170,134 @@ export const findProcessesInDirectoryLinux = async (
   return found;
 };
 
+/** `/proc/<pid>/stat`'s parent pid and start time (clock ticks since boot). The name field
+    may hold spaces and parentheses, so fields are counted from its last `)`. */
+export const parseProcStat = (
+  stat: string,
+): { readonly ppid: number; readonly startTicks: number } | null => {
+  const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+  const ppid = Number(fields[1]);
+  const startTicks = Number(fields[19]);
+  return Number.isFinite(ppid) && Number.isFinite(startTicks) ? { ppid, startTicks } : null;
+};
+
+/** Linux reports process start times to userspace in USER_HZ, fixed at 100. */
+const USER_HZ = 100;
+const STRAY_POLL_MS = 200;
+/** `btime` is whole seconds, so a start time read from it can be up to a second early. */
+const BOOT_TIME_SLACK_MS = 1_000;
+
+/** When a CI step group ran: a stray started in `[sinceMs, untilMs]`. No `untilMs`, no bound. */
+export interface StrayWindow {
+  readonly sinceMs: number;
+  readonly untilMs?: number;
+}
+
+/**
+ * Linux: processes in `directory` started within `window` that are not descendants of
+ * this server. A finished CI step's group is already dead, so what this finds escaped it (a
+ * `setsid` web server, a daemon); the server's own sessions and terminals are its children.
+ * Elsewhere start times aren't read, so nothing is found.
+ */
+export const findStrayProcessesLinux = async (
+  directory: string,
+  window: StrayWindow,
+  options: { readonly procFs?: ProcFs; readonly selfPid?: number } = {},
+): Promise<ReadonlyArray<WorktreeProcess>> => {
+  const procFs = options.procFs ?? nodeProcFs;
+  const selfPid = options.selfPid ?? process.pid;
+  const inDirectory = await findProcessesInDirectoryLinux(directory, { procFs, selfPid });
+  if (inDirectory.length === 0) return [];
+  const bootLine = (await procFs.readFile("/proc/stat").catch(() => ""))
+    .split("\n")
+    .find((line) => line.startsWith("btime "));
+  const bootMs = bootLine === undefined ? Number.NaN : Number(bootLine.slice(6)) * 1000;
+  if (!Number.isFinite(bootMs)) return [];
+  const statOf = (pid: number) =>
+    procFs
+      .readFile(`/proc/${pid}/stat`)
+      .then(parseProcStat)
+      .catch(() => null);
+  const descendsFromSelf = async (ppid: number): Promise<boolean> => {
+    for (let pid = ppid, hops = 0; pid > 1 && hops < 64; hops += 1) {
+      if (pid === selfPid) return true;
+      const stat = await statOf(pid);
+      if (stat === null) return false;
+      pid = stat.ppid;
+    }
+    return false;
+  };
+  const found: Array<WorktreeProcess> = [];
+  for (const candidate of inDirectory) {
+    const stat = await statOf(candidate.pid);
+    if (stat === null) continue;
+    const startedMs = bootMs + (stat.startTicks * 1000) / USER_HZ;
+    if (startedMs < window.sinceMs - BOOT_TIME_SLACK_MS) continue;
+    if (window.untilMs !== undefined && startedMs > window.untilMs) continue;
+    if (await descendsFromSelf(stat.ppid)) continue;
+    found.push(candidate);
+  }
+  return found;
+};
+
+/** Linux: whether `pid` still runs in `directory`, read from its own `/proc` entry alone. */
+const stillInDirectoryLinux = async (
+  directory: string,
+  pid: number,
+  procFs: ProcFs = nodeProcFs,
+): Promise<boolean> => {
+  const cwd = await procFs.readlink(`/proc/${pid}/cwd`).catch(() => null);
+  if (cwd === null) return false;
+  const root = await procFs.realpath(directory).catch(() => directory);
+  return isWithin(await procFs.realpath(cwd).catch(() => cwd), root);
+};
+
+/**
+ * T3o: stop what a CI step group left running in its worktree, TERM then KILL. Answers the
+ * `programNames` it stopped, or null.
+ */
+export const stopStrayProcesses = Effect.fn("worktreeRetire.stopStrayProcesses")(
+  function* (
+    directory: string,
+    window: StrayWindow,
+    options: {
+      readonly find?: (
+        directory: string,
+        window: StrayWindow,
+      ) => Promise<ReadonlyArray<WorktreeProcess>>;
+      readonly stillThere?: (directory: string, pid: number) => Promise<boolean>;
+      readonly signal?: (pid: number, signal: NodeJS.Signals) => Effect.Effect<void>;
+      readonly graceMs?: number;
+    } = {},
+  ) {
+    const platform = yield* HostProcessPlatform;
+    const find =
+      options.find ?? (platform === "linux" ? findStrayProcessesLinux : () => Promise.resolve([]));
+    const stillThere = options.stillThere ?? stillInDirectoryLinux;
+    const signal = options.signal ?? signalProcessDefault;
+    const strays = yield* Effect.promise(() => find(directory, window));
+    if (strays.length === 0) return null;
+    yield* Effect.logWarning("board CI: stopping processes a step left running", {
+      directory,
+      processes: strays.map((stray) => `${stray.name} (${stray.pid})`),
+    });
+    for (const stray of strays) yield* signal(stray.pid, "SIGTERM");
+    const remaining = Effect.promise(async () => {
+      const alive = await Promise.all(strays.map((stray) => stillThere(directory, stray.pid)));
+      return strays.filter((_, index) => alive[index]);
+    });
+    const graceMs = options.graceMs ?? KILL_GRACE_MS;
+    let stubborn = yield* remaining;
+    for (let waited = 0; stubborn.length > 0 && waited < graceMs; waited += STRAY_POLL_MS) {
+      yield* Effect.sleep(STRAY_POLL_MS);
+      stubborn = yield* remaining;
+    }
+    for (const stray of stubborn) yield* signal(stray.pid, "SIGKILL");
+    return programNames(strays);
+  },
+  Effect.orElseSucceed(() => null),
+);
+
 /**
  * Parse `lsof -F pcf` output into the processes holding `cwd` or `txt` under
  * the directory. Fields arrive as one per line: `p<pid>`, `c<command>`, then
@@ -234,11 +370,17 @@ const signalProcessDefault = (pid: number, signal: NodeJS.Signals) =>
  * changing set of rustc processes is not a new reason to report.
  */
 export const survivorReason = (survivors: ReadonlyArray<WorktreeProcess>): string => {
-  const names = [...new Set(survivors.map((survivor) => survivor.name))].sort();
-  if (names.length === 0) return "A process is still running in the worktree";
-  if (names.length === 1) return `${names[0]} is still running in the worktree`;
+  const names = new Set(survivors.map((survivor) => survivor.name));
+  if (names.size === 0) return "A process is still running in the worktree";
+  return `${programNames(survivors)} ${names.size === 1 ? "is" : "are"} still running in the worktree`;
+};
+
+/** `cargo, node, rustc and others`: distinct program names, sorted, at most three. */
+const programNames = (processes: ReadonlyArray<WorktreeProcess>): string => {
+  const names = [...new Set(processes.map((entry) => entry.name))].sort();
+  if (names.length <= 1) return names[0] ?? "a process";
   const listed = names.length > 3 ? [...names.slice(0, 3), "others"] : names;
-  return `${listed.slice(0, -1).join(", ")} and ${listed.at(-1)} are still running in the worktree`;
+  return `${listed.slice(0, -1).join(", ")} and ${listed.at(-1)}`;
 };
 
 export interface WorktreeHookRun {
@@ -411,15 +553,16 @@ export const makeWorktreeRetirer = Effect.fn("worktreeRetire.makeWorktreeRetirer
     for (const survivor of survivors) yield* signalProcess(survivor.pid, "SIGTERM");
     yield* Effect.sleep(killGraceMs);
     const stubborn = yield* findProcesses(worktreePath);
-    if (stubborn.length === 0) return;
+    if (stubborn.length === 0) return stubborn;
     for (const survivor of stubborn) yield* signalProcess(survivor.pid, "SIGKILL");
     const left = yield* settledSurvivors(worktreePath);
     if (left.length > 0) {
-      yield* Effect.logWarning("worktree retire: processes survived SIGKILL; removing anyway", {
+      yield* Effect.logWarning("worktree retire: processes survived SIGKILL", {
         worktreePath,
         reason: survivorReason(left),
       });
     }
+    return left;
   });
 
   const runHooks = Effect.fn("worktreeRetire.runHooks")(function* (
@@ -590,7 +733,30 @@ export const makeWorktreeRetirer = Effect.fn("worktreeRetire.makeWorktreeRetirer
     return survivors.length > 0 ? survivorReason(survivors) : null;
   });
 
-  return WorktreeRetirer.of({ retire, stopForStrip });
+  /** T3o: a card that finished leaves nothing running in its worktree, whatever happens to
+      the worktree next: its own terminals and sessions, then anything else there, killed. */
+  const stopAll = Effect.fn("worktreeRetire.stopAll")(function* (worktreePath: string) {
+    // A retirement in flight stops everything itself.
+    if (retiring.has(NodePath.resolve(worktreePath))) return { stopped: null, left: null };
+    const inWorktree = yield* threads.threadsInWorktree(worktreePath).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("worktree stop: threads unreadable", {
+          worktreePath,
+          cause: Cause.pretty(cause),
+        }).pipe(Effect.as([])),
+      ),
+    );
+    yield* stopOwnProcesses(inWorktree);
+    const survivors = yield* settledSurvivors(worktreePath);
+    if (survivors.length === 0) return { stopped: null, left: null };
+    const left = yield* killSurvivors(worktreePath, survivors);
+    return {
+      stopped: programNames(survivors),
+      left: left.length === 0 ? null : programNames(left),
+    };
+  });
+
+  return WorktreeRetirer.of({ retire, stopForStrip, stopAll });
 });
 
 /**

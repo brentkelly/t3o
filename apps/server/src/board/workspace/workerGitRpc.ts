@@ -54,6 +54,7 @@ const WRITES_TO_PATH: ReadonlySet<BoardWorkerGitOperation> = new Set([
   "retireWorktree",
   "snapshotWorktree",
   "stripWorktree",
+  "stopWorktreeProcesses",
 ]);
 
 const guardPaths = (

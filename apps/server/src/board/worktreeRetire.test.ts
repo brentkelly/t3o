@@ -19,8 +19,11 @@ import * as Layer from "effect/Layer";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import {
   findProcessesInDirectoryLinux,
+  findStrayProcessesLinux,
   parseLsofProcesses,
+  parseProcStat,
   retireRemovedThreadWorktree,
+  stopStrayProcesses,
   survivorReason,
   WorktreeRetirer,
   type ProcFs,
@@ -714,6 +717,131 @@ describe("survivorReason", () => {
       survivorReason(["vite", "node", "esbuild", "cargo"].map((name, pid) => ({ pid, name }))),
       "cargo, esbuild, node and others are still running in the worktree",
     );
+  });
+});
+
+describe("stopAll (a finished card)", () => {
+  it.effect("stops the card's threads, kills what is left, and names it", () =>
+    Effect.gen(function* () {
+      const survivor = { pid: 4412, name: "esbuild" };
+      const { result, events } = yield* withRetirer(
+        { survivors: [[survivor], [survivor], []] },
+        (retirer, dirs) => retirer.stopAll(dirs.worktreePath),
+      );
+      assert.deepStrictEqual(result, { stopped: "esbuild", left: null });
+      assert.includeMembers(events, ["SIGTERM:4412", "SIGKILL:4412"]);
+    }),
+  );
+
+  it.effect("names what outlived even SIGKILL as left", () =>
+    Effect.gen(function* () {
+      const survivor = { pid: 4412, name: "esbuild" };
+      const { result, events } = yield* withRetirer({ survivors: [[survivor]] }, (retirer, dirs) =>
+        retirer.stopAll(dirs.worktreePath),
+      );
+      assert.deepStrictEqual(result, { stopped: "esbuild", left: "esbuild" });
+      assert.includeMembers(events, ["SIGTERM:4412", "SIGKILL:4412"]);
+    }),
+  );
+
+  it.effect("with nothing running it signals nothing", () =>
+    Effect.gen(function* () {
+      const { result, events } = yield* withRetirer({ survivors: [[]] }, (retirer, dirs) =>
+        retirer.stopAll(dirs.worktreePath),
+      );
+      assert.deepStrictEqual(result, { stopped: null, left: null });
+      assert.isFalse(events.some((event) => event.startsWith("SIG")));
+    }),
+  );
+});
+
+describe("stopStrayProcesses", () => {
+  it.live("TERMs every stray, then KILLs only the ones still there after the grace", () =>
+    Effect.gen(function* () {
+      const signals: Array<string> = [];
+      let finds = 0;
+      const checked: Array<number> = [];
+      const result = yield* stopStrayProcesses(
+        "/wt/card",
+        { sinceMs: 0 },
+        {
+          find: async () => {
+            finds += 1;
+            return [
+              { pid: 1, name: "node" },
+              { pid: 2, name: "esbuild" },
+            ];
+          },
+          // 2 exits on TERM, 1 holds on.
+          stillThere: async (_directory, pid) => {
+            checked.push(pid);
+            return pid === 1;
+          },
+          signal: (pid, signal) => Effect.sync(() => void signals.push(`${signal}:${pid}`)),
+          graceMs: 400,
+        },
+      );
+      assert.strictEqual(result, "esbuild and node");
+      assert.deepStrictEqual(signals, ["SIGTERM:1", "SIGTERM:2", "SIGKILL:1"]);
+      assert.strictEqual(finds, 1, "the grace checks the strays' own pids, not the whole of /proc");
+      assert.isAbove(checked.filter((pid) => pid === 1).length, 1);
+    }),
+  );
+
+  it.live("a stray gone within the grace gets no SIGKILL", () =>
+    Effect.gen(function* () {
+      const signals: Array<string> = [];
+      let checks = 0;
+      yield* stopStrayProcesses(
+        "/wt/card",
+        { sinceMs: 0 },
+        {
+          find: async () => [{ pid: 7, name: "node" }],
+          stillThere: async () => (checks += 1) === 1,
+          signal: (pid, signal) => Effect.sync(() => void signals.push(`${signal}:${pid}`)),
+          graceMs: 400,
+        },
+      );
+      assert.deepStrictEqual(signals, ["SIGTERM:7"]);
+    }),
+  );
+});
+
+describe("findStrayProcessesLinux", () => {
+  // Booted at 1000 s; a process's start is in ticks of 10 ms after that.
+  const stat = (pid: number, ppid: number, startSeconds: number) =>
+    `${pid} (we (ird) name) S ${ppid} ${Array.from({ length: 17 }, () => "0").join(" ")} ${startSeconds * 100} 0`;
+  const fakeProc = (procs: Record<string, { cwd: string; stat: string }>): ProcFs => ({
+    readdir: async () => Object.keys(procs),
+    readlink: async (path) => procs[path.split("/")[2] ?? ""]?.cwd ?? Promise.reject(new Error()),
+    readFile: async (path) => {
+      if (path === "/proc/stat") return "cpu 1 2 3\nbtime 1000\n";
+      const entry = procs[path.split("/")[2] ?? ""];
+      if (entry === undefined) throw new Error("gone");
+      return path.endsWith("/stat") ? entry.stat : "comm\n";
+    },
+    realpath: async (path) => path,
+  });
+
+  it("reads the parent and start time past a name holding spaces and parentheses", () => {
+    assert.deepStrictEqual(parseProcStat(stat(7, 1, 5)), { ppid: 1, startTicks: 500 });
+  });
+
+  it("finds only what started within the window, and is not this server's own descendant", async () => {
+    const procFs = fakeProc({
+      "10": { cwd: "/srv", stat: stat(10, 1, 1) },
+      "11": { cwd: "/wt/card", stat: stat(11, 1, 60) },
+      "12": { cwd: "/wt/card", stat: stat(12, 1, 20) },
+      "20": { cwd: "/srv", stat: stat(20, 10, 55) },
+      "13": { cwd: "/wt/card/apps", stat: stat(13, 20, 60) },
+      "14": { cwd: "/wt/card", stat: stat(14, 1, 70) },
+    });
+    const pidsIn = async (window: { sinceMs: number; untilMs?: number }) =>
+      (await findStrayProcessesLinux("/wt/card", window, { selfPid: 10, procFs })).map(
+        (entry) => entry.pid,
+      );
+    assert.deepStrictEqual(await pidsIn({ sinceMs: 1_050_000 }), [11, 14]);
+    assert.deepStrictEqual(await pidsIn({ sinceMs: 1_050_000, untilMs: 1_065_000 }), [11]);
   });
 });
 

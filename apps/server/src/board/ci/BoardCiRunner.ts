@@ -26,9 +26,11 @@ import {
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
@@ -47,6 +49,7 @@ import {
 import { BoardDiskSpace, boardCiLowDiskReason } from "./diskSpace.ts";
 import { BoardActualsTap } from "../actuals/BoardActualsMeter.ts";
 import { BoardMachine } from "../capacity/machine.ts";
+import { stopStrayProcesses } from "../worktreeRetire.ts";
 
 export interface BoardCiRunRequest {
   readonly runId: string;
@@ -805,6 +808,24 @@ export const runBoardCiPass: BoardCiRunnerShape["run"] = Effect.fn("BoardCiRunne
       const before = changedSnapshot(request.cwd, yield* trackedChanges(request.cwd));
       // T3o (T3O-127): read once per group, before its parallel siblings add their own load.
       const load = boardCiLoadOf(yield* machine.cpuPressure, threshold);
+      const groupStartedMs = yield* Clock.currentTimeMillis;
+      // T3o: what escaped a step's group (Playwright's web servers) would outlive the pass. An
+      // interrupted pass looks again after the group's SIGKILL, since an escapee whose step still
+      // runs reads as the server's descendant; both looks stop at the interrupt, so the second
+      // can't reach into a pass started meanwhile.
+      const stopStrays = (untilMs?: number) =>
+        stopStrayProcesses(
+          request.cwd,
+          untilMs === undefined
+            ? { sinceMs: groupStartedMs }
+            : { sinceMs: groupStartedMs, untilMs },
+        ).pipe(Effect.asVoid);
+      const stopStraysAfterKill = Effect.gen(function* () {
+        const interruptedMs = yield* Clock.currentTimeMillis;
+        yield* stopStrays(interruptedMs);
+        yield* Effect.sleep(KILL_GRACE_MS + EXIT_DRAIN_MS);
+        yield* stopStrays(interruptedMs);
+      });
       const settled = yield* Effect.forEach(
         group,
         ({ definition, index }) =>
@@ -921,6 +942,12 @@ export const runBoardCiPass: BoardCiRunnerShape["run"] = Effect.fn("BoardCiRunne
             };
           }),
         { concurrency: "unbounded" },
+      ).pipe(
+        Effect.onExit((exit) =>
+          Exit.hasInterrupts(exit)
+            ? Effect.forkDetach(stopStraysAfterKill).pipe(Effect.asVoid)
+            : stopStrays(),
+        ),
       );
       // A group that edited tracked files fails as a whole: CI checks the
       // branch, it never changes it.

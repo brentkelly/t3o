@@ -427,6 +427,7 @@ describe("the local workspace's strip", () => {
         retirer: {
           retire: () => Effect.die("unexpected retire"),
           stopForStrip: () => Effect.sync(survivors),
+          stopAll: () => Effect.die("unexpected stopAll"),
         },
         fileSystem: yield* FileSystem.FileSystem,
         path: yield* Path.Path,

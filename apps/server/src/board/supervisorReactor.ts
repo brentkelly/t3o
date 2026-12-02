@@ -8683,6 +8683,38 @@ const make = Effect.gen(function* () {
   });
 
   /**
+   * T3o: a card that finishes (Done, archive, cancel, Check again) leaves nothing running in
+   * its worktree, whatever `worktreeAtDone` then does with it. Best-effort: a removal kills
+   * what is left anyway, and an older worker without the method only logs.
+   */
+  const stopFinishedCardProcesses = Effect.fn("board-supervisor-stopFinishedCardProcesses")(
+    function* (
+      card: BoardCard,
+      workspace: BoardCardWorkspace,
+      worktreePath: string,
+      stillWanted: Effect.Effect<boolean>,
+    ) {
+      if (!(yield* stillWanted)) return;
+      const result = yield* workspace.stopWorktreeProcesses({ worktreePath }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("board supervisor: stopping a finished card's processes failed", {
+            cardId: card.id,
+            cause: Cause.pretty(cause),
+          }).pipe(Effect.as(null)),
+        ),
+      );
+      if (result === null || result.stopped === null) return;
+      const machine = yield* machineOf(workspace);
+      yield* recordWorktreeCleanup(
+        card.id,
+        result.left === null
+          ? `Stopped what was still running in the worktree on ${machine}: ${result.stopped}`
+          : `Stopped what was still running in the worktree on ${machine}: ${result.stopped}; ${result.left} survived even a kill`,
+      );
+    },
+  );
+
+  /**
    * T3o (T3O-123): the `remove` mode always removes, snapshotting uncommitted work or unpushed
    * commits first when it can. `fallback` hands the worktree to the safety rule: a folder already
    * gone (null) to tidy, or a forced removal that was blocked (its reason), which keeps it. null
@@ -8780,15 +8812,20 @@ const make = Effect.gen(function* () {
     const mode = (yield* boardSettings).lifecycle.worktreeAtDone;
     const key = String(card.id);
     if (reclaimingCards.has(key)) return { outcome: "busy" } satisfies BoardCardReclaimAttempt;
+    // Claimed before the first yield: a sweep or Check again arriving mid-stop answers busy.
+    reclaimingCards.add(key);
     const stillWanted = cardStillFinished(card, worktree.path);
+    if (trigger === "finish") {
+      yield* stopFinishedCardProcesses(card, workspace, worktree.path, stillWanted).pipe(
+        Effect.onError(() => Effect.sync(() => reclaimingCards.delete(key))),
+      );
+    }
     if (mode === "keep") {
-      reclaimingCards.add(key);
       yield* stripKeptWorktree(card, workspace, worktree.path, trigger, stillWanted).pipe(
         Effect.ensuring(Effect.sync(() => reclaimingCards.delete(key))),
       );
       return { outcome: "kept-by-setting" } satisfies BoardCardReclaimAttempt;
     }
-    reclaimingCards.add(key);
     const forced =
       mode === "remove"
         ? yield* removeFinishedWorktree(

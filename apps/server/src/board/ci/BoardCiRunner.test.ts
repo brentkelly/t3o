@@ -27,6 +27,7 @@ import {
 } from "./BoardCiRunner.ts";
 import { BoardDiskSpace } from "./diskSpace.ts";
 import { BoardMachine } from "../capacity/machine.ts";
+import { findProcessesInDirectoryLinux } from "../worktreeRetire.ts";
 
 /** A pass against a stubbed host CPU pressure: null (unknown) unless a test sets one, so no
     test reads this host's real load. */
@@ -98,6 +99,61 @@ live("runs every step in the worktree and passes", () =>
     assert.strictEqual(events[3]!.step.exitCode, 0);
     const log = NodeFS.readFileSync(NodePath.join(cwd, ".t3", "ci", "run-1", "1.log"), "utf8");
     assert.include(log, "err");
+  }),
+);
+
+live("stops what a step left running outside its process group (Linux)", () =>
+  Effect.gen(function* () {
+    if ((yield* HostProcess.Platform) !== "linux") return;
+    const cwd = workdir();
+    const { emit } = collect();
+    const result = yield* runPass(
+      request(cwd, [
+        {
+          name: "Escapes",
+          // Settles only once the child has left the group, so the group kill can't take it.
+          command:
+            "setsid sh -c 'echo $$ > escaped; exec sleep 60' </dev/null >/dev/null 2>&1 & while [ ! -s escaped ]; do :; done",
+          timeoutMinutes: 1,
+        },
+      ]),
+      emit,
+    );
+    assert.strictEqual(result.result, "passed");
+    const escaped = Number(NodeFS.readFileSync(NodePath.join(cwd, "escaped"), "utf8"));
+    const left = yield* Effect.promise(() => findProcessesInDirectoryLinux(cwd));
+    if (left.length > 0) process.kill(escaped, "SIGKILL");
+    assert.deepStrictEqual(left, []);
+  }),
+);
+
+live("an interrupted pass stops what escaped a step that outlives its TERM (Linux)", () =>
+  Effect.gen(function* () {
+    if ((yield* HostProcess.Platform) !== "linux") return;
+    const cwd = workdir();
+    const started = NodePath.join(cwd, "started");
+    const gone = NodePath.join(cwd, "gone");
+    // The step traps TERM, so it lives until the group's SIGKILL; until then the escapee is
+    // its child, and so a descendant of this process. The escapee records the TERM it gets.
+    const escapee = `trap "echo gone > ${gone}; exit 0" TERM; echo $$ > escaped; while :; do sleep 1; done`;
+    const command = `trap : TERM; setsid sh -c '${escapee}' </dev/null >/dev/null 2>&1 & while [ ! -s escaped ]; do :; done; echo up > ${started}; while :; do sleep 1; done`;
+    const fiber = yield* runPass(
+      request(cwd, [{ name: "Stubborn", command, timeoutMinutes: 5 }]),
+      () => Effect.void,
+    ).pipe(Effect.forkChild);
+    yield* awaitFile(started);
+    const escaped = Number(NodeFS.readFileSync(NodePath.join(cwd, "escaped"), "utf8"));
+    yield* Fiber.interrupt(fiber);
+    yield* awaitFile(gone).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          try {
+            process.kill(escaped, "SIGKILL");
+          } catch {}
+        }),
+      ),
+    );
+    assert.strictEqual(NodeFS.readFileSync(gone, "utf8").trim(), "gone");
   }),
 );
 
