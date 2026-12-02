@@ -63,8 +63,8 @@ away, with no restart.
 
 When the pull request exists but the card cannot find it on its own branch — it was opened from
 another branch, or it is one layer of a stack — link it yourself. From **Code review** onward,
-**Continuous integration** included, a card with no pull request shows **No PR linked · Link one**. Paste the pull request's URL or type
-its number (`#312`) and press **Link**. T3 Code checks it with the forge first, and only accepts a
+**Continuous integration** included, a card with no pull request shows **No PR linked · Link one**.
+Paste the pull request's URL or type its number (`#312`) and press **Link**. T3 Code checks it with the forge first, and only accepts a
 pull request on the card's own repository.
 
 A linked pull request is tracked like any other: its status stays current, **Merge** acts on it,
