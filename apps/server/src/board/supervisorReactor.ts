@@ -6754,10 +6754,13 @@ const make = Effect.gen(function* () {
   const retryCi = Effect.fn("board-supervisor-retryCi")(function* (cardId: BoardCardId) {
     const before = yield* retryableCiCard(cardId);
     if (before.card === undefined) return before;
-    // A signed-in forge can now show a pull request the held pass never saw. The answer is not
-    // needed: CI without a forge step must still retry. An open link is refreshed too: this is
-    // what re-detects a repaired login, as the forge step's own reads never do.
-    yield* lookUpCardPullRequest(before.card);
+    // A signed-in forge can now show a pull request the held pass never saw. An open link is
+    // refreshed too: this is what re-detects a repaired login, as the forge step's own reads
+    // never do. A failed lookup still retries: the step reports it. CI without one never waits.
+    const ciSteps = boardProjectStageConfig(yield* readBoard, before.card.projectId)?.ci.steps;
+    if (ciSteps?.some((step) => step.kind === "forge-checks")) {
+      yield* lookUpCardPullRequest(before.card);
+    }
     const after = yield* retryableCiCard(cardId);
     if (after.card === undefined) return after;
     const { card } = after;

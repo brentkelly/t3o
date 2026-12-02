@@ -54,10 +54,10 @@ Sign in with either tool, on the machine that runs the project:
   host itself; if the repository's SSH host still differs from the web address, add it under
   `aliases` in `fj`'s `keys.json`.
 - **`gt`** 2.0 or later (Gitea): `gt auth login --host https://your-server`. If the SSH host
-  differs, run `gt config set ssh_host <ssh-host> --host https://your-server` (Gitea 28 or newer).
+  differs, run `gt config set ssh_host <ssh-host> --host https://your-server`.
 
-Then press **Check again**, link the pull request, or press **Retry CI**. Each asks again straight
-away, with no restart.
+Then press **Check again**, link the pull request, or, when CI waits on the pull request's checks,
+press **Retry CI**. Each asks again straight away, with no restart.
 
 ## Link one by hand
 

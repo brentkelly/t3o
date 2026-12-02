@@ -1576,7 +1576,7 @@ it.effect("T3O-148: Retry CI refreshes an open link too, so a repaired login is 
   Effect.gen(function* () {
     const { runner } = yield* scriptedRunner(["hang", "hang"]);
     const subject = card("retry-open-link", review, { pullRequest: prOpen as never });
-    yield* withGovernor({ board: boardWith([subject]), settings, pullRequest: foundPr }, (h) =>
+    yield* withGovernor({ ...forgeCi(subject), pullRequest: foundPr }, (h) =>
       Effect.gen(function* () {
         yield* enterCi(h, subject, 1);
         yield* h.reactor.drain;
@@ -1597,7 +1597,7 @@ it.effect("T3O-148: Retry CI still runs when the lookup fails", () =>
   Effect.gen(function* () {
     const { runner } = yield* scriptedRunner(["hang", "hang"]);
     const subject = card("retry-lookup-fails", review);
-    yield* withGovernor({ board: boardWith([subject]), settings, pullRequest: lookupFailed }, (h) =>
+    yield* withGovernor({ ...forgeCi(subject), pullRequest: lookupFailed }, (h) =>
       Effect.gen(function* () {
         yield* enterCi(h, subject, 1);
         yield* h.reactor.drain;
@@ -1616,8 +1616,7 @@ it.effect("T3O-148: Retry CI still runs when the forge never answers", () =>
     const asked = yield* Deferred.make<void>();
     yield* withGovernor(
       {
-        board: boardWith([subject]),
-        settings,
+        ...forgeCi(subject),
         pullRequest: null,
         onPullRequestLookup: Effect.suspend(() =>
           stuck
@@ -1636,6 +1635,27 @@ it.effect("T3O-148: Retry CI still runs when the forge never answers", () =>
           yield* TestClock.adjust("2 minutes");
           assert.deepStrictEqual(yield* Fiber.join(retrying), { outcome: "retried" });
         }),
+    ).pipe(Effect.provideService(BoardCiRunner, runner));
+  }),
+);
+
+it.effect("T3O-148: Retry CI without a forge step never waits on the forge", () =>
+  Effect.gen(function* () {
+    const { runner } = yield* scriptedRunner(["hang", "hang"]);
+    const subject = card("retry-no-forge", review, { pullRequest: prOpen as never });
+    yield* withGovernor({ board: boardWith([subject]), settings, pullRequest: foundPr }, (h) =>
+      Effect.gen(function* () {
+        yield* enterCi(h, subject, 1);
+        yield* h.reactor.drain;
+        yield* h.reactor.retryCi(subject.id, "stop");
+        const forced = Effect.map(
+          h.pullRequestLookups,
+          (lookups) => lookups.filter((lookup) => lookup.forced).length,
+        );
+        const before = yield* forced;
+        assert.deepStrictEqual(yield* h.reactor.retryCi(subject.id), { outcome: "retried" });
+        assert.strictEqual(yield* forced, before);
+      }),
     ).pipe(Effect.provideService(BoardCiRunner, runner));
   }),
 );
