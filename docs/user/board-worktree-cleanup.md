@@ -21,9 +21,10 @@ the setting said; it now follows it.)
 A worktree that stays, for either reason, has the files git ignores deleted (see
 [Kept worktrees are slimmed down](#kept-worktrees-are-slimmed-down)).
 
-Cancelled work's branch goes with its worktree. Under **Removed**, so does any commit that exists
-nowhere else, unless the worktree also had uncommitted changes to save (the saved ref holds the
-commits under them). Choose **Removed if everything is committed and pushed** to keep such work.
+Cancelled work's branch goes with its worktree, and a merged card's goes at Done if the merge stage
+deletes branches. Under **Removed**, commits that were never pushed are saved to a ref first (see
+[Getting uncommitted work back](#getting-uncommitted-work-back)) rather than kept in the worktree.
+Choose **Removed if everything is committed and pushed** to keep such worktrees instead.
 
 The board also checks again when the server starts and whenever a worktree is created or removed,
 so a worktree that was kept earlier is collected once whatever held it back is gone. Leftover
@@ -37,7 +38,8 @@ from its branch, in a fresh worktree.
 ## Getting uncommitted work back
 
 Under **Removed**, a worktree with uncommitted or untracked changes is saved as a commit before it
-goes. The card's activity names the ref, the folder and the machine, for example
+goes. A worktree with nothing uncommitted but commits that are on no remote or other branch has
+those commits saved the same way. The card's activity names the ref, the folder and the machine, for example
 `refs/t3o/discarded/T3O-42-20261118T101500`. The ref is kept for 30 days, and only in the project's
 checkout on the machine that held the worktree (for a card on a worker, that worker). To restore
 it, run this in that checkout:
@@ -48,12 +50,12 @@ git checkout -b recovered-work refs/t3o/discarded/T3O-42-20261118T101500
 
 Moving the card back out of Done does not restore it for you.
 
-The saved ref also holds the branch's commits, so it survives the branch being deleted at Done.
+The saved ref also holds the branch's commits, so it survives the branch being deleted.
 
-Some changes can't be saved: more than 200 MB of changed and untracked files, changes inside a
+Some work can't be saved: more than 200 MB of changed and untracked files, changes inside a
 nested repository or submodule (a snapshot would hold only its commit pointer), git failing, or a
-worker running an older T3o. The worktree is removed anyway, and the card's activity says its
-changes weren't saved and why.
+worker running an older T3o (which also doesn't save unpushed commits from a clean worktree). The
+worktree is removed anyway, and once it is gone the card's activity says what wasn't saved and why.
 
 ## Kept worktrees are slimmed down
 

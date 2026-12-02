@@ -126,6 +126,49 @@ describe("snapshotBoardWorktree", () => {
     }).pipe(Effect.scoped, Effect.provide(GitLayer)),
   );
 
+  it.effect("points a ref at HEAD when a clean worktree has commits on no remote", () =>
+    Effect.gen(function* () {
+      const { repo, worktree } = yield* repoWithWorktree;
+      write(NodePath.join(worktree, "feature.ts"), "export {};\n");
+      yield* sh(worktree, ["add", "."]);
+      yield* sh(worktree, ["commit", "-m", "unpushed"]);
+      const snapshot = (nowMs: number) =>
+        snapshotBoardWorktree({ worktreePath: worktree, cardKey: "T3O-1", capBytes: 1024, nowMs });
+      const result = yield* snapshot(NOW);
+      const head = yield* sh(worktree, ["rev-parse", "HEAD"]);
+      assert.deepStrictEqual(result, {
+        outcome: "snapshotted",
+        ref: "refs/t3o/discarded/T3O-1-20261118T100503",
+        sha: head,
+        commitsOnly: true,
+      });
+      // It outlives the branch.
+      yield* sh(repo, ["worktree", "remove", "--force", worktree]);
+      yield* sh(repo, ["branch", "-D", "board/t3o-1"]);
+      assert.strictEqual(
+        yield* sh(repo, ["log", "-1", "--format=%s", "refs/t3o/discarded/T3O-1-20261118T100503"]),
+        "unpushed",
+      );
+    }).pipe(Effect.scoped, Effect.provide(GitLayer)),
+  );
+
+  it.effect("reuses the commits-only ref, and saves nothing once another branch has HEAD", () =>
+    Effect.gen(function* () {
+      const { repo, worktree } = yield* repoWithWorktree;
+      write(NodePath.join(worktree, "feature.ts"), "export {};\n");
+      yield* sh(worktree, ["add", "."]);
+      yield* sh(worktree, ["commit", "-m", "unpushed"]);
+      const snapshot = (nowMs: number) =>
+        snapshotBoardWorktree({ worktreePath: worktree, cardKey: "T3O-1", capBytes: 1024, nowMs });
+      const first = yield* snapshot(NOW);
+      const again = yield* snapshot(NOW + 60_000);
+      assert.deepStrictEqual(again, { ...first, reused: true });
+      yield* sh(repo, ["branch", "elsewhere", "board/t3o-1"]);
+      yield* sh(repo, ["update-ref", "-d", "refs/t3o/discarded/T3O-1-20261118T100503"]);
+      assert.deepStrictEqual(yield* snapshot(NOW + 120_000), { outcome: "nothing" });
+    }).pipe(Effect.scoped, Effect.provide(GitLayer)),
+  );
+
   it.effect("refuses changes over the cap, saving nothing", () =>
     Effect.gen(function* () {
       const { repo, worktree } = yield* repoWithWorktree;

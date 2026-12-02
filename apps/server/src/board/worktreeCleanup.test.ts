@@ -1202,7 +1202,70 @@ describe("worktreeAtDone: remove (T3O-123)", () => {
           assert.deepEqual(retires, ["/tmp/wt/card-1"]);
           assert.equal((yield* h.board).cards[0]!.worktree?.status, "reclaimed");
           const [note] = cleanupNotes(yield* h.commands);
-          assert.include(note, "couldn't be saved: This worker's T3o is too old");
+          assert.include(note, "couldn't be checked or saved: This worker's T3o is too old");
+        }),
+    );
+  });
+
+  it.effect("notes nothing unsaved when the removal after a failed snapshot fails too", () =>
+    withGovernor(
+      {
+        board: { nextCardNumberByProject: {}, cards: [doneCard()] },
+        settings: settings("remove"),
+        pullRequest: null,
+        worktreeDirty: true,
+        workspaces: withWorktreeOps({
+          snapshotWorktree: () =>
+            Effect.fail(
+              new BoardWorkerGitError({
+                operation: "snapshotWorktree",
+                detail: "git status failed",
+              }),
+            ),
+          retireWorktree: () =>
+            Effect.fail(
+              new BoardWorkerGitError({ operation: "retireWorktree", detail: "index.lock exists" }),
+            ),
+        }),
+      },
+      (h) =>
+        Effect.gen(function* () {
+          yield* h.reactor.drainWorktreeSweep;
+          yield* h.reactor.drainWorktreeSweep;
+          assert.notEqual((yield* h.board).cards[0]!.worktree?.status, "reclaimed");
+          assert.deepEqual(cleanupNotes(yield* h.commands), []);
+        }),
+    ),
+  );
+
+  it.effect("says a clean worktree's unpushed commits were saved before it went", () => {
+    const retires: Array<string> = [];
+    return withGovernor(
+      {
+        board: {
+          nextCardNumberByProject: {},
+          cards: [doneCard({ pullRequest: cachedPr("merged") })],
+        },
+        settings: settings("remove"),
+        pullRequest: forgePr("merged"),
+        worktreeUndurable: true,
+        workspaces: withWorktreeOps({
+          snapshotWorktree: () =>
+            Effect.succeed({
+              outcome: "snapshotted",
+              ref: SNAPSHOT_REF,
+              sha: "a".repeat(40),
+              commitsOnly: true,
+            } as const),
+          retireWorktree: forcedRetires(retires),
+        }),
+      },
+      (h) =>
+        Effect.gen(function* () {
+          yield* h.reactor.drainWorktreeSweep;
+          assert.deepEqual(retires, ["/tmp/wt/card-1"]);
+          const [note] = cleanupNotes(yield* h.commands);
+          assert.include(note, `Saved the worktree's unpushed commits to ${SNAPSHOT_REF}`);
         }),
     );
   });
