@@ -4,8 +4,11 @@
  * the human's final settings without starting anything.
  */
 import {
+  BOARD_SEED_LABEL_IDS,
+  BOARD_SEED_LABELS,
   BOARD_SEED_STAGE_IDS,
   BoardCardId,
+  BoardLabelId,
   BoardStageId,
   boardPlanId,
   boardSplitFingerprint,
@@ -16,6 +19,7 @@ import {
   type BoardCard,
   type BoardCardStepState,
   type BoardCardGroupTarget,
+  type BoardLabel,
   type BoardPlan,
   type BoardProposedPlanInput,
   type BoardState,
@@ -23,7 +27,7 @@ import {
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
-import { assert, expect, it } from "@effect/vitest";
+import { assert, describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
 import { boardDecidedEvents, type BoardCommand, type PlannedBoardEvent } from "./decider.ts";
@@ -119,11 +123,13 @@ function makeBoard(input: {
   readonly extraCards?: ReadonlyArray<BoardCard>;
   readonly plans?: ReadonlyArray<BoardPlan>;
   readonly stepStates?: ReadonlyArray<BoardCardStepState>;
+  readonly labels?: ReadonlyArray<BoardLabel>;
 }): BoardState {
   const parent = makeCard({ id: "card-parent", key: "T3-190", cardNumber: 190, ...input.parent });
   return {
     cards: [parent, ...(input.extraCards ?? [])],
     plans: input.plans ?? [],
+    ...(input.labels === undefined ? {} : { labels: input.labels }),
     ...(input.stepStates === undefined ? {} : { stepStates: input.stepStates }),
     nextCardNumberByProject: { [projectId]: 191 },
   };
@@ -404,6 +410,98 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("split gate (T3O-
       });
     }),
   );
+
+  // ── Approve: an epic's children are features (T3O-147) ───────────────
+
+  describe("child labels", () => {
+    const userLabel = (id: string, name: string, deletedAt: string | null = null): BoardLabel => ({
+      labelId: BoardLabelId.make(id),
+      name,
+      colour: "#8b5cf6",
+      deletedAt,
+      createdAt: NOW,
+      updatedAt: NOW,
+    });
+    const epic = userLabel("label-epic", "EPIC");
+    const ui = userLabel("label-ui", "ui");
+    const feature = BOARD_SEED_LABEL_IDS.feature;
+    const bug = BOARD_SEED_LABEL_IDS.bug;
+    const withoutSeedFeature = BOARD_SEED_LABELS.filter((label) => label.labelId !== feature);
+    const seedFeature = BOARD_SEED_LABELS.find((label) => label.labelId === feature)!;
+
+    const childLabels = (
+      parentLabels: ReadonlyArray<BoardLabel["labelId"]>,
+      labels: ReadonlyArray<BoardLabel>,
+    ) =>
+      Effect.gen(function* () {
+        const events = yield* decideEvents(
+          approve(),
+          makeBoard({
+            parent: { splitRationale: WHY, labels: [...parentLabels] },
+            plans: [makePlan({ key: "p1", ordinal: 0 }), makePlan({ key: "p2", ordinal: 1 })],
+            labels,
+          }),
+        );
+        const created = createdEvents(events).map((event) => event.payload.labels);
+        // The parent keeps its own labels.
+        expect(approvedEvent(events).payload.card.labels).toEqual(parentLabels);
+        expect(created[1]).toEqual(created[0]);
+        return created[0];
+      });
+
+    it.effect("replaces the epic label with feature, keeping the other labels in place", () =>
+      Effect.gen(function* () {
+        const labels = [...BOARD_SEED_LABELS, epic, ui];
+        expect(yield* childLabels([ui.labelId, epic.labelId], labels)).toEqual([
+          ui.labelId,
+          feature,
+        ]);
+        expect(yield* childLabels([ui.labelId, epic.labelId, bug], labels)).toEqual([
+          ui.labelId,
+          feature,
+          bug,
+        ]);
+        expect(yield* childLabels([epic.labelId, feature], labels)).toEqual([feature]);
+      }),
+    );
+
+    it.effect("matches epic by exact name ignoring case, deleted labels included", () =>
+      Effect.gen(function* () {
+        const lowerDeleted = userLabel("label-old-epic", "epic", NOW);
+        const epics = userLabel("label-epics", "epics");
+        const epicish = userLabel("label-epicish", "epic-ish");
+        const labels = [...BOARD_SEED_LABELS, lowerDeleted, epics, epicish];
+        expect(yield* childLabels([lowerDeleted.labelId], labels)).toEqual([feature]);
+        expect(yield* childLabels([epics.labelId, epicish.labelId], labels)).toEqual([
+          epics.labelId,
+          epicish.labelId,
+        ]);
+      }),
+    );
+
+    it.effect("finds feature by its live name, or adds nothing when there is none", () =>
+      Effect.gen(function* () {
+        const deleted = [...withoutSeedFeature, { ...seedFeature, deletedAt: NOW }, epic];
+        expect(yield* childLabels([epic.labelId, bug], deleted)).toEqual([bug]);
+        const renamed = [...withoutSeedFeature, { ...seedFeature, name: "story" }, epic];
+        expect(yield* childLabels([epic.labelId], renamed)).toEqual([]);
+        const userFeature = userLabel("label-user-feature", "Feature");
+        const replaced = [
+          ...withoutSeedFeature,
+          { ...seedFeature, deletedAt: NOW },
+          epic,
+          userFeature,
+        ];
+        expect(yield* childLabels([epic.labelId], replaced)).toEqual([userFeature.labelId]);
+      }),
+    );
+
+    it.effect("copies a parent's labels unchanged when it has no epic label", () =>
+      Effect.gen(function* () {
+        expect(yield* childLabels([bug], [...BOARD_SEED_LABELS, epic])).toEqual([bug]);
+      }),
+    );
+  });
 
   it.effect("starts the group when Auto sign-off and Auto-build are both on", () =>
     Effect.gen(function* () {

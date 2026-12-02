@@ -156,6 +156,7 @@ import {
   briefUnclosedFence,
   replaceBriefSection,
 } from "./briefEdits.ts";
+import { boardChildLabels } from "./childLabels.ts";
 import { decideBoardCiRecord } from "./ci/ciRecord.ts";
 import { isKeptStepThread } from "./planningThreadKeep.ts";
 import { boardCompletionReopened } from "./planReview.ts";
@@ -4898,6 +4899,7 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
       }
       const events: Array<PlannedBoardEvent> = [];
       const childCardIds: Array<BoardCardId> = [];
+      const childLabels = boardChildLabels(board, card.labels);
       for (const plan of plans) {
         const childId = childIdByPlan.get(plan.planId)!;
         childCardIds.push(childId);
@@ -4925,7 +4927,7 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
             title: plan.title,
             key: `${keyPrefix}-${cardNumber}`,
             cardNumber,
-            labels: card.labels,
+            labels: childLabels,
             // The plan BODY becomes the child's brief — by pointer, because
             // bodies never ride the read model; the SQL projector copies
             // it inside the same transaction.
