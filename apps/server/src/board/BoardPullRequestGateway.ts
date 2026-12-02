@@ -301,39 +301,45 @@ export const layer: Layer.Layer<
       host === undefined ? { repository } : { repository, host };
 
     const markReady = (input: BoardPullRequestRef) =>
-      repositoryOf("markReady", input.projectId, "blocked").pipe(
-        Effect.flatMap((repository) => {
-          const reference = {
-            projectId: input.projectId,
-            ...addressOf(repository),
-            number: input.number,
-            allowStale: false,
-          } as const;
-          return pullRequests.invalidate({ reference }).pipe(
-            Effect.andThen(pullRequests.detail(reference)),
-            Effect.flatMap((detail): Effect.Effect<"readied" | "not-draft", unknown> => {
-              if (detail.state !== "open" || !detail.isDraft) return Effect.succeed("not-draft");
-              if (detail.capabilities.actions.includes("ready")) {
+      explainingUnsupported(
+        "markReady",
+        input.projectId,
+        repositoryOf("markReady", input.projectId, "blocked").pipe(
+          Effect.flatMap((repository) => {
+            const reference = {
+              projectId: input.projectId,
+              ...addressOf(repository),
+              number: input.number,
+              allowStale: false,
+            } as const;
+            return pullRequests.invalidate({ reference }).pipe(
+              Effect.andThen(pullRequests.detail(reference)),
+              Effect.flatMap((detail): Effect.Effect<"readied" | "not-draft", unknown> => {
+                if (detail.state !== "open" || !detail.isDraft) return Effect.succeed("not-draft");
+                if (detail.capabilities.actions.includes("ready")) {
+                  return pullRequests
+                    .runAction({ ...reference, action: "ready" })
+                    .pipe(Effect.as("readied" as const));
+                }
+                const title = boardTitleWithoutWipPrefix(detail.title);
+                if (title === null || title === detail.title) {
+                  return Effect.fail(
+                    new BoardPullRequestGatewayError({
+                      operation: "markReady",
+                      detail: "This host cannot mark a draft pull request ready for review.",
+                      refusal: "blocked",
+                    }),
+                  );
+                }
                 return pullRequests
-                  .runAction({ ...reference, action: "ready" })
+                  .update({ ...reference, title })
                   .pipe(Effect.as("readied" as const));
-              }
-              const title = boardTitleWithoutWipPrefix(detail.title);
-              if (title === null || title === detail.title) {
-                return Effect.fail(
-                  new BoardPullRequestGatewayError({
-                    operation: "markReady",
-                    detail: "This host cannot mark a draft pull request ready for review.",
-                    refusal: "blocked",
-                  }),
-                );
-              }
-              return pullRequests
-                .update({ ...reference, title })
-                .pipe(Effect.as("readied" as const));
-            }),
-          );
-        }),
+              }),
+            );
+          }),
+        ),
+        false,
+      ).pipe(
         Effect.mapError(
           (error) =>
             new BoardPullRequestGatewayError({
@@ -345,25 +351,31 @@ export const layer: Layer.Layer<
       );
 
     const close = (input: BoardPullRequestRef) =>
-      repositoryOf("close", input.projectId, "blocked").pipe(
-        Effect.flatMap((repository) => {
-          const reference = {
-            projectId: input.projectId,
-            ...addressOf(repository),
-            number: input.number,
-            allowStale: false,
-          } as const;
-          return pullRequests.invalidate({ reference }).pipe(
-            Effect.andThen(pullRequests.summary(reference)),
-            Effect.flatMap((summary): Effect.Effect<"closed" | "not-open", unknown> =>
-              summary.state !== "open"
-                ? Effect.succeed("not-open")
-                : pullRequests
-                    .runAction({ ...reference, action: "close" })
-                    .pipe(Effect.as("closed" as const)),
-            ),
-          );
-        }),
+      explainingUnsupported(
+        "close",
+        input.projectId,
+        repositoryOf("close", input.projectId, "blocked").pipe(
+          Effect.flatMap((repository) => {
+            const reference = {
+              projectId: input.projectId,
+              ...addressOf(repository),
+              number: input.number,
+              allowStale: false,
+            } as const;
+            return pullRequests.invalidate({ reference }).pipe(
+              Effect.andThen(pullRequests.summary(reference)),
+              Effect.flatMap((summary): Effect.Effect<"closed" | "not-open", unknown> =>
+                summary.state !== "open"
+                  ? Effect.succeed("not-open")
+                  : pullRequests
+                      .runAction({ ...reference, action: "close" })
+                      .pipe(Effect.as("closed" as const)),
+              ),
+            );
+          }),
+        ),
+        false,
+      ).pipe(
         Effect.mapError(
           (error) =>
             new BoardPullRequestGatewayError({
@@ -530,23 +542,27 @@ export const layer: Layer.Layer<
         ),
       ),
       mergeState: Effect.fn("BoardPullRequestGateway.mergeState")((input) =>
-        repositoryOf("mergeState", input.projectId).pipe(
-          Effect.flatMap((repository) => {
-            const reference = {
-              projectId: input.projectId,
-              ...addressOf(repository),
-              number: input.number,
-              // `runAction` leaves the detail cache alone when the merge fails,
-              // so without both of these the probe could read pre-merge state.
-              allowStale: false,
-            } as const;
-            return pullRequests
-              .invalidate({ reference })
-              .pipe(Effect.andThen(pullRequests.detail(reference)));
-          }),
-          Effect.map(boardMergeStateOf),
-          Effect.catch(fail("mergeState")),
-        ),
+        explainingUnsupported(
+          "mergeState",
+          input.projectId,
+          repositoryOf("mergeState", input.projectId).pipe(
+            Effect.flatMap((repository) => {
+              const reference = {
+                projectId: input.projectId,
+                ...addressOf(repository),
+                number: input.number,
+                // `runAction` leaves the detail cache alone when the merge fails,
+                // so without both of these the probe could read pre-merge state.
+                allowStale: false,
+              } as const;
+              return pullRequests
+                .invalidate({ reference })
+                .pipe(Effect.andThen(pullRequests.detail(reference)));
+            }),
+            Effect.map(boardMergeStateOf),
+          ),
+          false,
+        ).pipe(Effect.catch(fail("mergeState"))),
       ),
     });
   }),

@@ -935,6 +935,26 @@ describe("BoardPullRequestGateway on an unrecognised forge (T3O-148)", () => {
     }).pipe(Effect.provide(layer));
   });
 
+  it.effect("mergeState, markReady and close explain the host without refreshing", () => {
+    const { layer, calls } = makeGateway({ forgeOf: () => unknown, unsupported: () => true });
+    return Effect.gen(function* () {
+      const gateway = yield* BoardPullRequestGateway.BoardPullRequestGateway;
+      const ref = { projectId: PROJECT, number: 110 };
+      for (const operation of [gateway.mergeState, gateway.markReady, gateway.close]) {
+        const error = yield* Effect.flip<
+          unknown,
+          BoardPullRequestGateway.BoardPullRequestGatewayError,
+          never
+        >(operation(ref));
+        assert.strictEqual(
+          error.detail,
+          BoardPullRequestGateway.boardUnrecognisedForgeDetail(HOST),
+        );
+      }
+      assert.notInclude(calls.join(), "refreshProject");
+    }).pipe(Effect.provide(layer));
+  });
+
   it.effect("merge never retries a host refusal, and mergeState never refreshes", () =>
     Effect.gen(function* () {
       const refused = makeGateway({ runActionFails: true, forgeOf: () => unknown });

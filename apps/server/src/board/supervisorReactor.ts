@@ -5780,7 +5780,7 @@ const make = Effect.gen(function* () {
   const forgeStepNoPullRequestReason = (stepName: string, failure: string | null) =>
     failure === null
       ? `${stepName} waits on the pull request's checks, but the card has no open pull request. Open one, then Retry CI, or Skip CI.`
-      : `${stepName} waits on the pull request's checks, but the pull request could not be looked up: ${asSentence(failure)} Fix that, then Retry CI, or Skip CI.`;
+      : `${stepName} waits on the pull request's checks, but the pull request could not be looked up${failure.trim() === "" ? ". " : `: ${asSentence(failure)} Fix that, then `}Retry CI, or Skip CI.`;
 
   /**
    * Start reading one card's forge checks. A draft pull request is marked ready first, since
@@ -6755,7 +6755,8 @@ const make = Effect.gen(function* () {
     const before = yield* retryableCiCard(cardId);
     if (before.card === undefined) return before;
     // A signed-in forge can now show a pull request the held pass never saw. The answer is not
-    // needed: CI without a forge step must still retry.
+    // needed: CI without a forge step must still retry. An open link is refreshed too: this is
+    // what re-detects a repaired login, as the forge step's own reads never do.
     yield* lookUpCardPullRequest(before.card);
     const after = yield* retryableCiCard(cardId);
     if (after.card === undefined) return after;

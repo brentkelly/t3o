@@ -1403,6 +1403,21 @@ it.effect("T3O-148: a forge step whose lookup fails holds with the reason", () =
   }),
 );
 
+it.effect("T3O-148: a lookup that fails without a reason still reads as a sentence", () =>
+  Effect.gen(function* () {
+    const subject = card("forge-wordless", review);
+    yield* withGovernor({ ...forgeCi(subject), pullRequest: { failWith: "" } }, (h) =>
+      Effect.gen(function* () {
+        yield* enterCiAndRun(h, subject, 1);
+        assert.strictEqual(
+          (yield* live(h, subject.id)).ci?.stopReason,
+          "GitHub checks waits on the pull request's checks, but the pull request could not be looked up. Retry CI, or Skip CI.",
+        );
+      }),
+    ).pipe(Effect.provideService(BoardCiRunner, yield* passesScript));
+  }),
+);
+
 it.effect("T3O-148: a genuine none keeps its hold, after one forced lookup", () =>
   Effect.gen(function* () {
     const subject = card("forge-none", review);
@@ -1554,6 +1569,27 @@ it.effect("T3O-148: Retry CI links a pull request that became readable", () =>
           assert.strictEqual(cardStage(yield* h.board, subject.id), merge);
         }),
     ).pipe(Effect.provideService(BoardCiRunner, yield* passesScript));
+  }),
+);
+
+it.effect("T3O-148: Retry CI refreshes an open link too, so a repaired login is noticed", () =>
+  Effect.gen(function* () {
+    const { runner } = yield* scriptedRunner(["hang", "hang"]);
+    const subject = card("retry-open-link", review, { pullRequest: prOpen as never });
+    yield* withGovernor({ board: boardWith([subject]), settings, pullRequest: foundPr }, (h) =>
+      Effect.gen(function* () {
+        yield* enterCi(h, subject, 1);
+        yield* h.reactor.drain;
+        yield* h.reactor.retryCi(subject.id, "stop");
+        const forced = Effect.map(
+          h.pullRequestLookups,
+          (lookups) => lookups.filter((lookup) => lookup.forced).length,
+        );
+        const before = yield* forced;
+        assert.deepStrictEqual(yield* h.reactor.retryCi(subject.id), { outcome: "retried" });
+        assert.strictEqual(yield* forced, before + 1);
+      }),
+    ).pipe(Effect.provideService(BoardCiRunner, runner));
   }),
 );
 
