@@ -940,12 +940,12 @@ describe("BoardPullRequestGateway on an unrecognised forge (T3O-148)", () => {
     return Effect.gen(function* () {
       const gateway = yield* BoardPullRequestGateway.BoardPullRequestGateway;
       const ref = { projectId: PROJECT, number: 110 };
-      for (const operation of [gateway.mergeState, gateway.markReady, gateway.close]) {
-        const error = yield* Effect.flip<
-          unknown,
-          BoardPullRequestGateway.BoardPullRequestGatewayError,
-          never
-        >(operation(ref));
+      const errors = [
+        yield* Effect.flip(gateway.mergeState(ref)),
+        yield* Effect.flip(gateway.markReady(ref)),
+        yield* Effect.flip(gateway.close(ref)),
+      ];
+      for (const error of errors) {
         assert.strictEqual(
           error.detail,
           BoardPullRequestGateway.boardUnrecognisedForgeDetail(HOST),
