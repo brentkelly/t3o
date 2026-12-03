@@ -57,7 +57,9 @@ export function describeBoardMergeOutcome(result: BoardMergeCardPullRequestResul
         ? "This pull request has already been merged."
         : "This pull request is closed.";
     case "no-pull-request":
-      return "This card has no pull request to merge.";
+      return result.detail === undefined || result.detail.length === 0
+        ? "This card has no pull request to merge."
+        : `This card has no pull request to merge: ${result.detail}`;
     case "no-workspace":
       return "This card has no workspace to merge from.";
     case "wrong-stage":
@@ -89,8 +91,8 @@ export function describeBoardRefreshOutcome(
     // express at all, and the one where retrying is worth anything.
     case "lookup-failed":
       return result.detail.length > 0
-        ? `Could not reach the forge: ${result.detail}`
-        : "Could not reach the forge.";
+        ? `Could not look up the pull request: ${result.detail}`
+        : "Could not look up the pull request.";
     case "no-branch":
       return "This card has no branch to look a pull request up for.";
     case "unknown-card":

@@ -759,6 +759,8 @@ function makeManager(input?: {
           resolveHandle: () => Effect.succeed({ provider, context: null }),
           resolve: () => Effect.succeed(provider),
           discover: Effect.succeed([]),
+          // T3o: T3O-148
+          refreshRemotes: Effect.void,
         }),
       ),
     ),

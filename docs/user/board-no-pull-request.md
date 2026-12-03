@@ -18,7 +18,8 @@ same chip, and opening it says so — **No pull request, and no branch to look o
 no **Check again** on that card, because there is nothing to ask the forge about; send it back to
 Building if you want the work done, or move it to Done if it is finished elsewhere.
 
-Less often the forge could not be asked at all: a rate limit, a signed-out CLI, a network blip. T3
+Less often the forge could not be asked at all: a rate limit, an expired token, a network blip, or
+a server T3 Code can't identify (see [below](#t3-code-couldnt-identify-the-server)). T3
 Code deliberately does not blank a card's existing link when that happens — a card that already
 showed a pull request keeps showing it — but a card that never had one has nothing to fall back on
 and reads the same as a card with genuinely no pull request.
@@ -33,19 +34,37 @@ It always says what came back:
 
 - the pull request appears, with **Merge** and **View PR** beside it;
 - **Still no pull request for `<branch>`** — the forge answered, and there is none;
-- **Could not reach the forge**, followed by the forge's own words — a rate limit, an expired
-  token, whatever it actually said. This is the one worth retrying.
+- **Could not look up the pull request**, followed by the reason — a rate limit, an expired token,
+  a server T3 Code can't identify. This is the one worth retrying once the reason is fixed.
 
 The chip and the notice wait a few seconds after a card stops moving before appearing, so a card
 that has only just arrived at Ready for merge does not flash a warning while its first lookup is
 still in flight.
 
+## T3 Code couldn't identify the server
+
+A self-hosted Forgejo or Gitea server is recognised through a command-line login on the machine
+that runs the project. With none, T3 Code can't read that project's pull requests: **Check again**
+and **Link** say so, a CI step that waits on the pull request's checks stops with that reason, and
+Auto-merge holds. Cards keep the pull requests they already show. A `tea` login doesn't count.
+
+Sign in with either tool, on the machine that runs the project:
+
+- **`fj`** (Forgejo): `fj --host https://your-server auth add-token`. It records the server's SSH
+  host itself; if the repository's SSH host still differs from the web address, add it under
+  `aliases` in `fj`'s `keys.json`.
+- **`gt`** 2.0 or later (Gitea): `gt auth login --host https://your-server`. If the SSH host
+  differs, run `gt config set ssh_host <ssh-host> --host https://your-server`.
+
+Then press **Check again**, link the pull request, or, when CI waits on the pull request's checks,
+press **Retry CI**. Each asks again straight away, with no restart.
+
 ## Link one by hand
 
 When the pull request exists but the card cannot find it on its own branch — it was opened from
-another branch, or it is one layer of a stack — link it yourself. From **Code review** onward, a
-card with no pull request shows **No PR linked · Link one**. Paste the pull request's URL or type
-its number (`#312`) and press **Link**. T3 Code checks it with the forge first, and only accepts a
+another branch, or it is one layer of a stack — link it yourself. From **Code review** onward,
+**Continuous integration** included, a card with no pull request shows **No PR linked · Link one**.
+Paste the pull request's URL or type its number (`#312`) and press **Link**. T3 Code checks it with the forge first, and only accepts a
 pull request on the card's own repository.
 
 A linked pull request is tracked like any other: its status stays current, **Merge** acts on it,

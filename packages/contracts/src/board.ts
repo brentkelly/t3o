@@ -10075,7 +10075,11 @@ export const BoardMergeCardPullRequestResult = Schema.Union([
   Schema.Struct({ outcome: Schema.Literal("refused"), detail: Schema.String }),
   /** Already merged or closed, most likely elsewhere. */
   Schema.Struct({ outcome: Schema.Literal("not-open"), state: BoardCardPullRequestState }),
-  Schema.Struct({ outcome: Schema.Literal("no-pull-request") }),
+  /** `detail` is why none is known, when the pull request could not be looked up. */
+  Schema.Struct({
+    outcome: Schema.Literal("no-pull-request"),
+    detail: Schema.optionalKey(Schema.String),
+  }),
   Schema.Struct({ outcome: Schema.Literal("no-workspace") }),
   /** The card is not in the merge-role stage. The button renders only there,
       so this answers a client that called the RPC without one. */

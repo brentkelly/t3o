@@ -2082,7 +2082,11 @@ function ActionsSection({
     !archived &&
     pullRequest === null &&
     props.onLinkPullRequest !== undefined &&
-    (stageRole === "review" || stageRole === "merge" || stageRole === "done")
+    (stageRole === "review" ||
+      stageRole === "merge" ||
+      stageRole === "done" ||
+      // CI has no role.
+      card.stage === BOARD_SEED_STAGE_IDS.ci)
       ? props.onLinkPullRequest
       : null;
   // The per-card human-in-the-loop toggle shows only on the Build role;

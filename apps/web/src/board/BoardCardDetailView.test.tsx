@@ -78,6 +78,23 @@ describe("BoardCardDetailPanel", () => {
     expect(html).toContain("More actions");
   });
 
+  // CI has no stage role, so it needs naming (T3O-148).
+  it.each([
+    [BOARD_SEED_STAGE_IDS.ci, true],
+    [BOARD_SEED_STAGE_IDS.review, true],
+    [BOARD_SEED_STAGE_IDS.building, false],
+  ])("offers Link one to a card with no pull request in %s: %s", (stage, offered) => {
+    const html = renderToStaticMarkup(
+      <BoardCardDetailPanel
+        {...baseProps}
+        detail={detail({ stage })}
+        onLinkPullRequest={() => Promise.resolve(null)}
+        projectName="P"
+      />,
+    );
+    expect(html.includes("Link one")).toBe(offered);
+  });
+
   // A round's model is only settable before the executor freezes it, so the
   // Review pane must open ahead of the loop; past reviews stay readable.
   it("shows the Review pill at every stage once the board has a review role", () => {

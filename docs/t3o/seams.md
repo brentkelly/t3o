@@ -231,6 +231,8 @@ and run the normal checks for whatever the merge touched. Two things the root sc
   the diagnostics it prints as `suggestion` are not failures.)
 - `knip:check:exports` (new in `v0.1.8`, and in the pre-commit hook) needs more heap than the
   default on a tree this size: `NODE_OPTIONS=--max-old-space-size=16384`.
+- A sync that touches a forge driver can stop counting a CLI login. Check that each deployed
+  server still recognises its forges (Check again on a card) before calling the sync done.
 - A whole-tree `vp lint` does not report the repo's own JS-plugin rules (`t3code/*`) for
   `apps/web/src/board`; `vp lint apps/web` does. Run both.
 
@@ -400,8 +402,10 @@ resolution is regenerate, not hand-merge.
   `forgejoMergeState.ts`, hung off the provider by one spread, until `T3O-47` retired both by
   moving the board onto upstream's `pullRequest/ForgejoPullRequestProvider.ts`.
   **`ForgejoCli.ts` and `ForgejoSourceControlProvider.ts` now carry no fork edit at all.**
-  Operational consequence: a Forgejo server must be signed in with `fj` or `tea`; an `fgj` login
-  no longer counts.
+  Operational consequence: since `v0.1.13` (`411e49bd3f`) a Forgejo or Gitea server must be signed
+  in with `fj` or `gt` 2.0+. `tea` and `fgj` logins don't count, so every Forgejo server needed a
+  fresh login, and an SSH host that differs from the web host needs that login's alias. Without
+  one the host is unrecognised and the board reports a failed lookup (`T3O-148`).
 - **Upstream's `pullRequest/` module was not adopted on this sync** — deferred to card `T3O-47`. A
   250-line architectural move inside a 50-file merge would have made any auto-merge regression
   ambiguous between the two.
@@ -1285,6 +1289,9 @@ files (see [Seam grammar](#seam-grammar-since-t3o-02a)).
 | `apps/server/src/git/GitManager.ts`                                             | `T3O-24`          | With no open PR, a reused branch's latest PR is the one that closed last                                                                                                                                                           | one `Order` + one sort                                                       |
 | `apps/server/src/git/GitManager.ts`                                             | `T3O-45`          | A skip that never reached the forge (`askedForge: false`) is not cached                                                                                                                                                            | one field + one TTL guard                                                    |
 | `apps/server/src/git/GitManager.ts`                                             | `T3O-119`         | A renamed or transferred repository's PR matches once the forge confirms its current name (`t3oRenamedRepository.ts`). Gap: Threads' `pullRequestMatchesProject` still compares the PR URL's new name with the stale remote        | one import + one matcher + two guards                                        |
+| `apps/server/src/sourceControl/SourceControlProviderRegistry.ts`                | `T3O-148`         | `refreshRemotes` forgets cached remote verdicts, so a forced board lookup notices a repaired forge login                                                                                                                           | one service method                                                           |
+| `apps/server/src/sourceControl/SourceControlProviderRegistry.test.ts`           | `T3O-148`         | `refreshRemotes` makes a cached unknown host ask again                                                                                                                                                                             | fork test                                                                    |
+| `apps/server/src/git/GitManager.test.ts`                                        | `T3O-148`         | The registry double carries `refreshRemotes`                                                                                                                                                                                       | one line                                                                     |
 | `apps/server/src/git/GitManager.test.ts`                                        | `T3O-24`          | A reused branch's latest PR is the one that closed last                                                                                                                                                                            | fork test                                                                    |
 | `apps/server/src/git/GitManager.test.ts`                                        | `T3O-45`          | An unpublished branch's skip does not occupy the forge cache                                                                                                                                                                       | fork test                                                                    |
 | `apps/server/src/git/GitManager.test.ts`                                        | `T3O-119`         | A renamed repository's PR is found, opened as existing, and confirmed only by the forge                                                                                                                                            | fork tests                                                                   |

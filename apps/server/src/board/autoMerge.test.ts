@@ -1665,6 +1665,26 @@ it.effect("a card with no pull request holds, and linking one clears the hold an
   );
 });
 
+it.effect("the no-pull-request hold says why the lookup failed (T3O-148)", () =>
+  withGovernor(
+    {
+      ...setup({ cards: [cardAtMerge({ autoMerge: true })] }),
+      pullRequest: { failWith: "Unknown host" },
+    },
+    (h) =>
+      Effect.gen(function* () {
+        yield* h.reactor.drain;
+        const hold = holdOf(yield* h.board);
+        assert.strictEqual(hold?.stop, "no-pull-request");
+        assert.strictEqual(hold?.retryAt, null);
+        assert.strictEqual(
+          hold?.reason,
+          "It has no pull request to merge: Unknown host. Auto-merge tries again once one is linked.",
+        );
+      }),
+  ),
+);
+
 it.effect("the board-wide setting turned on late picks up a card already waiting", () =>
   withGovernor(setup({ cards: [cardAtMerge()] }), (h) =>
     Effect.gen(function* () {

@@ -471,6 +471,37 @@ it.effect("asks again once Settings change", () =>
   }),
 );
 
+// T3o: T3O-148
+it.effect("asks again once remotes are refreshed", () =>
+  Effect.gen(function* () {
+    let claims = false;
+    const registry = yield* makeRegistry({
+      remotes: [{ name: "origin", url: "git@git.example.internal:team/a.git" }],
+      discovery: [
+        managedCli("github", ({ context }) =>
+          Effect.succeed(
+            claims
+              ? { kind: kind("github"), name: "GitHub", baseUrl: context.provider.baseUrl }
+              : null,
+          ),
+        ),
+      ],
+    });
+    const viaCheckout = registry
+      .resolveHandle({ cwd: "/a" })
+      .pipe(Effect.map((handle) => handle.provider.kind));
+    assert.strictEqual(yield* viaCheckout, "unknown");
+    assert.strictEqual((yield* resolveUnknown(registry, "a")).provider.kind, "unknown");
+    claims = true;
+    assert.strictEqual(yield* viaCheckout, "unknown");
+    assert.strictEqual((yield* resolveUnknown(registry, "b")).provider.kind, "unknown");
+
+    yield* registry.refreshRemotes;
+    assert.strictEqual(yield* viaCheckout, "github");
+    assert.strictEqual((yield* resolveUnknown(registry, "c")).provider.kind, "github");
+  }),
+);
+
 it.effect("asks again once discovery finds a new sign-in, not on every discovery", () =>
   Effect.gen(function* () {
     let signedIn = false;
