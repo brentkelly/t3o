@@ -150,7 +150,10 @@ export function boardCardHasSummaryPane(input: {
 }
 
 /** The card is in a stage after the plan-role stage (Ready onward). */
-function isPastPlanning(stages: ReadonlyArray<BoardStageDefinition>, stage: BoardStageId): boolean {
+export function isPastPlanning(
+  stages: ReadonlyArray<BoardStageDefinition>,
+  stage: BoardStageId,
+): boolean {
   const state: BoardState = { cards: [], stages, nextCardNumberByProject: {} };
   const plan = boardStageWithRole(state, "plan");
   if (plan === null) return false;

@@ -171,7 +171,11 @@ import { BoardCardActivityRail, type BoardActivityAgentLookup } from "./BoardCar
 import { deriveBoardReviewLoop, hasBoardReviewSteps } from "./boardReviewLoop";
 import { boardCiSentBackBanner, isBoardCiLive } from "./boardCi";
 import { deriveBoardPlanRows } from "./boardPlanRows";
-import { boardCardHasSummaryPane, deriveBoardCardWorkSummary } from "./boardCardWorkSummary";
+import {
+  boardCardHasSummaryPane,
+  deriveBoardCardWorkSummary,
+  isPastPlanning,
+} from "./boardCardWorkSummary";
 import { boardStageLabel } from "./boardStages";
 import { type BoardQueueInfo, forceStartHint, forceStartLabel } from "./boardQueueInfo";
 import {
@@ -2548,7 +2552,7 @@ function BoardBaseBranchRow({ props }: { readonly props: BoardCardDetailViewProp
   );
 }
 
-/** `planning` is the Thread pane pinned to a group's planning thread:
+/** `planning` is the Thread pane pinned to the card's planning thread:
     a pane of its own, so its pill lights by the user's choice rather than by
     which thread happens to be the default. */
 export type BoardCardPane = "thread" | "planning" | "review" | "ci" | "summary" | "plan" | "brief";
@@ -2635,6 +2639,7 @@ function PaneTabs({
   planCount,
   onSelect,
   hasPlanning = false,
+  isGroup = false,
   plansLabel = null,
 }: {
   readonly pane: BoardCardPane;
@@ -2645,8 +2650,10 @@ function PaneTabs({
   readonly ciLive?: boolean | undefined;
   readonly hasSummary: boolean;
   readonly hasPlan: boolean;
-  /** Whether the Planning pill shows: a group with a live planning thread. */
+  /** Whether the Planning pill shows: a planning thread on a group, or on a
+      card past Planning. */
   readonly hasPlanning?: boolean | undefined;
+  readonly isGroup?: boolean | undefined;
   /** The plans pill's label when it lists a group's cards. */
   readonly plansLabel?: string | null | undefined;
   /** Non-null once the card has materialised children: the plan pill
@@ -2670,7 +2677,7 @@ function PaneTabs({
         Thread
       </button>
       {hasPlanning ? (
-        <BoardHint label="The thread that planned this group">
+        <BoardHint label={`The thread that planned this ${isGroup ? "group" : "card"}`}>
           <button className={tab("planning")} onClick={() => onSelect("planning")} type="button">
             <MessageSquareTextIcon className="size-3 max-sm:hidden" />
             Planning
@@ -2896,11 +2903,12 @@ export function BoardCardDetailPanel(props: BoardCardDetailPanelProps) {
         ? awaitingThreadAtOpen
         : null,
     );
-  // A group's Planning pane is the Thread pane pinned to its planning
-  // thread; the Thread pill still lists every thread, planning included.
+  // The Planning pane is the Thread pane pinned to the planning thread; the
+  // Thread pill still lists every thread, planning included. A card still in
+  // Planning opens Thread on that thread already, so it gets no pill.
   const planStageId = boardStageWithRole(stageStateOf(props.stages), "plan")?.stageId ?? null;
   const planningLink =
-    group === null || planStageId === null
+    planStageId === null || (group === null && !isPastPlanning(props.stages, card.stage))
       ? undefined
       : props.threadLinks.findLast(
           (candidate) => candidate.role === planStageId && !candidate.tombstoned,
@@ -3248,6 +3256,7 @@ export function BoardCardDetailPanel(props: BoardCardDetailPanelProps) {
               hasSummary={hasSummary}
               onSelect={setPane}
               hasPlanning={planningLink !== undefined}
+              isGroup={group !== null}
               pane={activePane}
               planCount={planRows === null ? null : planRows.rows.length}
               plansLabel={group === null || planRows === null ? null : "Cards"}

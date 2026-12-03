@@ -969,6 +969,7 @@ describe("BoardCardDetailPanel", () => {
     const render = (options: {
       readonly paneChoice?: "thread" | "planning" | null;
       readonly grouped?: boolean;
+      readonly stage?: BoardCard["stage"];
       readonly links?: ReadonlyArray<readonly [ThreadId, string]>;
     }) => {
       const links = options.links ?? [[planningThread, "planning"]];
@@ -978,7 +979,7 @@ describe("BoardCardDetailPanel", () => {
           allShells={splitShells(3)}
           detail={{
             ...detail({
-              stage: BOARD_SEED_STAGE_IDS.building,
+              stage: options.stage ?? BOARD_SEED_STAGE_IDS.building,
               threadLinks: links.map(([threadId, role], index) =>
                 cardLink(threadId, role, `2026-01-01T00:00:0${index}.000Z`),
               ),
@@ -1031,10 +1032,23 @@ describe("BoardCardDetailPanel", () => {
       ).toBe("Thread");
     });
 
-    it("offers no Planning pill without a planning thread, or off a group", () => {
+    it("offers no Planning pill without a planning thread", () => {
       expect(render({ links: [] })).not.toContain("Planning</button>");
-      expect(render({ grouped: false })).not.toContain("Planning</button>");
+      expect(render({ grouped: false, links: [] })).not.toContain("Planning</button>");
       expect(render({})).toContain("Planning</button>");
+    });
+
+    it("offers an ordinary card its Planning pill once it is past Planning", () => {
+      const ordinary = (stage: BoardCard["stage"]) =>
+        render({ grouped: false, stage, paneChoice: "planning" });
+      expect(ordinary(BOARD_SEED_STAGE_IDS.planning)).not.toContain("Planning</button>");
+      for (const stage of [
+        BOARD_SEED_STAGE_IDS.ready,
+        BOARD_SEED_STAGE_IDS.review,
+        BOARD_SEED_STAGE_IDS.done,
+      ]) {
+        expect(selectedTab(ordinary(stage))).toBe("Planning");
+      }
     });
   });
 
