@@ -1,5 +1,12 @@
 # T3 Code docs
 
+<!-- T3o: fork install, so a clone of this repo is not sent to upstream's install page. -->
+
+## T3o (this fork)
+
+- [Linux, from GitHub, in a terminal](./t3o/linux-setup.md)
+- [Installing and deploying T3o](./t3o/install.md)
+
 ## Using T3 Code
 
 New to T3 Code? Start with the **[User Guide & Index](./user/README.md)** for how T3 Code works, prerequisites, expectations, and the complete directory of feature guides.

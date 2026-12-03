@@ -42,6 +42,9 @@ build it from this checkout, on a tagged release from
 [Releases](https://github.com/brentkelly/t3code-orchestrator/releases) (`t3o<T3 Code version>.<n>`).
 Once installed as a service, `pnpm run t3o-update` moves it to the latest release.
 
+Linux, from GitHub, in a terminal: [docs/t3o/linux-setup.md](./docs/t3o/linux-setup.md). Flags and
+service details: [docs/t3o/install.md](./docs/t3o/install.md).
+
 ### Requirements
 
 - **Node.js 26.13.1** — `engines.node` is pinned to `26.13.1`. Distro packages are usually far
