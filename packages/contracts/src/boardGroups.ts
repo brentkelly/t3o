@@ -308,6 +308,8 @@ function deriveWithMemo(
   memo.set(card.id, card.stage);
   const group = boardCardGroupOf(board, card);
   if (group === null || isBoardDeferredStage(card.stage)) return card.stage;
+  // An emptied group (every child archived) keeps its stage, as the decider leaves it.
+  if (boardCardLiveChildren(board, card.id).length === 0) return card.stage;
   const active = boardCardActiveChildren(board, card.id);
   const stages = active.map((child) => deriveWithMemo(board, child, memo));
   const done = boardStageWithRole(board, "done");

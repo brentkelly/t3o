@@ -1281,6 +1281,30 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
       }),
     );
 
+    it.effect("a Done child group whose children are all archived counts as done", () =>
+      Effect.gen(function* () {
+        const cards = [
+          card("p", "building", { group: group("ready", { started: true }) }),
+          card("g", "done", {
+            parentCardId: BoardCardId.make("p"),
+            group: group("ready", { target: "own", started: true, integrated: true }),
+          }),
+          child("a", "done", "g", { archivedAt: NOW }),
+          child("b", "done", "p"),
+        ];
+        const events = yield* decideEvents(
+          {
+            type: "board.card.sync-groups",
+            commandId: CommandId.make("cmd-sync-p"),
+            cardId: BoardCardId.make("b"),
+            createdAt: NOW,
+          },
+          model(cards),
+        );
+        expect(stagesAfter(events).get("p")?.stage).toBe("done");
+      }),
+    );
+
     it.effect("a group derived out of Done retires its merged pull request", () =>
       Effect.gen(function* () {
         const pullRequest: NonNullable<BoardCard["pullRequest"]> = {
