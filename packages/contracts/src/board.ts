@@ -12206,10 +12206,8 @@ export function boardReviewRoundResolution(input: {
 }
 
 /**
- * The decision-log entries the board writes itself for a newly recorded adjudication on a board
- * whose adjudicator settles disagreements (T3O-151): every re-adjudication verdict (exactly the
- * findings that used to reach a human), and a first-pass `rejection-justified` on a critical
- * finding (a risk acceptance that used to be escalated). Empty for any other step.
+ * The board's own decision-log entries for a new adjudication (T3O-151): a critical finding's
+ * accepted rejection, either pass. A deadlock is the review-settle gate's to log, or a human's.
  */
 export function boardReviewAdjudicationDecisions(input: {
   readonly stepId: string;
@@ -12240,10 +12238,9 @@ export function boardReviewAdjudicationDecisions(input: {
       (entry) => [entry.findingId, carriedAsRoundFinding(entry, carriedBy)] as const,
     ),
   ]);
-  const logged = adjudication.verdicts.filter((v) =>
-    parsed.phase === "readjudicate"
-      ? true
-      : v.verdict === "rejection-justified" && findings.get(v.findingId)?.severity === "critical",
+  const logged = adjudication.verdicts.filter(
+    (v) =>
+      v.verdict === "rejection-justified" && findings.get(v.findingId)?.severity === "critical",
   );
   // One dispatch holds at most the cap, so the overflow folds into a final entry that counts it.
   const overflow =
@@ -12257,13 +12254,11 @@ export function boardReviewAdjudicationDecisions(input: {
     return boardReviewDecisionEntry({
       question:
         parsed.phase === "readjudicate"
-          ? `Review round ${parsed.round}: triage disputed the adjudicator's ruling on ${label}. Final ruling?`
+          ? `Review round ${parsed.round}: triage disputed the ruling on the critical finding ${label}. Accept its rejection?`
           : `Review round ${parsed.round}: accept triage's rejection of the critical finding ${label}?`,
       decision: `${v.verdict}: ${v.note}`,
       reason:
-        parsed.phase === "readjudicate"
-          ? "The adjudicator settles disagreements on this board; this is the call that used to wait for a human."
-          : "A critical finding left unfixed is a risk acceptance the owner should be able to see.",
+        "A critical finding left unfixed is a risk acceptance the owner should be able to see.",
       flag: "important",
     });
   });

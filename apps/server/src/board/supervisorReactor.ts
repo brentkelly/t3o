@@ -718,10 +718,17 @@ const reviewRulingNote = (input: ReviewRulingInput): string => {
 const reviewRulingDecision = (input: ReviewRulingInput): BoardCardDecisionInput => {
   const listed = input.stuck.findings.map((f) => boardReviewStuckFindingLabel(f)).join("; ");
   const note = input.note?.trim() ?? "";
+  // The only log entry for a settled deadlock, so it carries the adjudicator's reasons.
+  const ruled = input.stuck.findings
+    .map(
+      (f) =>
+        `${boardReviewStuckFindingLabel(f)}${f.rulingNote.trim() ? ` (${f.rulingNote.trim()})` : ""}`,
+    )
+    .join("; ");
   return input.decidedBy === "adjudicator"
     ? boardReviewDecisionEntry({
         question: `Review round ${input.stuck.round}: triage and the adjudicator still disagreed after a second pass. Who wins?`,
-        decision: `The adjudicator's ruling stands: fix in round ${input.round}: ${listed}`,
+        decision: `The adjudicator's ruling stands: fix in round ${input.round}: ${ruled}`,
         reason:
           "This board lets the adjudicator settle disagreements, so the board applied its Fix it rather than waiting for a human.",
         flag: "important",

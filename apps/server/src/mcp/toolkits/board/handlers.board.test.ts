@@ -999,10 +999,13 @@ it.layer(makeLayer("t3o-board-mcp-test-"))("board mcp toolkit", (it) => {
   );
 
   /** T3O-151: a round where triage and the adjudicator still disagree after a second pass. */
-  const recordDeadlock = Effect.fn("recordDeadlock")(function* (own: {
-    readonly ownCard: BoardCardId;
-    readonly ownThread: ThreadId;
-  }) {
+  const recordDeadlock = Effect.fn("recordDeadlock")(function* (
+    own: {
+      readonly ownCard: BoardCardId;
+      readonly ownThread: ThreadId;
+    },
+    finalVerdict: "rejection-unjustified" | "rejection-justified" = "rejection-unjustified",
+  ) {
     yield* recordPhase(own, "review@1", {
       reviewedSha: "abc",
       findings: [{ id: "f1", severity: "critical", title: "Broken", file: "a.ts", line: 2 }],
@@ -1020,8 +1023,8 @@ it.layer(makeLayer("t3o-board-mcp-test-"))("board mcp toolkit", (it) => {
       dispositions: [{ findingId: "f1", action: "rejected", note: "still no" }],
     });
     yield* recordPhase(own, "readjudicate@1", {
-      verdicts: [{ findingId: "f1", verdict: "rejection-unjustified", note: "still yes" }],
-      anotherRound: true,
+      verdicts: [{ findingId: "f1", verdict: finalVerdict, note: "still yes" }],
+      anotherRound: finalVerdict === "rejection-unjustified",
     });
   });
 
@@ -1056,21 +1059,47 @@ it.layer(makeLayer("t3o-board-mcp-test-"))("board mcp toolkit", (it) => {
     }),
   );
 
-  it.effect("T3O-151: re-adjudication verdicts are logged once, never again on a retry", () =>
+  it.effect(
+    "T3O-151: a second-pass accepted critical rejection is logged once, never again on a retry",
+    () =>
+      Effect.gen(function* () {
+        yield* seed();
+        const own = yield* seedOwnCard("log-readjudicate");
+        yield* recordDeadlock(own, "rejection-justified");
+        const reviewDecisions = Effect.map(
+          boardHandlers.board_get_card_context().pipe(withScope(own.ownThread)),
+          (context) => context.decisions.filter((d) => d.stepId === "readjudicate@1"),
+        );
+        const logged = yield* reviewDecisions;
+        assert.strictEqual(logged.length, 1);
+        assert.strictEqual(logged[0]?.flag, "important");
+        assert.include(logged[0]?.question ?? "", "Broken (a.ts:2)");
+
+        // A repeat completion records nothing new, and logs nothing new.
+        const retry = yield* boardHandlers
+          .board_complete_step({
+            stepId: "readjudicate@1",
+            outcome: "succeeded",
+            summary: "again",
+            payload: {
+              verdicts: [{ findingId: "f1", verdict: "rejection-justified", note: "still yes" }],
+              anotherRound: false,
+            },
+          })
+          .pipe(withScope(own.ownThread));
+        assert.isTrue(retry.alreadyCompleted);
+        assert.strictEqual((yield* reviewDecisions).length, 1);
+      }),
+  );
+
+  it.effect("T3O-151: a deadlock is left to the review-settle gate to log", () =>
     Effect.gen(function* () {
       yield* seed();
-      const own = yield* seedOwnCard("log-readjudicate");
+      const own = yield* seedOwnCard("log-deadlock");
       yield* recordDeadlock(own);
-      const reviewDecisions = Effect.map(
-        boardHandlers.board_get_card_context().pipe(withScope(own.ownThread)),
-        (context) => context.decisions.filter((d) => d.stepId === "readjudicate@1"),
-      );
-      const logged = yield* reviewDecisions;
-      assert.strictEqual(logged.length, 1);
-      assert.strictEqual(logged[0]?.flag, "important");
-      assert.include(logged[0]?.question ?? "", "Broken (a.ts:2)");
+      const context = yield* boardHandlers.board_get_card_context().pipe(withScope(own.ownThread));
+      assert.strictEqual(context.decisions.filter((d) => d.stepId === "readjudicate@1").length, 0);
 
-      // A repeat completion records nothing new, and logs nothing new.
       const retry = yield* boardHandlers
         .board_complete_step({
           stepId: "readjudicate@1",
@@ -1082,8 +1111,6 @@ it.layer(makeLayer("t3o-board-mcp-test-"))("board mcp toolkit", (it) => {
           },
         })
         .pipe(withScope(own.ownThread));
-      assert.isTrue(retry.alreadyCompleted);
-      assert.strictEqual((yield* reviewDecisions).length, 1);
       // The loop is stuck, so the repeat reply names the way out.
       assert.include(retry.message ?? "", "resolveStuckReview");
     }),

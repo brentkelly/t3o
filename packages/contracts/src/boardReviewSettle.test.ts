@@ -428,34 +428,67 @@ describe("prompts per mode", () => {
 });
 
 describe("boardReviewAdjudicationDecisions", () => {
-  it("logs every re-adjudication verdict", () => {
-    const completions = deadlocked(1).slice(0, 4);
+  it("leaves a second-pass overruling to the review-settle gate", () => {
     const decisions = boardReviewAdjudicationDecisions({
       stepId: "readjudicate@1",
       payload: JSON.stringify({
         verdicts: [{ findingId: "f1", verdict: "rejection-unjustified", note: "still wrong" }],
         anotherRound: true,
       }),
-      completions,
+      completions: deadlocked(1).slice(0, 4),
+      carriedFindings: {},
+    });
+    expect(decisions).toEqual([]);
+  });
+
+  it("logs a second-pass accepted rejection only on a critical finding", () => {
+    const decisions = boardReviewAdjudicationDecisions({
+      stepId: "readjudicate@1",
+      payload: JSON.stringify({
+        verdicts: [
+          { findingId: "f1", verdict: "rejection-justified", note: "triage is right" },
+          { findingId: "i1", verdict: "rejection-justified", note: "fine" },
+        ],
+        anotherRound: false,
+      }),
+      completions: [
+        completion("review@1", {
+          reviewedSha: sha(1),
+          findings: [
+            {
+              id: "f1",
+              severity: "critical",
+              file: "src/x.ts",
+              line: 3,
+              title: "f1 thing",
+              detail: "",
+            },
+            { id: "i1", severity: "improvement", file: null, line: null, title: "i1", detail: "" },
+          ],
+        }),
+      ],
       carriedFindings: {},
     });
     expect(decisions).toHaveLength(1);
-    expect(decisions[0]!.question).toMatch(/f1 thing \(src\/x\.ts:3\)/);
-    expect(decisions[0]!.decision).toBe("rejection-unjustified: still wrong");
+    expect(decisions[0]!.question).toMatch(/critical finding f1 thing \(src\/x\.ts:3\)/);
+    expect(decisions[0]!.decision).toBe("rejection-justified: triage is right");
     expect(decisions[0]!.flag).toBe("important");
     expect(decisions[0]!.decidedBy).toBe("agent");
   });
 
   it("folds rulings past the per-call cap into one final entry that counts them", () => {
-    const verdicts = Array.from({ length: BOARD_DECISIONS_PER_CALL_MAX + 2 }, (_, index) => ({
-      findingId: `f${index}`,
-      verdict: "rejection-unjustified",
-      note: "still wrong",
-    }));
+    const ids = Array.from({ length: BOARD_DECISIONS_PER_CALL_MAX + 2 }, (_, index) => `f${index}`);
     const decisions = boardReviewAdjudicationDecisions({
       stepId: "readjudicate@1",
-      payload: JSON.stringify({ verdicts, anotherRound: true }),
-      completions: deadlocked(1).slice(0, 4),
+      payload: JSON.stringify({
+        verdicts: ids.map((findingId) => ({
+          findingId,
+          verdict: "rejection-justified",
+          note: "fine",
+        })),
+        anotherRound: false,
+      }),
+      completions: [review(1, ids)],
       carriedFindings: {},
     });
     expect(decisions).toHaveLength(BOARD_DECISIONS_PER_CALL_MAX);
@@ -463,7 +496,7 @@ describe("boardReviewAdjudicationDecisions", () => {
     expect(last.question).toMatch(/3 more rulings/);
     expect(last.decision).toBe(
       [0, 1, 2]
-        .map((offset) => `f${BOARD_DECISIONS_PER_CALL_MAX - 1 + offset}: rejection-unjustified`)
+        .map((offset) => `f${BOARD_DECISIONS_PER_CALL_MAX - 1 + offset}: rejection-justified`)
         .join("; "),
     );
   });
@@ -503,8 +536,8 @@ describe("boardReviewAdjudicationDecisions", () => {
     const decisions = boardReviewAdjudicationDecisions({
       stepId: "readjudicate@1",
       payload: JSON.stringify({
-        verdicts: [{ findingId: "f1", verdict: "rejection-unjustified", note }],
-        anotherRound: true,
+        verdicts: [{ findingId: "f1", verdict: "rejection-justified", note }],
+        anotherRound: false,
       }),
       completions: deadlocked(1).slice(0, 4),
       carriedFindings: {},

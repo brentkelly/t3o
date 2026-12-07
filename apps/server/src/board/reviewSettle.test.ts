@@ -198,7 +198,8 @@ it.effect("a deadlocked round gets the adjudicator's Fix it on the tick, with no
       assert.strictEqual(decisions?.stepId, "readjudicate@1");
       assert.strictEqual(decisions?.decisions[0]?.flag, "important");
       assert.strictEqual(decisions?.decisions[0]?.decidedBy, "agent");
-      assert.match(decisions?.decisions[0]?.decision ?? "", /Broken \(a\.ts:2\)/);
+      // The gate's entry is the deadlock's only log entry, so it carries the adjudicator's reason.
+      assert.match(decisions?.decisions[0]?.decision ?? "", /Broken \(a\.ts:2\) \(still is\)/);
 
       // The write's arrival runs round 2.
       yield* pumpDomain(cardUpdated(cardOf(yield* read), 20));
