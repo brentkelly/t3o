@@ -6,6 +6,7 @@ import {
   isBoardReviewLoopHeld,
   parseReviewStepId,
   type BoardCardReviewOverrides,
+  type BoardReviewCarryDecidedBy,
   type BoardReviewCarryRuling,
   type BoardReviewFollowUpPhase,
   type BoardReviewPhaseId,
@@ -109,6 +110,20 @@ const VERDICT_WORDS: Record<NonNullable<BoardReviewLoopFinding["verdict"]>, stri
 /** A finding's row: severity chip, title and file, then where it stands. The
     latest pass leads; a finding the adjudicator overruled keeps its earlier
     passes one click away. */
+/** T3o: who sided with the adjudicator on a carried Fix it, so a fix no human ordered never
+    reads as yours (T3O-151). */
+export function carriedRulingText(decidedBy: BoardReviewCarryDecidedBy, single: boolean): string {
+  const what = single ? "this finding" : "these findings";
+  switch (decidedBy) {
+    case "adjudicator":
+      return `Triage and the adjudicator still disagreed, so the adjudicator ruled ${what} must be fixed. Triage fixes ${single ? "it" : "them"}, or shows it cannot be done, and the adjudicator checks the result.`;
+    case "agent":
+      return `An agent sided with the adjudicator when asked. Triage must fix ${what} and the adjudicator checks the fix.`;
+    case "human":
+      return `You sided with the adjudicator. Triage must fix ${what} and the adjudicator checks the fix.`;
+  }
+}
+
 function FindingRow({ entry }: { readonly entry: BoardReviewLoopFinding }) {
   const { finding } = entry;
   const [showPasses, setShowPasses] = useState(false);
@@ -436,11 +451,10 @@ function Round({
                 </span>
               </div>
               <span className="text-pretty text-board-11-5/normal text-muted-foreground">
-                You sided with the adjudicator. Triage must fix{" "}
-                {round.findings.filter((f) => f.carriedFrom !== null).length === 1
-                  ? "this finding"
-                  : "these findings"}{" "}
-                and the adjudicator checks the fix.
+                {carriedRulingText(
+                  round.carriedRuling.decidedBy,
+                  round.findings.filter((f) => f.carriedFrom !== null).length === 1,
+                )}
               </span>
               {round.carriedRuling.note === null ? null : (
                 <span className="border-l-2 border-input pl-2 text-pretty text-board-11-5/normal text-foreground">

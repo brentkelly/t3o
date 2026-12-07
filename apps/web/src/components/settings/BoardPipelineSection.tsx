@@ -30,6 +30,7 @@ import {
   DEFAULT_BOARD_REVIEW_CONVERGE_AFTER_ROUND,
   DEFAULT_BOARD_REVIEW_LATER_MODEL_AFTER_ROUND,
   boardReviewPhaseProtocol,
+  type BoardReviewDisagreements,
   reviewStepId,
   reviewStepLabel,
   boardStagesInOrder,
@@ -2097,6 +2098,28 @@ function ReviewStageBody(props: {
             ariaLabel="Auto advance to the next stage"
             onChange={(checked) => set({ autoAdvance: checked })}
           />
+          {/* T3o: who settles a disagreement triage and the adjudicator can't (T3O-151). */}
+          <div className="flex items-center justify-between gap-4 py-2">
+            <div className="flex min-w-0 flex-col">
+              <span className="text-board-13-5 text-foreground">Who settles disagreements?</span>
+              <span className="text-xs text-muted-foreground">
+                {exec.disagreements === "adjudicator"
+                  ? "It rules on every disagreement itself and logs its calls on the card."
+                  : "A disagreement it can't settle stops the card for you."}
+              </span>
+            </div>
+            <select
+              aria-label="Who settles disagreements?"
+              className="h-8 shrink-0 rounded-md border border-input bg-popover px-2 text-board-13 text-foreground"
+              onChange={(event) =>
+                set({ disagreements: event.target.value as BoardReviewDisagreements })
+              }
+              value={exec.disagreements}
+            >
+              <option value="adjudicator">The adjudicator agent</option>
+              <option value="human">A human</option>
+            </select>
+          </div>
           <ToggleRow
             label="Open pull requests as drafts (where available)"
             hint="Saves CI runs: full CI runs once the code review converges, not on every fix commit. Auto-merge waits for the repository's required checks."
@@ -2179,7 +2202,11 @@ function ReviewStageBody(props: {
                       draftPullRequests: exec.draftPullRequests,
                       phase: phaseId,
                     }) ?? []),
-                    boardReviewPhaseProtocol({ phase: phaseId, round: 1 }),
+                    boardReviewPhaseProtocol({
+                      phase: phaseId,
+                      round: 1,
+                      disagreements: exec.disagreements,
+                    }),
                     boardStepPostamble({
                       // The review stage's role is fixed — `resolveBoardStageExecution`
                       // coerces this stage to the review member — and the loop
@@ -2190,6 +2217,7 @@ function ReviewStageBody(props: {
                         stepId: reviewStepId(phaseId, 1),
                         stepLabel: reviewStepLabel(phaseId, 1),
                       },
+                      reviewDisagreements: exec.disagreements,
                     }),
                   ].join("\n\n")}
                   onChange={(prompt) => setPhase(phaseId, { prompt })}

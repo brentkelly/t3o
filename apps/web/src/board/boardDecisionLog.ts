@@ -4,6 +4,7 @@
  * default. Pure, so the Summary pane only draws it.
  */
 import {
+  parseReviewStepId,
   sortBoardCardDecisions,
   type BoardCardDecision,
   type BoardCardDecisionFlag,
@@ -42,6 +43,12 @@ export function boardDecisionLogView(input: {
 }): BoardDecisionLogView | null {
   if (input.decisions.length === 0) return null;
   const sorted = sortBoardCardDecisions(input.decisions);
+  // T3o: a code review ruling is shown and actionable on any card, not only auto-planned ones,
+  // so a risk the adjudicator accepted is never buried (T3O-151).
+  const reviewEntries = sorted.some(
+    (entry) => entry.stepId !== null && parseReviewStepId(entry.stepId) !== null,
+  );
+  const surfaced = input.autoPlanned || reviewEntries;
   const unclear = sorted.filter((entry) => entry.flag === "unclear").length;
   const important = sorted.filter((entry) => entry.flag === "important").length;
   return {
@@ -57,8 +64,8 @@ export function boardDecisionLogView(input: {
     unclear: unclear > 0 ? `${unclear} unclear` : null,
     important: important > 0 ? `${important} important` : null,
     autoPlanned: input.autoPlanned,
-    defaultOpen: input.autoPlanned && unclear > 0,
-    canAct: input.autoPlanned && input.pastBuild,
+    defaultOpen: surfaced && unclear > 0,
+    canAct: surfaced && input.pastBuild,
   };
 }
 
