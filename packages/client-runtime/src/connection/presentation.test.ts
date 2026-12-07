@@ -10,7 +10,6 @@ import {
 import {
   BearerConnectionTarget,
   ConnectionTransientError,
-  RelayConnectionTarget,
   type SupervisorConnectionState,
 } from "./model.ts";
 import {
@@ -95,31 +94,6 @@ describe("connection presentation", () => {
     ).toBe("https://tunnel.example.test/mcp");
   });
 
-  // regression: #16909 Copy MCP URL falls back to an alternate route when the relay route has no address
-  it("passes over routes without an address of their own", () => {
-    const relay = new RelayConnectionTarget({
-      environmentId: TARGET.environmentId,
-      label: TARGET.label,
-    });
-    const entry: ConnectionCatalogEntry = {
-      ...ENTRY,
-      target: relay,
-      profile: Option.none(),
-      alternateRoutes: [{ target: ENTRY.target, profile: ENTRY.profile }],
-    };
-
-    expect(environmentMcpUrl({ entry, connectedTarget: relay })).toBe(
-      "https://environment.example.test/mcp",
-    );
-    expect(
-      environmentMcpUrl({
-        entry,
-        connectedTarget: relay,
-        relayHttpBaseUrl: "https://tunnel.example.test",
-      }),
-    ).toBe("https://tunnel.example.test/mcp");
-  });
-
   // T3o: a worker proxied through a board has no MCP address of its own (T3O-84).
   it("offers no MCP address for a worker reached through a board's proxy", () => {
     const proxied = new BearerConnectionProfile({
@@ -195,23 +169,5 @@ describe("connection presentation", () => {
       "Approve this device on Mac mini. It shows code K7QM-2XFD.",
     );
     expect(connectionStatusTitle(awaitingApproval)).toBe("Waiting for approval");
-  });
-
-  it("preserves an explicitly available environment while offline", () => {
-    expect(
-      presentConnectionState(
-        supervisorState({
-          desired: false,
-          network: "offline",
-          phase: "available",
-          stage: null,
-          attempt: 0,
-        }),
-      ),
-    ).toEqual({
-      phase: "available",
-      error: null,
-      traceId: null,
-    });
   });
 });

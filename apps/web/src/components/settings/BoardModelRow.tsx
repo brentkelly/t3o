@@ -18,6 +18,7 @@ import { getCustomModelOptionsByInstance } from "../../modelSelection";
 import { sortProviderInstanceEntries } from "../../providerInstances";
 import { cn } from "../../lib/utils";
 import { runtimeModeConfig } from "../chat/runtimeModeConfig";
+import { m as resolveMessage } from "../../i18n/messages";
 import { ModelPickerContent } from "../chat/ModelPickerContent";
 import { buildTraitsTriggerDisplay } from "@t3tools/client-runtime/model-traits";
 import { getTraitsSectionVisibility, TraitsMenuContent } from "../chat/TraitsPicker";
@@ -70,7 +71,7 @@ function ModelControlsMenu(props: {
     if (display.label.length > 0) labels.push(display.label);
   }
   if (props.runtimeMode !== undefined) {
-    labels.push(runtimeModeConfig[props.runtimeMode].label);
+    labels.push(resolveMessage(runtimeModeConfig[props.runtimeMode].label));
   }
   if (labels.length === 0) {
     return null;
@@ -229,7 +230,7 @@ export function ModelRow(props: {
           ) : props.hideRuntimeMode === true ? null : (
             <BoardModelControlsMenu
               ariaLabel={`${props.ariaLabel} settings`}
-              triggerLabel={runtimeModeConfig[props.runtimeMode].label}
+              triggerLabel={resolveMessage(runtimeModeConfig[props.runtimeMode].label)}
               triggerVariant="outline"
               align="end"
               runtimeMode={props.runtimeMode}

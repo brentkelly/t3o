@@ -21,7 +21,7 @@ It is a supervisor, not a view.
 decisions with their rationale and rejected alternatives. Per-feature specs are the numbered
 `.plans/t3o-NN-*.md` files from `t3o-01` onwards; the build order and dependency waves are in the overview.
 
-**Status:** the board is built and in use. Upstream is synced to `v0.1.13` (`T3O-144`); the
+**Status:** the board is built and in use. Upstream is synced to `v0.1.14` (`T3O-152`); the
 board reaches threads only through `board/ThreadGatewayV2.ts`. The
 seam inventory and sync runbook are in `docs/t3o/seams.md`. The distributed board (`T3O-60`,
 overview D19–D22) is built: one central server hosts the board and dials other T3o servers as
@@ -134,7 +134,7 @@ Of note: Most T3 Code contributions will come from T3 Code itself, often control
 The most common defect in this repo is a change that works on the path you tested and is missing everywhere else. Before calling frontend work done, walk this list and say which entries applied:
 
 - **Entry points.** Chat view, Settings, command palette, and keybindings. Fixing one is not fixing the feature.
-- **Clients.** Web, desktop (Electron shell/IPC), and mobile (React Native). Shared logic lives in `packages/client-runtime`.
+- **Clients.** Web, desktop (Electron shell/IPC), and both mobile clients (`apps/mobile` React Native and `apps/mobile-nitro` Nitro UI). Shared logic lives in `packages/client-runtime`.
 - **Providers.** Every provider adapter needs a decision, even if the decision is "not supported here".
 - **Agents.** Capabilities a user triggers should be service methods reachable by MCP tools and scheduled tasks, not inline handler code.
 - **Contracts.** Wire changes go in `packages/contracts` so server, web, mobile, and desktop follow.
@@ -159,7 +159,7 @@ See [00_development.md](docs/operations/00_development.md) for setup, ports, see
 - **Do not run repo-wide checks** (`vp check`, `vp run -r test`, `vp run -r typecheck`) unless asked; `vp run knip:check` is the one exception. The board's CI stage owns the full suite. <!-- T3o: knip carve-out and "board's CI stage" (T3O-88). -->
 - `vp` lives in `node_modules/.bin`: if it is not on `PATH`, use `node_modules/.bin/vp …` (`pnpm exec` rewrites `pnpm-lock.yaml` on some machines), and run `vp i` when `node_modules` is missing. Run anything long with `run_in_background` and `t3_background_wait`, never `timeout` or `sleep` polling. <!-- T3o: T3O-88 -->
 - Iterate with `vp test run <files>` (add `-t "<name>"` for large files). Typecheck the changed package and its dependents with `vp run --filter '...<package-name>' typecheck` (leading `...` = dependents; a contracts change must not wait for CI to find a web or server break); it caches per package. <!-- T3o: was "Use `vp run typecheck`" (T3O-88). --> Each package runs `effect-tsgo tsrs --noEmit`. Run `node -e` snippets from the owning package (`effect` does not resolve from repo root).
-- Follow [15_testing.md](docs/internals/15_testing.md) for what to test, bug-fix proof, draining async work (no sleeps/polling), web browser tests (`await using screen = await render(...)`), and real-app [Scenarios](docs/internals/15_testing.md#scenarios) (`vp run scenarios:prove`).
+- Proof of a fix is not automatically a permanent test: commit a new test only when it clears the keep bar in [15_testing.md](docs/internals/15_testing.md) (zero new tests is valid, and almost never add a new standalone test file for a single bug fix). Follow [15_testing.md](docs/internals/15_testing.md) for draining async work (no sleeps/polling), web browser tests (`await using screen = await render(...)`), and real-app [Scenarios](docs/internals/15_testing.md#scenarios) (`vp run scenarios:prove`).
 - Give user-visible frontend changes one integrated pass in a real client: `test-t3-app` for web, `test-t3-mobile` for mobile (primary agent only; subagents do not launch dev servers). Inspect the rendered result and walk the flow as a user using the feature—checking layout, visual hierarchy, and ergonomics—and fix anything rough until you are satisfied before handing back. Use the free `Replay (dev)` provider unless the change depends on a real provider (then pick its cheapest model, e.g. Haiku or Luna). On mobile, run `vp run mobile:install <ios|android> [device-id]` before Metro rather than rebuilding from scratch.
 
 ## Evals
@@ -171,7 +171,7 @@ See [00_development.md](docs/operations/00_development.md) for setup, ports, see
 - Never make a PR unless the developer explicitly asks you to do so.
 - `origin` is not always GitHub. Check `git remote get-url origin` before your first forge command and use that forge's CLI and skill. See [Forge mirror](docs/operations/00_development.md#forge-mirror-optional).
 - Conventional commit titles, plain language: `fix(web): new threads no longer spike CPU`.
-- Body: the problem in a sentence or two, then how you fixed it. End with the model and harness that did the work.
+- Body: the problem in a sentence or two, then how you fixed it. In Verification, list your proof (including ephemeral repro output or captures); `Tests kept: none` is normal when a fix does not clear the keep bar. End with the model and harness that did the work.
 - **Rebase onto latest `t3o` before opening.** Stale branches conflict and burn a review round.
   <!-- T3o: upstream dropped this rule; in this fork `main` is an upstream mirror and `t3o` is the trunk. -->
 - **PRs target `t3o`, never `main`.** The one exception is the `main → t3o` upstream sync, which is
@@ -199,7 +199,7 @@ Most code changes do not need an internal documentation change. Agents can read 
 ## Where code lives
 
 - `apps/server` - WebSocket, event-sourced orchestration (`Orchestrator` → `EventSink` → `EffectWorker`), providers, checkpointing. Read [02_effect-services.md](docs/internals/02_effect-services.md) and `.repos/effect/LLMS.md`.
-- `apps/web` - React/Vite UI. `apps/desktop` wraps it; `apps/mobile` is React Native; `apps/marketing` is the site.
+- `apps/web` - React/Vite UI. `apps/desktop` wraps it; `apps/mobile` is React Native; `apps/mobile-nitro` is the Nitro UI mobile client; `apps/marketing` is the site.
 - `packages/contracts` - Effect/Schema wire contracts plus small derived helpers. No heavy runtime logic.
 - `packages/shared` - shared runtime utils, subpath exports, no barrel.
 - `packages/client-runtime` - client connection and domain state shared by web and mobile.

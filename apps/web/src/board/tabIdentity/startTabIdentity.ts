@@ -15,7 +15,7 @@ import { isElectron } from "../../env";
 import { getClientSettings, subscribeClientSettings } from "../../hooks/useSettings";
 import type { AppRouter } from "../../router";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { resolveSidebarThreadStatus } from "../../components/Sidebar.logic";
+import { resolveThreadListStatus } from "@t3tools/client-runtime/state/thread-status";
 import { boardEnvironment, environmentBoard } from "../../state/board";
 import { environmentPresentations } from "../../state/presentation";
 import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
@@ -188,7 +188,7 @@ export function startTabIdentity(router: AppRouter): boolean {
         const thread = get(
           environmentThreadShells.quietThreadShellAtom(scopeThreadRef(environmentId, threadId)),
         );
-        return thread === null ? null : threadTabStatus(resolveSidebarThreadStatus(thread));
+        return thread === null ? null : threadTabStatus(resolveThreadListStatus(thread));
       },
     });
     return { key, identity, settleAt: settle.at };

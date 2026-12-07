@@ -1,8 +1,10 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -91,7 +93,7 @@ const keptThreads = (databasePath: string) =>
 
 const defaults = { workspaceRoots: [], threadsPerProject: 50, replace: false } as const;
 
-it.layer(NodeServices.layer)("runImportThreads", (it) => {
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerDigest))("runImportThreads", (it) => {
   it.effect("imports stopped threads and their attachments, and never writes to the source", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

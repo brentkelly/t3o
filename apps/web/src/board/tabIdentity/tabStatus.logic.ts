@@ -11,7 +11,7 @@ import {
   type BoardCardAttentionReason,
 } from "@t3tools/contracts";
 
-import type { SidebarThreadStatus } from "../../components/Sidebar.logic";
+import type { ThreadListStatus } from "@t3tools/client-runtime/state/thread-status";
 import { nextBoardAttentionSettleAt } from "../boardAttentionSettle";
 import { boardCardFace } from "../boardCardFace";
 import { boardCardNoPullRequest, type BoardCardNotice } from "../boardCardNotice";
@@ -206,7 +206,7 @@ export function resolveCardTabStatus(
   };
 }
 
-const THREAD_STATUS: Record<SidebarThreadStatus, TabStatus | null> = {
+const THREAD_STATUS: Record<ThreadListStatus, TabStatus | null> = {
   working: WORKING,
   preparing: WORKING,
   input: needsYou("Input needed"),
@@ -216,9 +216,13 @@ const THREAD_STATUS: Record<SidebarThreadStatus, TabStatus | null> = {
   limited: needsYou("Usage limit"),
   waiting: null,
   ready: null,
+  // A thread whose environment is not connected says so in the sidebar; the tab stays quiet.
+  connecting: null,
+  reconnecting: null,
+  offline: null,
 };
 
 /** A plain thread's tab status, in the sidebar's own words. */
-export function threadTabStatus(status: SidebarThreadStatus): TabStatus | null {
+export function threadTabStatus(status: ThreadListStatus): TabStatus | null {
   return THREAD_STATUS[status];
 }

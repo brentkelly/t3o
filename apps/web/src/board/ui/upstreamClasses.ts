@@ -6,7 +6,7 @@
 
 /** components/ui/input.tsx */
 export const UPSTREAM_INPUT_CONTROL =
-  "relative inline-flex w-full rounded-lg border border-input bg-background not-dark:bg-clip-padding text-base text-foreground shadow-xs/5 ring-ring/24 transition-shadow before:pointer-events-none before:absolute before:inset-0 before:rounded-board-inner-lg not-has-disabled:not-has-focus-visible:not-has-aria-invalid:before:shadow-board-control-top has-focus-visible:has-aria-invalid:border-destructive/64 has-focus-visible:has-aria-invalid:ring-destructive/16 has-aria-invalid:border-destructive/36 has-focus-visible:border-ring has-autofill:bg-foreground/4 has-disabled:opacity-64 has-[:disabled,:focus-visible,[aria-invalid]]:shadow-none has-focus-visible:ring-3 has-focus-visible:ring-inset sm:text-sm dark:bg-input/32 dark:has-autofill:bg-foreground/8 dark:has-aria-invalid:ring-destructive/24 dark:not-has-disabled:not-has-focus-visible:not-has-aria-invalid:before:shadow-board-control-top-dark";
+  "relative inline-flex w-full rounded-lg border border-input bg-background not-dark:bg-clip-padding text-base text-foreground shadow-xs/5 ring-ring/24 transition-shadow before:pointer-events-none before:absolute before:inset-0 before:rounded-board-inner-lg not-has-disabled:not-has-focus-visible:not-has-aria-invalid:before:shadow-board-control-top has-focus-visible:has-aria-invalid:border-destructive/64 has-focus-visible:has-aria-invalid:ring-destructive/16 has-aria-invalid:border-destructive/36 has-focus-visible:border-ring has-autofill:bg-foreground/4 has-disabled:opacity-64 has-[:disabled,:focus-visible,[aria-invalid=true]]:shadow-none has-focus-visible:ring-3 has-focus-visible:ring-inset sm:text-sm dark:bg-input/32 dark:has-autofill:bg-foreground/8 dark:has-aria-invalid:ring-destructive/24 dark:not-has-disabled:not-has-focus-visible:not-has-aria-invalid:before:shadow-board-control-top-dark";
 export const UPSTREAM_INPUT_CONTROL_COMPACT = "rounded-md before:rounded-board-inner-md";
 export const UPSTREAM_INPUT =
   "h-8.5 w-full min-w-0 rounded-[inherit] px-2.75 leading-8.5 outline-none placeholder:text-placeholder sm:h-7.5 sm:leading-7.5 transition-[background-color] duration-5000000000 ease-in-out";
@@ -17,7 +17,7 @@ export const UPSTREAM_INPUT_SEARCH =
 
 /** components/ui/textarea.tsx */
 export const UPSTREAM_TEXTAREA_CONTROL =
-  "relative inline-flex w-full rounded-lg border border-input bg-background not-dark:bg-clip-padding text-base text-foreground shadow-xs/5 ring-ring/24 transition-shadow before:pointer-events-none before:absolute before:inset-0 before:rounded-board-inner-lg has-focus-visible:has-aria-invalid:border-destructive/64 has-focus-visible:has-aria-invalid:ring-destructive/16 has-aria-invalid:border-destructive/36 has-focus-visible:border-ring has-disabled:opacity-64 has-[:disabled,:focus-visible,[aria-invalid]]:shadow-none has-focus-visible:ring-3 has-focus-visible:ring-inset not-has-disabled:has-not-focus-visible:not-has-aria-invalid:before:shadow-board-control-top sm:text-sm dark:bg-input/32 dark:has-aria-invalid:ring-destructive/24 dark:not-has-disabled:has-not-focus-visible:not-has-aria-invalid:before:shadow-board-control-top-dark";
+  "relative inline-flex w-full rounded-lg border border-input bg-background not-dark:bg-clip-padding text-base text-foreground shadow-xs/5 ring-ring/24 transition-shadow before:pointer-events-none before:absolute before:inset-0 before:rounded-board-inner-lg has-focus-visible:has-aria-invalid:border-destructive/64 has-focus-visible:has-aria-invalid:ring-destructive/16 has-aria-invalid:border-destructive/36 has-focus-visible:border-ring has-disabled:opacity-64 has-[:disabled,:focus-visible,[aria-invalid=true]]:shadow-none has-focus-visible:ring-3 has-focus-visible:ring-inset not-has-disabled:has-not-focus-visible:not-has-aria-invalid:before:shadow-board-control-top sm:text-sm dark:bg-input/32 dark:has-aria-invalid:ring-destructive/24 dark:not-has-disabled:has-not-focus-visible:not-has-aria-invalid:before:shadow-board-control-top-dark";
 export const UPSTREAM_TEXTAREA =
   "field-sizing-content max-h-64 w-full rounded-[inherit] px-2.75 py-1.25 outline-none wrap-anywhere";
 export const UPSTREAM_TEXTAREA_MIN_HEIGHT = "min-h-17.5 max-sm:min-h-20.5";
@@ -31,7 +31,7 @@ export const UPSTREAM_DIALOG_POPUP = "row-start-2 text-popover-foreground";
 export const UPSTREAM_DIALOG_POPUP_DEFAULT = "max-h-full max-w-lg";
 export const UPSTREAM_DIALOG_TITLE = "wrap-anywhere font-semibold text-xl leading-snug";
 export const UPSTREAM_DIALOG_FOOTER =
-  "flex flex-col-reverse gap-2 px-6 sm:flex-row sm:justify-end sm:rounded-b-board-inner-2xl";
+  "flex flex-col-reverse gap-2 px-6 sm:flex-row sm:flex-wrap sm:justify-end sm:rounded-b-board-inner-2xl";
 export const UPSTREAM_DIALOG_FOOTER_DEFAULT = "border-t bg-muted/72 py-4";
 
 /** components/ui/combobox.tsx */
@@ -55,7 +55,7 @@ export const UPSTREAM_KBD =
 
 /** components/ui/popover.tsx */
 export const UPSTREAM_POPOVER_POSITIONER =
-  "h-(--positioner-height) max-h-(--available-height) w-(--positioner-width) max-w-(--available-width)";
+  "h-(--positioner-height) max-h-(--available-height) w-(--positioner-width) max-w-(--available-width) data-anchor-hidden:pointer-events-none data-anchor-hidden:opacity-0";
 export const UPSTREAM_POPOVER_POSITIONER_TRANSITION =
   "transition-transform data-instant:transition-none";
 /** The popup's base classes, less the `before:` frame and calendar rounding a bare popup hides. */

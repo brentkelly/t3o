@@ -25,7 +25,7 @@ import { Atom, type AtomRegistry } from "effect/reactivity";
 import { LockIcon, MessageCircleQuestionIcon, TriangleAlertIcon } from "lucide-react";
 
 import { PullRequestGlyph } from "../components/pullRequest/pullRequestIcons";
-import { resolveSidebarThreadStatus } from "../components/Sidebar.logic";
+import { resolveThreadListStatus } from "@t3tools/client-runtime/state/thread-status";
 import { toastManager } from "../components/ui/toast";
 import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";
 import { boardEnvironment } from "../state/board";
@@ -287,7 +287,7 @@ export function startBoardCardNotifications(
       activeThreadId: ThreadId | null,
     ): BoardCardThreadAlertState => {
       const presented = presentThreadShell(environmentId, thread, null);
-      let status = resolveSidebarThreadStatus(presented);
+      let status = resolveThreadListStatus(presented);
       if (status === "ready" && presented.latestRun?.status === "failed") status = "failed";
       return {
         status,
