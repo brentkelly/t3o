@@ -471,10 +471,12 @@ export function prepareEnvironment() {
 
 // SQLite fsyncs every commit, and test databases live under os.tmpdir(). On a slow VM disk
 // that took the server suite to 70 minutes and pushed tests past their timeout (T3O-149).
-// Per user because several users run t3o on one host; null where there is no tmpfs.
+// Per user because several users run t3o on one host. Null where there is no tmpfs, or one
+// too small or mounted noexec (Docker's 64MB default), which would fail tests far from here.
 export function tmpfsTempDir(
   shmRoot = "/dev/shm",
   uid: number | null = process.getuid?.() ?? null,
+  minFreeBytes = 4 * 1024 ** 3,
 ): string | null {
   if (uid === null || !NodeFS.existsSync(shmRoot)) return null;
   const dir = NodePath.join(shmRoot, `t3o-tests-${uid}`);
@@ -487,9 +489,24 @@ export function tmpfsTempDir(
     const stat = NodeFS.lstatSync(dir);
     if (!stat.isDirectory() || stat.uid !== uid) return null;
     NodeFS.accessSync(dir, NodeFS.constants.W_OK);
-    return dir;
+    const fs = NodeFS.statfsSync(dir);
+    if (fs.bavail * fs.bsize < minFreeBytes) return null;
+    return allowsExec(dir) ? dir : null;
   } catch {
     return null;
+  }
+}
+
+function allowsExec(dir: string): boolean {
+  const probe = NodePath.join(dir, `.exec-probe-${process.pid}`);
+  try {
+    NodeFS.writeFileSync(probe, "#!/bin/sh\n", { mode: 0o700 });
+    NodeFS.accessSync(probe, NodeFS.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    NodeFS.rmSync(probe, { force: true });
   }
 }
 

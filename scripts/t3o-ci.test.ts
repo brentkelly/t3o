@@ -394,10 +394,10 @@ describe("test temp dir", () => {
   it("creates a private per-user folder under the tmpfs root", () => {
     const root = scratch();
     try {
-      const dir = tmpfsTempDir(root, uid);
+      const dir = tmpfsTempDir(root, uid, 0);
       assert.strictEqual(dir, NodePath.join(root, `t3o-tests-${uid}`));
       assert.strictEqual(NodeFS.statSync(dir!).mode & 0o777, 0o700);
-      assert.strictEqual(tmpfsTempDir(root, uid), dir);
+      assert.strictEqual(tmpfsTempDir(root, uid, 0), dir);
     } finally {
       NodeFS.rmSync(root, { recursive: true, force: true });
     }
@@ -416,10 +416,20 @@ describe("test temp dir", () => {
   it("falls back when the folder belongs to another user or is not a folder", () => {
     const root = scratch();
     try {
-      NodeFS.mkdirSync(NodePath.join(root, `t3o-tests-${uid}`));
+      NodeFS.mkdirSync(NodePath.join(root, `t3o-tests-${uid + 1}`));
       assert.isNull(tmpfsTempDir(root, uid + 1));
       NodeFS.writeFileSync(NodePath.join(root, `t3o-tests-${uid + 2}`), "");
       assert.isNull(tmpfsTempDir(root, uid + 2));
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("falls back when the tmpfs has too little free space", () => {
+    const root = scratch();
+    try {
+      assert.isNull(tmpfsTempDir(root, uid, Number.MAX_SAFE_INTEGER));
+      assert.strictEqual(tmpfsTempDir(root, uid, 0), NodePath.join(root, `t3o-tests-${uid}`));
     } finally {
       NodeFS.rmSync(root, { recursive: true, force: true });
     }

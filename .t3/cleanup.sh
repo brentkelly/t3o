@@ -4,11 +4,13 @@
 #
 #   0 * * * * /path/to/t3o/.t3/cleanup.sh >> "$HOME/.local/state/t3o-cleanup.log" 2>&1
 #
-# It looks in ${TMPDIR:-/tmp}, /tmp and $HOME/tmp (cron may not set the TMPDIR the tests
-# used) and deletes entries there that this user owns, last modified over 24 hours ago,
-# and named like a t3o test leftover. A test run's own folder (t3o-tr-<pid>-*) goes only
-# once that pid has exited. Chromium/Playwright profiles are left alone: a live browser
-# may still use one. T3O_CLEANUP_DIRS (space-separated) replaces the folder list.
+# It looks in ${TMPDIR:-/tmp}, /tmp, $HOME/tmp (cron may not set the TMPDIR the tests used)
+# and ${T3O_SHM_ROOT:-/dev/shm}/t3o-tests-<uid>, the tmpfs folder scripts/t3o-ci.ts runs tests
+# in, where leftovers hold RAM. It deletes entries there that this user owns, last modified
+# over 24 hours ago, and named like a t3o test leftover. A test run's own folder
+# (t3o-tr-<pid>-*) goes only once that pid has exited. Chromium/Playwright profiles are left
+# alone: a live browser may still use one. T3O_CLEANUP_DIRS (space-separated) replaces the
+# folder list.
 set -u
 
 uid=$(id -u)
@@ -16,7 +18,7 @@ if [ -n "${T3O_CLEANUP_DIRS:-}" ]; then
   # shellcheck disable=SC2086 # the override is a space-separated list
   set -- $T3O_CLEANUP_DIRS
 else
-  set -- "${TMPDIR:-/tmp}" /tmp "$HOME/tmp"
+  set -- "${TMPDIR:-/tmp}" /tmp "$HOME/tmp" "${T3O_SHM_ROOT:-/dev/shm}/t3o-tests-$uid"
 fi
 count=0
 total_kib=0

@@ -65,4 +65,28 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(".t3/cleanup.sh
       NodeFS.rmSync(base, { recursive: true, force: true });
     }
   });
+
+  it("also sweeps the tmpfs folder the CI runner points TMPDIR at", () => {
+    const base = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cleanup-sh-"));
+    try {
+      const shm = NodePath.join(base, "shm");
+      const testsDir = NodePath.join(shm, `t3o-tests-${process.getuid?.()}`);
+      NodeFS.mkdirSync(testsDir, { recursive: true });
+      NodeFS.mkdirSync(NodePath.join(base, "tmp"));
+      const deadRun = makeEntry(testsDir, `t3o-tr-${exitedPid()}-abc123`, "old");
+      const liveRun = makeEntry(testsDir, `t3o-tr-${process.pid}-abc123`, "old");
+
+      const { T3O_CLEANUP_DIRS: _ignored, ...env } = process.env;
+      const { status, stdout, stderr } = NodeChildProcess.spawnSync("sh", [SCRIPT], {
+        env: { ...env, TMPDIR: NodePath.join(base, "tmp"), HOME: base, T3O_SHM_ROOT: shm },
+        encoding: "utf8",
+      });
+
+      expect(status, stdout + stderr).toBe(0);
+      expect(NodeFS.existsSync(deadRun)).toBe(false);
+      expect(NodeFS.existsSync(liveRun)).toBe(true);
+    } finally {
+      NodeFS.rmSync(base, { recursive: true, force: true });
+    }
+  });
 });
