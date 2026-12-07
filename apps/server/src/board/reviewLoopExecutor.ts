@@ -216,6 +216,7 @@ function reviewLoopDecision(input: {
           convergeAfterRound: review.convergeAfterRound,
           mode,
         }),
+        disagreements: review.disagreements,
       }),
       model: resolvePhaseModel({
         phase,
@@ -276,6 +277,7 @@ function reviewLoopDecision(input: {
           convergeAfterRound: review.convergeAfterRound,
           mode,
         }),
+        disagreements: review.disagreements,
       }),
       model: resolvePhaseModel({
         phase: basePhase,

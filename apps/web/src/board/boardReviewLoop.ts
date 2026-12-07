@@ -30,6 +30,7 @@ import {
   type BoardReviewTriageAction,
   type BoardReviewVerdict,
   type BoardStepCompletion,
+  type BoardReviewCarryDecidedBy,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
@@ -105,7 +106,12 @@ export interface BoardReviewLoopRound {
   readonly reviewMalformed: boolean;
   /** The human's ruling carried INTO this round: `fix` opens it
       with must-fix findings. */
-  readonly carriedRuling: { readonly fromRound: number; readonly note: string | null } | null;
+  readonly carriedRuling: {
+    readonly fromRound: number;
+    readonly note: string | null;
+    /** T3o: who ruled it: a human, the adjudicator's automatic settle, or an agent (T3O-151). */
+    readonly decidedBy: BoardReviewCarryDecidedBy;
+  } | null;
   /** Findings a human dismissed by this round. */
   readonly dismissals: ReadonlyArray<BoardReviewLoopDismissal>;
   /** The round's phase whose payload the board cannot read, when the loop
@@ -378,7 +384,13 @@ export function deriveBoardReviewLoop(
                 : "clean",
       reviewMalformed,
       carriedRuling:
-        carryEntry?.ruling === "fix" ? { fromRound: round - 1, note: carryEntry.note } : null,
+        carryEntry?.ruling === "fix"
+          ? {
+              fromRound: round - 1,
+              note: carryEntry.note,
+              decidedBy: carryEntry.decidedBy ?? "human",
+            }
+          : null,
       dismissals: boardReviewDismissals(carry.carriedFindings, round).map((dismissal) => ({
         findingId: dismissal.findingId,
         title: dismissal.title,

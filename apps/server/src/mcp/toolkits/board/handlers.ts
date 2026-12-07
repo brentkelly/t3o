@@ -11,6 +11,11 @@ import {
   boardBuildStepPayloadDefect,
   boardReviewBlockedOutcomeRefusal,
   boardReviewCompletionDefect,
+  boardReviewAdjudicationDecisions,
+  boardReviewStuckState,
+  resolveBoardReviewDisagreements,
+  BOARD_STUCK_REVIEW_HINT,
+  type BoardReviewCarryRuling,
   parseReviewStepId,
   boardCardEffectivePriority,
   boardCardPlans,
@@ -221,6 +226,17 @@ const boardCardCapacityFor = (board: BoardState, card: BoardCard) => {
 
 const SIZE_UNITS = { cpu: "cores", ram: "GiB", disk: "GB" } as const;
 const SIZE_NAMES = { cpu: "CPU", ram: "RAM", disk: "Disk" } as const;
+
+/** T3o: whether a thread's latest turn was requested after every one of its step completions
+    (T3O-151). Fails closed: a missing or unparseable stamp on either side counts as not since. */
+export function boardTurnRequestedSince(
+  turnRequestedAt: string | null,
+  completedAt: ReadonlyArray<string>,
+): boolean {
+  if (turnRequestedAt === null) return false;
+  const requested = Date.parse(turnRequestedAt);
+  return completedAt.every((at) => requested > Date.parse(at));
+}
 
 /**
  * T3o: a planned size no worker the card could run on can take whole: per dimension too big for
@@ -1342,6 +1358,8 @@ const rawBoardHandlers = {
     // The decider's rule for "this call may record something". Every other call is an
     // idempotent no-op, so the checks below are scoped to it, which also orders the errors.
     const recordable = liveMatch || keptMatch || repairs;
+    // T3o: who settles a review disagreement on this card's project (T3O-151).
+    const disagreements = resolveBoardReviewDisagreements(settings, board, card.projectId);
     // Stored verbatim as opaque JSON. An agent that stringified the payload itself would be
     // wrapped twice, so one level comes off first and storage stays canonical.
     const structured =
@@ -1377,7 +1395,7 @@ const rawBoardHandlers = {
     // Triage and adjudication never park for a human: triage fixes
     // or rejects, and only the adjudicator escalates, per finding.
     if (recordable && input.outcome === "blocked") {
-      const refusal = boardReviewBlockedOutcomeRefusal(stepId);
+      const refusal = boardReviewBlockedOutcomeRefusal(stepId, disagreements);
       if (refusal !== null) {
         return yield* new BoardToolError({ code: "invalid-input", message: refusal });
       }
@@ -1399,6 +1417,7 @@ const rawBoardHandlers = {
         completions: boardCardStepCompletions(board, card.id),
         carriedFindings: card.reviewOverrides?.carriedFindings ?? {},
         roundModes: card.reviewOverrides?.roundModes ?? {},
+        disagreements,
       });
       if (roundDefect !== null) {
         return yield* new BoardToolError({ code: "invalid-input", message: roundDefect });
@@ -1447,10 +1466,26 @@ const rawBoardHandlers = {
       };
     }
     const replaced = supersedes || repairs;
+    // T3o: the adjudicator's calls that used to reach a human go on the decision log, written
+    // once when a readable success first lands; a failure never fails the recorded completion.
+    const firstReadableSuccess = existing?.outcome !== "succeeded" || repairs;
+    if (
+      disagreements === "adjudicator" &&
+      input.outcome === "succeeded" &&
+      recordable &&
+      (existing === undefined || replaced) &&
+      firstReadableSuccess
+    ) {
+      yield* logAdjudicationDecisions(deps, { card, stepId, payload, board });
+    }
+    const alreadyCompleted = existing !== undefined && !replaced;
     return {
       stepId,
       outcome: replaced ? input.outcome : (existing?.outcome ?? input.outcome),
-      alreadyCompleted: existing !== undefined && !replaced,
+      alreadyCompleted,
+      ...(alreadyCompleted && parseReviewStepId(stepId) !== null
+        ? yield* stuckReviewHint(deps, card.id)
+        : {}),
     };
   }),
 
@@ -1652,10 +1687,21 @@ const rawBoardHandlers = {
     const deps = yield* boardToolDeps;
     let board = yield* readBoardState(deps);
     let card = board.cards.find((candidate) => candidate.id === input.cardId);
+    // T3o: settle a stuck code review the way a human's ruling does (T3O-151).
+    if (input.resolveStuckReview !== undefined) {
+      if (input.toStage !== undefined || input.parentCardId !== undefined) {
+        return yield* new BoardToolError({
+          code: "invalid-input",
+          message:
+            "resolveStuckReview settles the card's review in place: pass it without toStage or parentCardId.",
+        });
+      }
+      return yield* resolveStuckReview(deps, board, input.cardId, input.resolveStuckReview);
+    }
     if (input.toStage === undefined && input.parentCardId === undefined) {
       return yield* new BoardToolError({
         code: "invalid-input",
-        message: "Pass toStage, parentCardId, or both.",
+        message: "Pass toStage, parentCardId, resolveStuckReview, or toStage with parentCardId.",
       });
     }
     // Regrouping first, so a stage move lands in the new group.
@@ -2578,6 +2624,148 @@ const scheduleCaller = Effect.fn("BoardToolkit.scheduleCaller")(function* (
     .createdCards(run.projectId, run.fileId)
     .pipe(Effect.mapError(internalError));
   return { store: store.value, projectId: run.projectId, fileId: run.fileId, cards };
+});
+
+/** Why an agent ruling on a stuck review is refused, for each refusing outcome. */
+const RESOLVE_STUCK_REVIEW_REFUSALS: Record<string, string> = {
+  "not-stuck": "This card's code review is not stuck, so there is nothing to resolve.",
+  stuck: "This card's code review is stuck; pass ruling fix or dismiss.",
+  "step-running": "A step is running on this card; wait for it to finish.",
+  "wrong-stage":
+    "The card is not in Code review or Ready for merge, so it has no review to settle.",
+  "no-branch": "The card has no branch, so there is nothing to review.",
+  "no-review-stage": "This board has no code review stage.",
+  "unknown-card": "No such live card.",
+  failed:
+    "The ruling could not be written; try again, or ask a human to rule in the card's Review pane.",
+};
+
+/**
+ * T3o: `board_move_card`'s `resolveStuckReview` (T3O-151): an agent a human asked settles a stuck
+ * review. An agent never settles its own dispute: live step threads, delegated children, schedule
+ * runs not owning the card, and a thread still in the turn that completed a step here are refused.
+ */
+const resolveStuckReview = Effect.fn("BoardToolkit.resolveStuckReview")(function* (
+  deps: BoardToolDeps,
+  board: BoardState,
+  cardId: BoardCardId,
+  ruling: { readonly ruling: BoardReviewCarryRuling; readonly note: string },
+) {
+  const card = yield* requireTargetCard(board, cardId);
+  const caller = deps.scope.thread.threadId;
+  if (deps.scope.thread.subagent === true) {
+    return yield* new BoardToolError({
+      code: "rejected",
+      message:
+        "A delegated task cannot settle a stuck review, because it never spoke to the human. Report back to the thread that delegated you instead.",
+    });
+  }
+  const schedule = yield* scheduleCaller(caller);
+  if (schedule !== null && !schedule.cards.has(card.id)) {
+    return yield* new BoardToolError({
+      code: "rejected",
+      message: "A scheduled run may settle a stuck review only on a card its runs created.",
+    });
+  }
+  const liveStepThread = (board.stepStates ?? []).some(
+    (state) =>
+      state.threadId === caller &&
+      !isBoardTerminalStepStatus(state.status) &&
+      (state.cardId === card.id || !state.humanInLoop),
+  );
+  if (liveStepThread) {
+    return yield* new BoardToolError({
+      code: "rejected",
+      message:
+        "A thread running a board step cannot settle a stuck review: an agent never settles its own dispute. Finish your step; a human, or an agent a human asks, rules on the stuck review.",
+    });
+  }
+  // A finished step's thread keeps its turn after board_complete_step returns, so it may rule
+  // only from a turn requested after its last completion on this card: one a human sent it.
+  const completedAt = boardCardStepCompletions(board, card.id)
+    .filter((completion) => completion.threadId === caller)
+    .map((completion) => completion.completedAt);
+  if (completedAt.length > 0) {
+    const state = yield* deps.threads.threadState(caller).pipe(Effect.orElseSucceed(() => null));
+    const requestedAt =
+      state !== null && state !== UNKNOWN_THREAD_STATE ? (state.turnRequestedAt ?? null) : null;
+    if (!boardTurnRequestedSince(requestedAt, completedAt)) {
+      return yield* new BoardToolError({
+        code: "rejected",
+        message:
+          "This thread ran a step on this card and is still in the turn that finished it: an agent never settles its own dispute. A human rules on the stuck review, or messages a thread to ask it to.",
+      });
+    }
+  }
+  const supervisor = yield* SupervisorReactor;
+  const result = yield* supervisor.requestReviewRound(
+    card.id,
+    { ruling: ruling.ruling, note: ruling.note },
+    "agent",
+  );
+  if (result.outcome !== "started") {
+    return yield* new BoardToolError({
+      code: "rejected",
+      message: RESOLVE_STUCK_REVIEW_REFUSALS[result.outcome] ?? "The ruling was refused.",
+    });
+  }
+  const after = (yield* readBoardState(deps)).cards.find((c) => c.id === card.id);
+  return { cardId: card.id, stage: after?.stage ?? card.stage, reviewRound: result.round };
+});
+
+/** T3o: the decision-log entries the board writes for a newly recorded adjudication when the
+    adjudicator settles disagreements (T3O-151). Best effort: the completion already landed, and
+    a retry would not re-log, so a failure is only logged. */
+const logAdjudicationDecisions = Effect.fn("BoardToolkit.logAdjudicationDecisions")(function* (
+  deps: BoardToolDeps,
+  input: {
+    readonly card: BoardCard;
+    readonly stepId: string;
+    readonly payload: string | null;
+    readonly board: BoardState;
+  },
+) {
+  const decisions = boardReviewAdjudicationDecisions({
+    stepId: input.stepId,
+    payload: input.payload,
+    completions: boardCardStepCompletions(input.board, input.card.id),
+    carriedFindings: input.card.reviewOverrides?.carriedFindings ?? {},
+  });
+  if (decisions.length === 0) return;
+  const command: BoardCardRecordDecisionsCommand = {
+    type: "board.card.record-decisions",
+    commandId: yield* mintCommandId,
+    cardId: input.card.id,
+    decisions,
+    stepId: input.stepId,
+    threadId: deps.scope.thread.threadId,
+    createdAt: yield* nowIso,
+  };
+  yield* dispatch(deps, command).pipe(
+    Effect.catch((error) =>
+      Effect.logWarning("board tools: could not log the adjudicator's rulings", {
+        cardId: input.card.id,
+        stepId: input.stepId,
+        error: error.message,
+      }),
+    ),
+  );
+});
+
+/** T3o: on a repeat completion of a review-loop step while the loop is stuck, point the agent
+    at the way out a human can ask it to take (T3O-151). Empty otherwise. */
+const stuckReviewHint = Effect.fn("BoardToolkit.stuckReviewHint")(function* (
+  deps: BoardToolDeps,
+  cardId: BoardCardId,
+) {
+  const board = yield* readBoardState(deps);
+  const card = board.cards.find((candidate) => candidate.id === cardId);
+  if (card === undefined) return {};
+  const stuck = boardReviewStuckState({
+    completions: boardCardStepCompletions(board, card.id),
+    overrides: card.reviewOverrides,
+  });
+  return stuck === null ? {} : { message: BOARD_STUCK_REVIEW_HINT };
 });
 
 /** Whether a thread is a schedule run's: one lookup, without the cards its runs created. */

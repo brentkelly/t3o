@@ -91,3 +91,12 @@ included.
   waits for a person rather than being retried by itself; review triage and adjudication never
   wait on a person. A step that fails with no retry left
   stops and waits for **Continue** with its toggle still on, rather than starting itself again.
+- **A deadlocked review never waits on a human when the adjudicator settles disagreements**
+  (`T3O-151`, the Code review setting **Who settles disagreements?**, default the adjudicator).
+  The `review-settle` gate applies the adjudicator's Fix it to a round whose every stuck finding is
+  a second-pass deadlock, through the same path as the human's button. It is bounded: only within
+  the card's requested round budget (a deadlock in the last budgeted round gets its fix round, and
+  the round that reviews it, once), never over a pending "Advance after this round", never on a
+  carried finding or a legacy escalation, and never a second time for the same finding. The board
+  never chooses Advance by itself. An `unclear` decision the adjudicator logs is a flag, not a
+  gate: it does not stop Auto-merge.

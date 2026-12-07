@@ -31,12 +31,13 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import type { McpInvocationScope } from "../../McpInvocationContext.ts";
 import { BoardEngine } from "../../../board/BoardEngine.ts";
 import { BoardQueries } from "../../../board/BoardQueries.ts";
+import { ThreadGateway } from "../../../board/ThreadGateway.ts";
 import {
   SupervisorReactor,
   type SupervisorReactorShape,
 } from "../../../board/supervisorReactor.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
-import { boardPlanSizeWarnings, boardHandlers } from "./handlers.ts";
+import { boardPlanSizeWarnings, boardHandlers, boardTurnRequestedSince } from "./handlers.ts";
 import { BoardToolkit } from "./tools.ts";
 import { projectBoardEvent, type BoardReadModel } from "../../../board/projector.ts";
 import {
@@ -70,6 +71,15 @@ const forgePullRequests = new Map<number, BoardCardPullRequest>(
  */
 const refusedLink = 77;
 
+/** T3o (T3O-151): every ruling `resolveStuckReview` handed the reactor, and what it answers. */
+const reviewRulings: Array<{
+  cardId: string;
+  ruling: string;
+  note: string | null;
+  decidedBy: string;
+}> = [];
+let reviewRulingOutcome: "started" | "not-stuck" | "step-running" = "started";
+
 const SupervisorLinkStub = Layer.effect(
   SupervisorReactor,
   Effect.gen(function* () {
@@ -83,6 +93,18 @@ const SupervisorLinkStub = Layer.effect(
         : ({ outcome: "resolved", pullRequest } as const);
     };
     return {
+      requestReviewRound: (cardId, carry, decidedBy) =>
+        Effect.sync(() => {
+          reviewRulings.push({
+            cardId,
+            ruling: carry?.ruling ?? "none",
+            note: carry?.note ?? null,
+            decidedBy: decidedBy ?? "human",
+          });
+          return reviewRulingOutcome === "started"
+            ? ({ outcome: "started", round: 2 } as const)
+            : ({ outcome: reviewRulingOutcome } as const);
+        }),
       resolvePullRequestLink: (_projectId, target) => Effect.succeed(resolve(target)),
       linkPullRequest: (cardId, target, options) =>
         Effect.gen(function* () {
@@ -116,7 +138,7 @@ const SupervisorLinkStub = Layer.effect(
         }),
     } as Pick<
       SupervisorReactorShape,
-      "resolvePullRequestLink" | "linkPullRequest"
+      "resolvePullRequestLink" | "linkPullRequest" | "requestReviewRound"
     > as SupervisorReactorShape;
   }),
 );
@@ -974,6 +996,266 @@ it.layer(makeLayer("t3o-board-mcp-test-"))("board mcp toolkit", (it) => {
         assert.strictEqual(missing.code, "invalid-input");
         assert.include(missing.message, "'f1'");
       }),
+  );
+
+  /** T3O-151: a round where triage and the adjudicator still disagree after a second pass. */
+  const recordDeadlock = Effect.fn("recordDeadlock")(function* (
+    own: {
+      readonly ownCard: BoardCardId;
+      readonly ownThread: ThreadId;
+    },
+    finalVerdict: "rejection-unjustified" | "rejection-justified" = "rejection-unjustified",
+  ) {
+    yield* recordPhase(own, "review@1", {
+      reviewedSha: "abc",
+      findings: [{ id: "f1", severity: "critical", title: "Broken", file: "a.ts", line: 2 }],
+    });
+    yield* recordPhase(own, "triage@1", {
+      fixedSha: "abc",
+      dispositions: [{ findingId: "f1", action: "rejected", note: "no" }],
+    });
+    yield* recordPhase(own, "adjudicate@1", {
+      verdicts: [{ findingId: "f1", verdict: "rejection-unjustified", note: "yes" }],
+      anotherRound: true,
+    });
+    yield* recordPhase(own, "retriage@1", {
+      fixedSha: "abc",
+      dispositions: [{ findingId: "f1", action: "rejected", note: "still no" }],
+    });
+    yield* recordPhase(own, "readjudicate@1", {
+      verdicts: [{ findingId: "f1", verdict: finalVerdict, note: "still yes" }],
+      anotherRound: finalVerdict === "rejection-unjustified",
+    });
+  });
+
+  it.effect("T3O-151: the adjudicator cannot escalate when it settles disagreements", () =>
+    Effect.gen(function* () {
+      yield* seed();
+      const own = yield* seedOwnCard("no-escalate");
+      yield* recordPhase(own, "review@1", {
+        reviewedSha: "abc",
+        findings: [{ id: "f1", severity: "critical", title: "x" }],
+      });
+      yield* recordPhase(own, "triage@1", {
+        fixedSha: "abc",
+        dispositions: [{ findingId: "f1", action: "rejected", note: "no" }],
+      });
+      yield* startStep({ ...own, suffix: "no-escalate", stepId: "adjudicate@1" });
+      const failure = yield* Effect.flip(
+        boardHandlers
+          .board_complete_step({
+            stepId: "adjudicate@1",
+            outcome: "succeeded",
+            summary: "Escalated",
+            payload: {
+              verdicts: [{ findingId: "f1", verdict: "escalated", note: "the owner decides" }],
+              anotherRound: true,
+            },
+          })
+          .pipe(withScope(own.ownThread)),
+      );
+      assert.strictEqual(failure.code, "invalid-input");
+      assert.include(failure.message, "The owner has delegated disagreements to you");
+    }),
+  );
+
+  it.effect(
+    "T3O-151: a second-pass accepted critical rejection is logged once, never again on a retry",
+    () =>
+      Effect.gen(function* () {
+        yield* seed();
+        const own = yield* seedOwnCard("log-readjudicate");
+        yield* recordDeadlock(own, "rejection-justified");
+        const reviewDecisions = Effect.map(
+          boardHandlers.board_get_card_context().pipe(withScope(own.ownThread)),
+          (context) => context.decisions.filter((d) => d.stepId === "readjudicate@1"),
+        );
+        const logged = yield* reviewDecisions;
+        assert.strictEqual(logged.length, 1);
+        assert.strictEqual(logged[0]?.flag, "important");
+        assert.include(logged[0]?.question ?? "", "Broken (a.ts:2)");
+
+        // A repeat completion records nothing new, and logs nothing new.
+        const retry = yield* boardHandlers
+          .board_complete_step({
+            stepId: "readjudicate@1",
+            outcome: "succeeded",
+            summary: "again",
+            payload: {
+              verdicts: [{ findingId: "f1", verdict: "rejection-justified", note: "still yes" }],
+              anotherRound: false,
+            },
+          })
+          .pipe(withScope(own.ownThread));
+        assert.isTrue(retry.alreadyCompleted);
+        assert.strictEqual((yield* reviewDecisions).length, 1);
+      }),
+  );
+
+  it.effect("T3O-151: a deadlock is left to the review-settle gate to log", () =>
+    Effect.gen(function* () {
+      yield* seed();
+      const own = yield* seedOwnCard("log-deadlock");
+      yield* recordDeadlock(own);
+      const context = yield* boardHandlers.board_get_card_context().pipe(withScope(own.ownThread));
+      assert.strictEqual(context.decisions.filter((d) => d.stepId === "readjudicate@1").length, 0);
+
+      const retry = yield* boardHandlers
+        .board_complete_step({
+          stepId: "readjudicate@1",
+          outcome: "succeeded",
+          summary: "again",
+          payload: {
+            verdicts: [{ findingId: "f1", verdict: "rejection-unjustified", note: "still yes" }],
+            anotherRound: true,
+          },
+        })
+        .pipe(withScope(own.ownThread));
+      // The loop is stuck, so the repeat reply names the way out.
+      assert.include(retry.message ?? "", "resolveStuckReview");
+    }),
+  );
+
+  it.effect("T3O-151: a repeat completion on a healthy loop names no way out", () =>
+    Effect.gen(function* () {
+      yield* seed();
+      const own = yield* seedOwnCard("healthy-repeat");
+      yield* recordPhase(own, "review@1", {
+        reviewedSha: "abc",
+        findings: [{ id: "f1", severity: "critical", title: "x" }],
+      });
+      const retry = yield* boardHandlers
+        .board_complete_step({
+          stepId: "review@1",
+          outcome: "succeeded",
+          summary: "again",
+          payload: {
+            reviewedSha: "abc",
+            findings: [{ id: "f1", severity: "critical", title: "x" }],
+          },
+        })
+        .pipe(withScope(own.ownThread));
+      assert.isTrue(retry.alreadyCompleted);
+      assert.isUndefined(retry.message);
+    }),
+  );
+
+  it.effect("T3O-151: resolveStuckReview rules through the reactor as an agent", () =>
+    Effect.gen(function* () {
+      yield* seed();
+      const own = yield* seedOwnCard("resolve-stuck");
+      yield* recordDeadlock(own);
+      reviewRulings.length = 0;
+      reviewRulingOutcome = "started";
+
+      // Never with a stage move.
+      const withMove = yield* Effect.flip(
+        boardHandlers
+          .board_move_card({
+            cardId: own.ownCard,
+            toStage: BoardStageId.make("done"),
+            resolveStuckReview: { ruling: "fix", note: "do it" },
+          })
+          .pipe(withScope(own.ownThread)),
+      );
+      assert.strictEqual(withMove.code, "invalid-input");
+
+      // Never from a delegated child.
+      const delegated = yield* Effect.flip(
+        boardHandlers
+          .board_move_card({
+            cardId: own.ownCard,
+            resolveStuckReview: { ruling: "fix", note: "do it" },
+          })
+          .pipe(withSubagentScope(own.ownThread)),
+      );
+      assert.strictEqual(delegated.code, "rejected");
+
+      // The thread that closed the stuck round may not rule from the turn that closed it.
+      const ownTurn = yield* Effect.flip(
+        boardHandlers
+          .board_move_card({
+            cardId: own.ownCard,
+            resolveStuckReview: { ruling: "dismiss", note: "my own call" },
+          })
+          .pipe(withScope(own.ownThread)),
+      );
+      assert.strictEqual(ownTurn.code, "rejected");
+      assert.include(ownTurn.message, "never settles its own dispute");
+      assert.deepStrictEqual(reviewRulings, []);
+
+      // Once a human messages it, the card's own finished adjudicator thread may rule.
+      yield* TestClock.adjust("1 second");
+      yield* (yield* ThreadGateway).send({
+        commandId: CommandId.make("cmd-human-turn-resolve-stuck"),
+        threadId: own.ownThread,
+        text: "Please dismiss that finding.",
+        attachments: [],
+        runtimeMode: "full-access",
+        interactionMode: "default",
+      });
+      const result = yield* boardHandlers
+        .board_move_card({
+          cardId: own.ownCard,
+          resolveStuckReview: { ruling: "dismiss", note: "the owner says it is fine" },
+        })
+        .pipe(withScope(own.ownThread));
+      assert.strictEqual("reviewRound" in result ? result.reviewRound : null, 2);
+      assert.deepStrictEqual(reviewRulings, [
+        {
+          cardId: own.ownCard,
+          ruling: "dismiss",
+          note: "the owner says it is fine",
+          decidedBy: "agent",
+        },
+      ]);
+
+      // Each refusal is a sentence.
+      reviewRulingOutcome = "not-stuck";
+      const notStuck = yield* Effect.flip(
+        boardHandlers
+          .board_move_card({
+            cardId: own.ownCard,
+            resolveStuckReview: { ruling: "fix", note: "do it" },
+          })
+          .pipe(withScope(own.ownThread)),
+      );
+      assert.include(notStuck.message, "not stuck");
+      reviewRulingOutcome = "started";
+    }),
+  );
+
+  it.effect("T3O-151: a thread running a live step cannot settle a stuck review", () =>
+    Effect.gen(function* () {
+      yield* seed();
+      const own = yield* seedOwnCard("resolve-live");
+      const other = yield* seedOwnCard("resolve-live-other");
+      reviewRulings.length = 0;
+      // A live unattended step on ANOTHER card refuses too: an agent never settles disputes
+      // from inside its own run.
+      yield* startStep({ ...other, suffix: "resolve-live-other", stepId: "triage@1" });
+      const fromOtherStep = yield* Effect.flip(
+        boardHandlers
+          .board_move_card({
+            cardId: own.ownCard,
+            resolveStuckReview: { ruling: "fix", note: "do it" },
+          })
+          .pipe(withScope(other.ownThread)),
+      );
+      assert.strictEqual(fromOtherStep.code, "rejected");
+      // And a live step on the card itself.
+      yield* startStep({ ...own, suffix: "resolve-live", stepId: "review@2" });
+      const fromOwnStep = yield* Effect.flip(
+        boardHandlers
+          .board_move_card({
+            cardId: own.ownCard,
+            resolveStuckReview: { ruling: "fix", note: "do it" },
+          })
+          .pipe(withScope(own.ownThread)),
+      );
+      assert.strictEqual(fromOwnStep.code, "rejected");
+      assert.deepStrictEqual(reviewRulings, []);
+    }),
   );
 
   it.effect("T3O-55: triage and adjudication cannot complete blocked; a reviewer can", () =>
@@ -3819,4 +4101,14 @@ it("board_propose_plans names a too-big size's dimension, worker and the largest
       "Plan 'split': no single worker has 18 cores, 16 GiB RAM and 45 GB disk together. Size it to fit one worker.",
     ],
   );
+});
+
+it("T3O-151: a finished step's thread rules only from a turn requested after its completions, failing closed", () => {
+  const done = ["2026-12-07T01:00:00.000Z", "2026-12-07T02:00:00.000Z"];
+  assert.isTrue(boardTurnRequestedSince("2026-12-07T02:00:01.000Z", done));
+  assert.isFalse(boardTurnRequestedSince("2026-12-07T01:30:00.000Z", done));
+  assert.isFalse(boardTurnRequestedSince(null, done));
+  // An unparseable stamp on either side refuses rather than allows.
+  assert.isFalse(boardTurnRequestedSince("not a date", done));
+  assert.isFalse(boardTurnRequestedSince("2026-12-07T03:00:00.000Z", [...done, "garbage"]));
 });

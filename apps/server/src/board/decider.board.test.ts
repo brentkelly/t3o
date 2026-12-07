@@ -907,6 +907,27 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("board decider", 
       }),
   );
 
+  it.effect("T3O-151: an agent's move out of a stuck review is refused, naming its way out", () =>
+    Effect.gen(function* () {
+      const failure = String(
+        yield* decideFail(
+          {
+            type: "board.card.move",
+            commandId: CommandId.make("cmd-agent-move"),
+            cardId: BoardCardId.make("card-a"),
+            toStage: BoardStageId.make(BOARD_SEED_STAGE_IDS.merge),
+            override: true,
+            cause: "agent",
+            createdAt: NOW,
+          },
+          stuckCardBoard(),
+        ),
+      );
+      assert.include(failure, "a human must Advance or resolve it");
+      assert.include(failure, "resolveStuckReview");
+    }),
+  );
+
   it.effect("T3O-51: set-review-carry leaves a stop alone unless told to clear it", () =>
     Effect.gen(function* () {
       const event = yield* decide(

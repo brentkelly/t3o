@@ -71,19 +71,54 @@ The Review pane offers the same thing under a different name. A loop that stoppe
 anyway**. It is the same action as the button in the action column; the pane just explains, with
 counts, why the loop stopped where it did.
 
-## When the review is stuck
+## When the author and the adjudicator disagree
 
 When the adjudicator rules against the author on a blocking finding, the round does not just roll
 on to the next one. The author gets one more pass in the same round, to fix the finding or argue
-again with a better reason, and the adjudicator rules once more. If they still disagree, the loop
-stops and the card shows **Stuck** in violet. The review pane lists each stuck finding with the
-author's argument beside the adjudicator's ruling.
+again with a better reason, and the adjudicator rules once more.
 
 The author never stops to ask you anything: it fixes each finding or rejects it with its reasons,
-including "outside this card's brief" or "needs a product decision". Only the adjudicator hands a
-finding to you, and only when it genuinely cannot decide, such as a scope call the brief does not
-settle. Such a finding is marked **adjudicator escalated**, and the loop stops **Stuck** straight
-away.
+including "outside this card's brief" or "needs a product decision".
+
+**Who settles disagreements?** in **Settings → Pipeline → Code review** decides what happens when
+they still disagree. It is set to **The adjudicator agent** unless you change it.
+
+### The adjudicator agent (the default)
+
+The adjudicator settles every disagreement itself, using the card's brief as evidence rather than
+the final word, since a brief that asked for the impossible is often why they disagree. It never
+hands a finding to you. When the author and the adjudicator still disagree after the second pass,
+the adjudicator's ruling stands: the board orders the findings fixed in the next round, exactly as
+**Fix it** would, and the round after reviews that fix. The author may still turn such a fix down
+by showing it cannot be done, and the adjudicator can accept that.
+
+Every call you would want to know about lands in the card's **Decisions** on its Summary pane: each
+ruling that used to wait for you, each critical finding it accepted unfixed, and each automatic Fix
+it. A call that accepts a risk you should check (security, data loss, anything irreversible) is
+flagged **Unclear**, and the log opens by itself when there is one. An Unclear flag is a note for
+you, not a stop: it does not hold the card. When a gap clearly belongs in a separate feature, the
+adjudicator may file one Backlog card for it, with automation off, and names it in its ruling.
+
+The card still stops **Stuck** for you when:
+
+- a fix the adjudicator ordered still did not land in the next round, or the adjudicator ruled it
+  anything but done or impossible;
+- the stuck round is past the card's round budget (the last budgeted round gets its fix round,
+  once);
+- you asked for **Advance after this round**, which the board never overrides.
+
+When you switch the setting to the adjudicator, or update to this version, cards already stuck on a
+second-pass disagreement settle themselves on the board's next check and spend a round. Cards
+stuck on a finding the adjudicator escalated before this change stay stuck until you rule on them.
+
+### A human
+
+The loop stops and the card shows **Stuck** in violet. The review pane lists each stuck finding with
+the author's argument beside the adjudicator's ruling. The adjudicator may also hand a finding to
+you when it genuinely cannot decide, such as a scope call the brief does not settle. Such a finding
+is marked **adjudicator escalated**, and the loop stops **Stuck** straight away.
+
+### Ruling on a stuck review
 
 You have three choices, and each one applies to every finding listed:
 
@@ -98,6 +133,11 @@ You have three choices, and each one applies to every finding listed:
 
 **Run round N+1** and the budget controls are hidden while the loop is stuck, because another plain
 round would only raise the same dispute. Only a person can move a stuck card out of Code review.
+
+You can also ask an agent to settle it for you, for example in the card's adjudicator thread: it
+can apply **Fix it** or **Reviewer is wrong**, never **Advance anyway**, and the ruling is logged on
+the card. With **Reviewer is wrong**, the next round reviews the branch and the card moves on if
+that round passes.
 
 The adjudicator can also end the loop early. When a round raises nothing new beyond points already
 settled and no blocking fix landed, it can rule that no further round is needed, and the pane says

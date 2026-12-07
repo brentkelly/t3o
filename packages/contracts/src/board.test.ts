@@ -3541,6 +3541,7 @@ describe("automation (T3O-38)", () => {
         "split-sign-off",
         "split",
         "build",
+        "review-settle",
         "merged-done",
         "merge",
       ]);

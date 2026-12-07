@@ -13,6 +13,7 @@ import {
   resolveBoardWorkerConcurrency,
 } from "@t3tools/contracts";
 import type {
+  BoardReviewDisagreements,
   BoardCardId,
   BoardCardPriority,
   BoardCardStepState,
@@ -199,13 +200,15 @@ export function boardRecoveryNudge(input: {
   /** The step being nudged. Triage and adjudication never ask a human,
       so theirs says to decide instead. */
   readonly stepId?: string;
+  /** T3o: the review stage's `disagreements`, for a triage or adjudication step (T3O-151). */
+  readonly disagreements?: BoardReviewDisagreements;
 }): string {
   const decides = input.stepId !== undefined && boardReviewQuestionAnswer(input.stepId) !== null;
   const nudgeLines = [
     `Your previous turn ended without calling board_complete_step, so your work is not finished.`,
     BOARD_BACKGROUND_WAIT_REMINDER,
     decides
-      ? `Continue where you left off and call board_complete_step when done. ${boardBlockedInstruction(input.stepId!)}`
+      ? `Continue where you left off and call board_complete_step when done. ${boardBlockedInstruction(input.stepId!, input.disagreements)}`
       : `Continue where you left off and call board_complete_step when done; if you are blocked, ${BOARD_ENVELOPE_QUESTION_MECHANISM}.`,
   ];
   if (input.stallCount >= 3) {

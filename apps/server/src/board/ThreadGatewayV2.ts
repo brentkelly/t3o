@@ -145,6 +145,7 @@ export const boardThreadStateFromShell = (
             v2RecoversLimit(shell),
         }
       : null,
+    turnRequestedAt: isoOrNull(shell.latestRunRequestedAt),
   };
 };
 

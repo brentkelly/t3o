@@ -76,6 +76,8 @@ export const BoardGatewayThreadState = Schema.Struct({
       resumeArmed: Schema.Boolean,
     }),
   ),
+  /** Absent from a worker that predates T3O-151. */
+  turnRequestedAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 export type BoardGatewayThreadState = typeof BoardGatewayThreadState.Type;
 

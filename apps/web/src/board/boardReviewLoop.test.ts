@@ -332,7 +332,11 @@ describe("binding adjudication in the pane (T3O-51)", () => {
     );
     expect(loop.next).toEqual({ phase: "triage", round: 2 });
     const round2 = loop.rounds.find((round) => round.round === 2);
-    expect(round2?.carriedRuling).toEqual({ fromRound: 1, note: "use approach X" });
+    expect(round2?.carriedRuling).toEqual({
+      fromRound: 1,
+      note: "use approach X",
+      decidedBy: "human",
+    });
     expect(round2?.findings.map((f) => [f.finding.id, f.carriedFrom])).toEqual([
       ["carried:r1:f1", 1],
     ]);

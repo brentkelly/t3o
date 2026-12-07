@@ -158,6 +158,8 @@ const GATE_LABELS: Readonly<Record<BoardGate, string>> = {
   "split-sign-off": "Auto sign-off",
   split: "The approved split",
   build: "Auto-build",
+  // T3o: the adjudicator's automatic Fix it on a deadlocked review round (T3O-151).
+  "review-settle": "The adjudicator's automatic Fix it",
   // T3o: the merge gates hold through `autoMergeHold`; only a refused move to Done lands here (T3O-116).
   "merged-done": "Moving the merged card to Done",
   merge: "Auto-merge",
