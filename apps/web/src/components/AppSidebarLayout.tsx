@@ -447,7 +447,7 @@ export function AppSidebarLayout({
   // project itself, so the thread sidebar has nothing to offer there. Hide it
   // outright — including its toggle, so there is no way to summon it back into
   // a layout that does not account for it.
-  const isOnBoard = isBoardSurfacePath(pathname);
+  const isOnBoard = useLocation({ select: (location) => isBoardSurfacePath(location.pathname) });
   const isMacosDesktop = isElectron && isMacPlatform(navigator.platform);
   const [sidebarWidth, setSidebarWidth] = useState(readInitialThreadSidebarWidth);
   // A clamped drag may not change width, so viewport changes need a separate subscription.

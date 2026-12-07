@@ -19,7 +19,7 @@ import type {
   BoardWorkersState,
 } from "@t3tools/contracts";
 
-import type { SidebarThreadStatus } from "../components/Sidebar.logic";
+import type { ThreadListStatus } from "@t3tools/client-runtime/state/thread-status";
 import { boardCardFace } from "./boardCardFace";
 import { boardCardNoPullRequest } from "./boardCardNotice";
 import { boardCardSummary } from "./boardCardSummary";
@@ -418,8 +418,8 @@ export function createBoardCardNotificationGate() {
 
 /** A card thread's upstream alert state, as upstream's coordinator would read it. */
 export interface BoardCardThreadAlertState {
-  /** `resolveSidebarThreadStatus`, with upstream's ready-and-failed promotion. */
-  readonly status: SidebarThreadStatus;
+  /** `resolveThreadListStatus`, with upstream's ready-and-failed promotion. */
+  readonly status: ThreadListStatus;
   readonly archived: boolean;
   /** The card's `activeThreadId`: the only thread whose failure can be this wait's cause. */
   readonly active: boolean;

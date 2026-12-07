@@ -63,7 +63,7 @@ export function useBoardAdoptThreadSearch(
   const key =
     canSearch && debounced === normalized
       ? makeThreadSearchKey([environmentId], debounced, {
-          projectIds: [projectId],
+          projectIdsByEnvironment: { [environmentId]: [projectId] },
           titlesOnly: true,
         })
       : null;

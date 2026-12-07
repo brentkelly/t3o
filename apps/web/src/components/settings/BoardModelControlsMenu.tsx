@@ -2,6 +2,7 @@ import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts";
 import { Fragment, memo, type ReactNode } from "react";
 import { ChevronDownIcon, EllipsisIcon } from "lucide-react";
 import { runtimeModeConfig, runtimeModeOptions } from "../chat/runtimeModeConfig";
+import { m as resolveMessage } from "../../i18n/messages";
 import type { ButtonVariant } from "../ui/button";
 import {
   Menu,
@@ -72,7 +73,7 @@ export const BoardModelControlsMenu = memo(function BoardModelControlsMenu(props
           >
             {runtimeModeOptions.map((mode) => (
               <MenuRadioItem key={mode} value={mode}>
-                {runtimeModeConfig[mode].label}
+                {resolveMessage(runtimeModeConfig[mode].label)}
               </MenuRadioItem>
             ))}
           </MenuRadioGroup>

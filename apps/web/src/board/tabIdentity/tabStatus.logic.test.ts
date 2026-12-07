@@ -12,7 +12,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import type { SidebarThreadStatus } from "../../components/Sidebar.logic";
+import type { ThreadListStatus } from "@t3tools/client-runtime/state/thread-status";
 import type { BoardCardNotificationObservation } from "../boardCardNotifications.logic";
 import {
   boardCardTabStatus,
@@ -341,7 +341,7 @@ describe("resolveCardTabStatus", () => {
 });
 
 describe("threadTabStatus", () => {
-  it.each<[SidebarThreadStatus, TabStatus | null]>([
+  it.each<[ThreadListStatus, TabStatus | null]>([
     ["working", plain("Working")],
     ["preparing", plain("Working")],
     ["input", star("Input needed")],
