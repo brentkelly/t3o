@@ -69,6 +69,14 @@ vi.mock("./sidebar/SidebarChrome", () => ({
   SidebarChromeFooter: () => null,
 }));
 
+// T3o: browser test files share one origin, so drafts another file persisted hydrate into
+// this file's store and take the Mod+1/Mod+2 jump slots (T3O-149).
+function emptyDraftStore(): Disposable {
+  const reset = () => useComposerDraftStore.setState(useComposerDraftStore.getInitialState(), true);
+  reset();
+  return { [Symbol.dispose]: reset };
+}
+
 function project(id: string): Project {
   return {
     id: ProjectId.make(id),
@@ -196,6 +204,8 @@ describe("sidebar project folder new thread", () => {
 // regression: #38623 unsent drafts are listed above threads but mod+1..9 skipped them
 describe("sidebar numbered jumps", () => {
   it("numbers the unsent draft at the top before the threads below it", async () => {
+    // T3o: start without drafts leaked from other files (T3O-149).
+    using _drafts = emptyDraftStore();
     const initial = useComposerDraftStore.getState();
     using stack = new DisposableStack();
     stack.defer(() => useComposerDraftStore.setState(initial, true));
@@ -268,6 +278,8 @@ describe("sidebar render isolation", () => {
   // regression: #33100 Cmd+J re-rendered every sidebar row, which took hundreds of ms with many threads
   it("does not re-render thread rows when a quick Mod shortcut opens and focuses the terminal", async () => {
     using stack = new DisposableStack();
+    // T3o: leaked drafts would take the jump hints this test counts on thread rows (T3O-149).
+    using _drafts = emptyDraftStore();
     const activeProject = project("active");
     const threads = Array.from({ length: 5 }, (_, index) => threadShell(activeProject.id, index));
     const routeThreadRef: ScopedThreadRef = {
