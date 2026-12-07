@@ -832,7 +832,7 @@ export const make = Effect.gen(function* () {
         return;
       }
       // T3o: a card's worktree outlives its threads; the board runs the settle script at retirement.
-      if (yield* isBoardKeptWorktree(sql, fileSystem, path, worktreePath)) return;
+      if (yield* isBoardKeptWorktree(sql, fileSystem, path, worktreePath)) return yield* dequeue;
       // Recheck after worktree I/O; only live, settled threads may run scripts.
       const thread = yield* projections.getThread(threadId);
       if (thread.deletedAt !== null || thread.settledOverride !== "settled") return yield* dequeue;

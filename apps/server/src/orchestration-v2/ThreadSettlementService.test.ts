@@ -1723,6 +1723,8 @@ describe("ThreadSettlementServiceV2 terminals", () => {
           assert.deepStrictEqual(yield* Queue.take(fixture.closedIdle), { threadId: card.id });
           const run = yield* Queue.take(fixture.scriptRuns);
           assert.strictEqual(run.threadId, own.id);
+          // The board runs it at retirement, so nothing stays queued to retry after a restart.
+          assert.isFalse((yield* PendingSettleScripts.PendingSettleScripts).has(card.id));
         }).pipe(Effect.provide(fixture.layer));
       }),
     ),
