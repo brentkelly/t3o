@@ -8,6 +8,7 @@ import {
   BoardCardActivityEntry,
   BoardCardDecision,
   BoardCardDecisionInput,
+  BoardReviewCarryRuling,
   BOARD_DECISIONS_PER_CALL_MAX,
   BoardCardThreadShell,
   BoardCardUsageRow,
@@ -374,7 +375,7 @@ const BoardGetCardContextTool = Tool.make("board_get_card_context", {
 
 const BoardCompleteStepTool = Tool.make("board_complete_step", {
   description:
-    "Report that your work on this stage is finished. Planning with plan review on: the first succeeded call after your plan is posted is not recorded; it replies completed: false with the review's instructions instead, so run the review and call again. THIS IS THE COMPLETION CONTRACT: the board considers the work done ONLY when you call this. If you finish your work but never call it, the board cannot tell you apart from an agent that crashed, and your work will be treated as failed and retried. Call it exactly once, at the very end, with outcome 'succeeded' when the work is done, 'blocked' when you need something you cannot get yourself, or 'failed' when you could not complete it; include a summary (max 2 KiB) and optional structured payload (max 16 KiB serialised). Triage and adjudicate steps (triage@N, retriage@N, adjudicate@N, readjudicate@N) cannot complete 'blocked': triage fixes or rejects each finding with its reasoning, and the adjudicator hands a finding to a human with the `escalated` verdict. OMIT stepId: the board resolves the work you were assigned from your own thread. Pass one only if your prompt explicitly gave you a stepId (stages that run several steps, such as the code review loop, always do), and then pass exactly that string; any other value is rejected. A review-loop step (review@N, triage@N, adjudicate@N, retriage@N, readjudicate@N, sync@N) or the Build stage's step may only succeed with the exact payload its prompt asked for: a succeeded call with a missing or malformed one is REFUSED rather than recorded, so complete with outcome 'failed' instead when you cannot produce it. Never put the payload inside the summary: it is a separate argument, and a summary carrying serialised call markup is rejected. Retry-safe: a repeat call with the same stepId re-returns a recorded 'succeeded' outcome unchanged, UNLESS that record's payload is unreadable, in which case your call repairs it; after a 'failed' or 'blocked' report, a later call on the live step records your new outcome (that is how a recovered retry reports success). Your card is resolved from your thread.",
+    "Report that your work on this stage is finished. Planning with plan review on: the first succeeded call after your plan is posted is not recorded; it replies completed: false with the review's instructions instead, so run the review and call again. THIS IS THE COMPLETION CONTRACT: the board considers the work done ONLY when you call this. If you finish your work but never call it, the board cannot tell you apart from an agent that crashed, and your work will be treated as failed and retried. Call it exactly once, at the very end, with outcome 'succeeded' when the work is done, 'blocked' when you need something you cannot get yourself, or 'failed' when you could not complete it; include a summary (max 2 KiB) and optional structured payload (max 16 KiB serialised). Triage and adjudicate steps (triage@N, retriage@N, adjudicate@N, readjudicate@N) cannot complete 'blocked': triage fixes or rejects each finding with its reasoning, and the adjudicator rules on every finding (handing one to a human with the `escalated` verdict only where the board lets it). OMIT stepId: the board resolves the work you were assigned from your own thread. Pass one only if your prompt explicitly gave you a stepId (stages that run several steps, such as the code review loop, always do), and then pass exactly that string; any other value is rejected. A review-loop step (review@N, triage@N, adjudicate@N, retriage@N, readjudicate@N, sync@N) or the Build stage's step may only succeed with the exact payload its prompt asked for: a succeeded call with a missing or malformed one is REFUSED rather than recorded, so complete with outcome 'failed' instead when you cannot produce it. Never put the payload inside the summary: it is a separate argument, and a summary carrying serialised call markup is rejected. Retry-safe: a repeat call with the same stepId re-returns a recorded 'succeeded' outcome unchanged, UNLESS that record's payload is unreadable, in which case your call repairs it; after a 'failed' or 'blocked' report, a later call on the live step records your new outcome (that is how a recovered retry reports success). Your card is resolved from your thread.",
   parameters: Schema.Struct({
     /** Omitted means "the live step of my thread". Only a stage
         that runs several steps states one, and only then is it passed back. */
@@ -495,7 +496,7 @@ const BoardCreateCardTool = Tool.make("board_create_card", {
 
 const BoardMoveCardTool = Tool.make("board_move_card", {
   description:
-    "Move a card to another stage, into another group, or both. A stage move obeys the same rules a human drag obeys: a blocked card (unmet dependencies) cannot cross into the build stage or beyond, and you have no privileged path around that. Set override to move to a non-adjacent stage (e.g. dragging backwards). A group's stage follows its children, so moving a group only places it before Building, or starts it at Building. CAUTION: the server does not require a human sign-off on forward moves: moving a card into an auto-executing stage starts an unattended agent run (a worktree and a share of its worker's CPU, RAM and disk). Use this for board tidying and explicitly requested moves, not to advance your own work; leave forward transitions to a human unless one asked you to make them. The card may run on another machine: moving it backwards interrupts the agent working it there, and its dirty or unpushed work is kept by reclaim, or snapshotted when the card moves to Done. parentCardId (a card key or id, or null for the top level) moves the card into that group; pass afterCardId or beforeCardId to place it next to a card already there. With both, the regroup happens first and stays if the stage move is then refused. Moving a card into a group gives it that group's Automation toggles wherever it does not set its own. Columns order cards by priority first, so a card always shows within its own priority level: name an afterCardId or beforeCardId of the same priority, since an anchor at another level does not place it next to that card.",
+    "Move a card to another stage, into another group, or both. A stage move obeys the same rules a human drag obeys: a blocked card (unmet dependencies) cannot cross into the build stage or beyond, and you have no privileged path around that. Set override to move to a non-adjacent stage (e.g. dragging backwards). A group's stage follows its children, so moving a group only places it before Building, or starts it at Building. CAUTION: the server does not require a human sign-off on forward moves: moving a card into an auto-executing stage starts an unattended agent run (a worktree and a share of its worker's CPU, RAM and disk). Use this for board tidying and explicitly requested moves, not to advance your own work; leave forward transitions to a human unless one asked you to make them. The card may run on another machine: moving it backwards interrupts the agent working it there, and its dirty or unpushed work is kept by reclaim, or snapshotted when the card moves to Done. parentCardId (a card key or id, or null for the top level) moves the card into that group; pass afterCardId or beforeCardId to place it next to a card already there. With both, the regroup happens first and stays if the stage move is then refused. Moving a card into a group gives it that group's Automation toggles wherever it does not set its own. Columns order cards by priority first, so a card always shows within its own priority level: name an afterCardId or beforeCardId of the same priority, since an anchor at another level does not place it next to that card. resolveStuckReview settles a card whose code review is stuck, as a human's Fix it / Reviewer is wrong does, and starts its next review round (dismiss is how to let disputed findings through); use it only when a human asked, and never with toStage or parentCardId.",
   parameters: Schema.Struct({
     cardId: BoardCardId,
     toStage: Schema.optional(BoardStageId),
@@ -505,8 +506,20 @@ const BoardMoveCardTool = Tool.make("board_move_card", {
     afterCardId: Schema.optional(TrimmedNonEmptyString),
     beforeCardId: Schema.optional(TrimmedNonEmptyString),
     approved: regroupApproved,
+    /** T3o: rule on a stuck code review: fix (the adjudicator's side) or dismiss (triage's). */
+    resolveStuckReview: Schema.optional(
+      Schema.Struct({
+        ruling: BoardReviewCarryRuling,
+        note: TrimmedNonEmptyString.check(Schema.isMaxLength(2000)),
+      }),
+    ),
   }),
-  success: Schema.Struct({ cardId: BoardCardId, stage: BoardStageId }),
+  success: Schema.Struct({
+    cardId: BoardCardId,
+    stage: BoardStageId,
+    /** The review round a resolveStuckReview ruling started. */
+    reviewRound: Schema.optional(Schema.Number),
+  }),
   failure: BoardToolFailure,
   dependencies,
 }).annotate(Tool.Title, "Move board card");
@@ -863,7 +876,7 @@ const BoardAttachFilesTool = Tool.make("board_attach_files", {
 
 const BoardRecordDecisionsTool = Tool.make("board_record_decisions", {
   description:
-    "Record the decisions a planning session made on your card's decision log, in one batch. Record a decision for every planning session, attended or automatic, before you call board_propose_plans: what was asked, what was decided, a one-line reason, and who decided (agent when you made the call, human when the user answered). Flag a call you were not sure about as unclear, so a human reviews it, and a call that shapes the work as important; everything else is normal. The log is shown on the card's Summary pane and handed to the planning agents of any child cards. Your card is resolved from your thread.",
+    "Record the decisions a planning session or a code review ruling made on your card's decision log, in one batch. Record a decision for every planning session, attended or automatic, before you call board_propose_plans: what was asked, what was decided, a one-line reason, and who decided (agent when you made the call, human when the user answered). Flag a call you were not sure about as unclear, so a human reviews it, and a call that shapes the work as important; everything else is normal. The log is shown on the card's Summary pane and handed to the planning agents of any child cards. Your card is resolved from your thread.",
   parameters: Schema.Struct({
     decisions: Schema.Array(BoardCardDecisionInput).check(
       Schema.isMinLength(1),
@@ -873,7 +886,7 @@ const BoardRecordDecisionsTool = Tool.make("board_record_decisions", {
   success: Schema.Struct({ recorded: Schema.Number }),
   failure: BoardToolFailure,
   dependencies,
-}).annotate(Tool.Title, "Record planning decisions");
+}).annotate(Tool.Title, "Record planning and review decisions");
 
 const BoardAutomationToggleState = Schema.Struct({
   /** What the board acts on. */

@@ -137,6 +137,7 @@ import {
   boardCardWorkerRemovalOutcome,
   type BoardCardWorkerMove,
   type BoardWorkerId,
+  BOARD_STUCK_REVIEW_HINT,
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -2451,7 +2452,8 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
       ) {
         return yield* invariant(
           command,
-          `Review is stuck on card '${card.key}'; a human must Advance or resolve it.`,
+          // T3o: name the agent's way out too (T3O-151).
+          `Review is stuck on card '${card.key}'; a human must Advance or resolve it. ${BOARD_STUCK_REVIEW_HINT}`,
         );
       }
       const advancedOverrides =

@@ -12201,6 +12201,65 @@ export function boardReviewRoundResolution(input: {
   return { kind: "continue" };
 }
 
+/**
+ * The decision-log entries the board writes itself for a newly recorded adjudication on a board
+ * whose adjudicator settles disagreements (T3O-151): every re-adjudication verdict (exactly the
+ * findings that used to reach a human), and a first-pass `rejection-justified` on a critical
+ * finding (a risk acceptance that used to be escalated). Empty for any other step.
+ */
+export function boardReviewAdjudicationDecisions(input: {
+  readonly stepId: string;
+  readonly payload: string | null;
+  readonly completions: ReadonlyArray<BoardStepCompletion>;
+  readonly carriedFindings: Readonly<Record<string, BoardReviewCarry>>;
+}): ReadonlyArray<BoardCardDecisionInput> {
+  const parsed = parseReviewStepId(input.stepId);
+  if (parsed === null || (parsed.phase !== "adjudicate" && parsed.phase !== "readjudicate")) {
+    return [];
+  }
+  const adjudication = Option.getOrNull(
+    decodeBoardAdjudicatePayloadOption(parseBoardStepPayloadJson(input.payload)),
+  );
+  if (adjudication === null) return [];
+  const review = input.completions.find(
+    (c) => c.stepId === reviewStepId("review", parsed.round) && c.outcome === "succeeded",
+  );
+  const reviewed =
+    review === undefined
+      ? []
+      : (Option.getOrNull(decodeBoardReviewPayloadOption(parseBoardStepPayloadJson(review.payload)))
+          ?.findings ?? []);
+  const carriedBy = boardReviewCarryDecidedBy(input.carriedFindings, parsed.round);
+  const findings = new Map<string, BoardReviewRoundFinding>([
+    ...reviewed.map((f) => [f.id, { ...f, carried: false }] as const),
+    ...boardReviewCarriedFixFindings(input.carriedFindings, parsed.round).map(
+      (entry) => [entry.findingId, carriedAsRoundFinding(entry, carriedBy)] as const,
+    ),
+  ]);
+  const logged = adjudication.verdicts.filter((v) =>
+    parsed.phase === "readjudicate"
+      ? true
+      : v.verdict === "rejection-justified" && findings.get(v.findingId)?.severity === "critical",
+  );
+  return logged.slice(0, BOARD_DECISIONS_PER_CALL_MAX).map((v) => {
+    const finding = findings.get(v.findingId);
+    const label =
+      finding === undefined ? `'${v.findingId}'` : boardReviewStuckFindingLabel(finding);
+    return boardReviewDecisionEntry({
+      question:
+        parsed.phase === "readjudicate"
+          ? `Review round ${parsed.round}: triage disputed the adjudicator's ruling on ${label}. Final ruling?`
+          : `Review round ${parsed.round}: accept triage's rejection of the critical finding ${label}?`,
+      decision: `${v.verdict}: ${v.note}`,
+      reason:
+        parsed.phase === "readjudicate"
+          ? "The adjudicator settles disagreements on this board; this is the call that used to wait for a human."
+          : "A critical finding left unfixed is a risk acceptance the owner should be able to see.",
+      flag: "important",
+    });
+  });
+}
+
 /** Who ordered carried findings fixed, as the start of an agent-facing sentence. */
 export function boardReviewCarryOrderedText(
   decidedBy: BoardReviewCarryDecidedBy,
@@ -12215,6 +12274,11 @@ export function boardReviewCarryOrderedText(
       return `A human ordered ${ids} fixed`;
   }
 }
+
+/** How an agent a human asked can unstick a stuck review (T3O-151), for refusals that
+    would otherwise only say a human must act. */
+export const BOARD_STUCK_REVIEW_HINT =
+  "The card's code review is stuck. When a human asks, an agent can settle it with board_move_card and resolveStuckReview (ruling fix or dismiss); the next review round then starts.";
 
 /** Why an `escalated` verdict is refused on a board whose adjudicator settles disagreements. */
 export const BOARD_REVIEW_ESCALATION_DELEGATED_REFUSAL =
@@ -12746,6 +12810,38 @@ export function boardReviewAutoSettleable(input: {
 
 const clipText = (text: string, max: number): string =>
   text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`;
+
+/** A decision-log entry the board writes about a review ruling, every text cut to the
+    schema's caps so a long finding never fails the write (T3O-151). */
+export function boardReviewDecisionEntry(input: {
+  readonly question: string;
+  readonly decision: string;
+  readonly reason: string;
+  readonly flag: BoardCardDecisionFlag;
+}): BoardCardDecisionInput {
+  const text = (value: string, max: number) => {
+    const trimmed = value.trim();
+    return clipText(trimmed.length === 0 ? "-" : trimmed, max);
+  };
+  return {
+    question: text(input.question, BOARD_DECISION_QUESTION_MAX_LENGTH),
+    decision: text(input.decision, BOARD_DECISION_TEXT_MAX_LENGTH),
+    reason: text(input.reason, BOARD_DECISION_REASON_MAX_LENGTH),
+    flag: input.flag,
+    decidedBy: "agent",
+  };
+}
+
+/** A stuck finding named for a log line: title and where. */
+export function boardReviewStuckFindingLabel(finding: {
+  readonly title: string;
+  readonly file: string | null;
+  readonly line: number | null;
+}): string {
+  const where =
+    finding.file === null ? "" : ` (${finding.file}${finding.line === null ? "" : `:${finding.line}`})`;
+  return `${finding.title}${where}`;
+}
 
 /** The carry entry a human's ruling writes for a stuck round's findings,
     with every text field cut to the schema's caps. */
@@ -14007,6 +14103,21 @@ function applyBoardStageExecutionPatch<E extends BoardStageExecution>(
 
 /** The slice of a project's stage config execution resolution reads. */
 export type BoardProjectExecutionConfig = Pick<BoardProjectStageConfig, "overrides">;
+
+/** T3o: who settles a review disagreement for a project, read live from the review stage's
+    resolved execution like every other review setting (T3O-151). */
+export function resolveBoardReviewDisagreements(
+  settings: BoardSettings,
+  board: Pick<BoardState, "projectStageConfigs">,
+  projectId: ProjectId,
+): BoardReviewDisagreements {
+  const review = resolveBoardStageExecution(
+    settings,
+    BOARD_SEED_STAGE_IDS.review,
+    boardProjectStageConfig(board, projectId),
+  );
+  return isBoardReviewStageExecution(review) ? review.disagreements : "human";
+}
 
 export function resolveBoardStageExecution(
   board: BoardSettings,

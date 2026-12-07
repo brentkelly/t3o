@@ -77,7 +77,16 @@ import {
   boardCardStepState,
   boardReviewRoundsStarted,
   boardReviewStuckState,
+  boardReviewAutoSettleable,
+  resolveBoardReviewDisagreements,
+  reviewStepId,
   boardReviewCarryFromStuck,
+  boardReviewDecisionEntry,
+  boardReviewStuckFindingLabel,
+  type BoardCardDecisionInput,
+  type BoardReviewCarryDecidedBy,
+  type BoardReviewCarryRuling,
+  type BoardReviewStuckFinding,
   boardReviewRoundForcingSummary,
   boardReviewRoundModeOf,
   BoardReviewPayload,
@@ -654,6 +663,8 @@ export interface SupervisorReactorShape {
   readonly requestReviewRound: (
     cardId: BoardCardId,
     carry?: BoardRequestReviewRoundInput["carry"] | undefined,
+    /** T3o: who ruled the carry; a human when omitted (T3O-151). */
+    decidedBy?: BoardReviewCarryDecidedBy,
   ) => Effect.Effect<BoardRequestReviewRoundResult>;
   /** Retry CI and "Send back to review anyway": a human's way out
       of a stopped or held CI pass. */
@@ -664,6 +675,61 @@ export interface SupervisorReactorShape {
   ) => Effect.Effect<BoardCiActionResult>;
   readonly ciSendBack: (cardId: BoardCardId) => Effect.Effect<BoardCiActionResult>;
 }
+
+/** T3o: the step id a ruling on a stuck round is logged under: its re-adjudication when one
+    ran, else its adjudication, so the Summary pane counts it as a review-time call (T3O-151). */
+const stuckRoundStepId = (
+  completions: ReadonlyArray<BoardStepCompletion>,
+  round: number,
+): string => {
+  const readjudicate = reviewStepId("readjudicate", round);
+  return completions.some((c) => c.stepId === readjudicate && c.outcome === "succeeded")
+    ? readjudicate
+    : reviewStepId("adjudicate", round);
+};
+
+interface ReviewRulingInput {
+  readonly decidedBy: Exclude<BoardReviewCarryDecidedBy, "human">;
+  readonly ruling: BoardReviewCarryRuling;
+  readonly note: string | null;
+  readonly stuck: { readonly round: number; readonly findings: ReadonlyArray<BoardReviewStuckFinding> };
+  readonly round: number;
+}
+
+/** T3o: the activity note for a ruling no human made (T3O-151). */
+const reviewRulingNote = (input: ReviewRulingInput): string => {
+  const n = input.stuck.findings.length;
+  const findings = `${n} finding${n === 1 ? "" : "s"}`;
+  if (input.decidedBy === "adjudicator") {
+    return `Triage and the adjudicator still disagreed on ${findings} in round ${input.stuck.round}; the adjudicator's ruling stands, so they are fixed in round ${input.round}.`;
+  }
+  const note = input.note?.trim() ?? "";
+  const ruled =
+    input.ruling === "fix"
+      ? `ruled the ${findings} stuck in round ${input.stuck.round} must be fixed in round ${input.round}`
+      : `ruled the ${findings} stuck in round ${input.stuck.round} not issues and started round ${input.round}`;
+  return `An agent ${ruled}${note.length > 0 ? `: ${note}` : "."}`;
+};
+
+/** T3o: the decision-log entry for a ruling no human made (T3O-151). */
+const reviewRulingDecision = (input: ReviewRulingInput): BoardCardDecisionInput => {
+  const listed = input.stuck.findings.map((f) => boardReviewStuckFindingLabel(f)).join("; ");
+  const note = input.note?.trim() ?? "";
+  return input.decidedBy === "adjudicator"
+    ? boardReviewDecisionEntry({
+        question: `Review round ${input.stuck.round}: triage and the adjudicator still disagreed after a second pass. Who wins?`,
+        decision: `The adjudicator's ruling stands: fix in round ${input.round}: ${listed}`,
+        reason:
+          "This board lets the adjudicator settle disagreements, so the board applied its Fix it rather than waiting for a human.",
+        flag: "important",
+      })
+    : boardReviewDecisionEntry({
+        question: `Review round ${input.stuck.round} was stuck. How should it be resolved?`,
+        decision: `${input.ruling === "fix" ? "Fix it" : "Not issues (dismissed)"}, round ${input.round}: ${listed}`,
+        reason: note.length > 0 ? `An agent ruled, asked by a human: ${note}` : "An agent ruled, asked by a human.",
+        flag: "important",
+      });
+};
 
 /** Epoch millis off the Effect clock, never `new Date()`, so a test's
     `TestClock` moves every due-time comparison the reactor makes. */
@@ -3182,6 +3248,7 @@ const make = Effect.gen(function* () {
         : null;
     return composeStepPrompt({
       ...(role === "build" ? { draftPullRequests: yield* draftPullRequestsOn(card) } : {}),
+      ...(role === "review" ? { reviewDisagreements: yield* reviewDisagreementsFor(card) } : {}),
       card: { ...card, baseBranch: yield* resolvePromptBaseBranch(card) },
       stageLabel: state.stageLabel,
       step: {
@@ -3437,6 +3504,12 @@ const make = Effect.gen(function* () {
     return isBoardReviewStageExecution(review) && review.draftPullRequests;
   });
 
+  /** T3o: who settles a review disagreement on this card's project, read live like every
+      other review setting (T3O-151). `human` when the board has no review stage. */
+  const reviewDisagreementsFor = Effect.fnUntraced(function* (card: BoardCard) {
+    return resolveBoardReviewDisagreements(yield* boardSettings, yield* readBoard, card.projectId);
+  });
+
   /** The base branch the envelope states, or null when it cannot be resolved —
       in which case the envelope says nothing rather than putting placeholder
       English where a branch name belongs. */
@@ -3525,6 +3598,7 @@ const make = Effect.gen(function* () {
                 stallCount: state.stallCount,
                 endedWithQuestion: yield* endedWithQuestion(state),
                 stepId: state.stepId,
+                disagreements: yield* reviewDisagreementsFor(card),
               })
             : BOARD_STEP_RESUME_NUDGE;
       yield* sendTurn({
@@ -7655,6 +7729,9 @@ const make = Effect.gen(function* () {
             ...(plan.advanceToRole === undefined ? {} : { toRole: plan.advanceToRole }),
             ...(plan.advanceRegardless === true ? { regardless: true } : {}),
           });
+        } else {
+          // T3o: a stuck review may be the adjudicator's to settle (T3O-151); the tick covers it too.
+          yield* fireDueGates([card.id]);
         }
         return;
       }
@@ -10706,6 +10783,9 @@ const make = Effect.gen(function* () {
   const requestReviewRound = Effect.fn("board-supervisor-requestReviewRound")(function* (
     cardId: BoardCardId,
     carry?: BoardRequestReviewRoundInput["carry"] | undefined,
+    /** Who ruled a carry. A human's button; the adjudicator's automatic settle (T3O-151); or an
+        agent a human asked, through `board_move_card`'s `resolveStuckReview`. */
+    decidedBy: BoardReviewCarryDecidedBy = "human",
   ) {
     const card = yield* readCard(cardId);
     if (card === null || card.archivedAt !== null) return { outcome: "unknown-card" } as const;
@@ -10760,6 +10840,7 @@ const make = Effect.gen(function* () {
               findings: stuck.findings,
               ruling: carry.ruling,
               note: carry.note,
+              ...(decidedBy === "human" ? {} : { decidedBy }),
             }),
           }),
     });
@@ -10774,15 +10855,31 @@ const make = Effect.gen(function* () {
       cardId: card.id,
       kind: "card-review-round-requested",
       detail:
-        carry?.ruling === "fix"
-          ? `Asked for the stuck findings to be fixed in review round ${round}.`
-          : carry?.ruling === "dismiss"
-            ? `Ruled the stuck findings not issues and requested review round ${round}.`
-            : round === 1
-              ? "Requested a first review round on this branch."
-              : `Requested review round ${round} on this branch.`,
+        carry !== undefined && stuck !== null && decidedBy !== "human"
+          ? reviewRulingNote({ decidedBy, ruling: carry.ruling, note: carry.note, stuck, round })
+          : carry?.ruling === "fix"
+            ? `Asked for the stuck findings to be fixed in review round ${round}.`
+            : carry?.ruling === "dismiss"
+              ? `Ruled the stuck findings not issues and requested review round ${round}.`
+              : round === 1
+                ? "Requested a first review round on this branch."
+                : `Requested review round ${round} on this branch.`,
       createdAt: yield* nowIso,
     });
+    // T3o: a ruling no human made goes on the decision log too, so the owner sees it (T3O-151).
+    if (carry !== undefined && stuck !== null && decidedBy !== "human") {
+      yield* dispatchOptional({
+        type: "board.card.record-decisions",
+        commandId: yield* commandId("review-ruling-decision"),
+        cardId: card.id,
+        decisions: [
+          reviewRulingDecision({ decidedBy, ruling: carry.ruling, note: carry.note, stuck, round }),
+        ],
+        stepId: stuckRoundStepId(completions, stuck.round),
+        threadId: null,
+        createdAt: yield* nowIso,
+      });
+    }
 
     // Skipped when the card is already there, which is what makes the
     // converged-in-place case the same call: the update above is enough, and a
@@ -11417,6 +11514,64 @@ const make = Effect.gen(function* () {
   });
 
   /**
+   * T3o: the review-settle gate's action (T3O-151): the adjudicator's Fix it on a deadlocked
+   * round, through the same ruling path as the human's button. Never moves the card. A refused
+   * write that leaves the loop no longer stuck was someone else settling it first: acted.
+   */
+  const settleStuckReviewGate = Effect.fn("board-supervisor-settleStuckReviewGate")(function* (
+    card: BoardCard,
+  ) {
+    const stuckNow = Effect.gen(function* () {
+      const board = yield* readBoard;
+      const live = board.cards.find((candidate) => candidate.id === card.id);
+      if (live === undefined) return null;
+      const stuck = boardReviewStuckState({
+        completions: boardCardStepCompletions(board, live.id),
+        overrides: live.reviewOverrides,
+      });
+      return stuck === null ? null : { board, live, stuck };
+    });
+    const before = yield* stuckNow;
+    if (before === null) return gateActed;
+    const exec = resolveBoardStageExecution(
+      yield* boardSettings,
+      before.live.stage,
+      boardProjectStageConfig(before.board, before.live.projectId),
+    );
+    if (
+      !isBoardReviewStageExecution(exec) ||
+      exec.disagreements !== "adjudicator" ||
+      !boardReviewAutoSettleable({
+        stuck: before.stuck,
+        overrides: before.live.reviewOverrides,
+        rounds: exec.rounds,
+      })
+    ) {
+      return gateNotDue;
+    }
+    const result = yield* requestReviewRound(
+      before.live.id,
+      {
+        ruling: "fix",
+        note: "Triage and the adjudicator still disagreed after a second pass; the adjudicator's ruling stands.",
+      },
+      "adjudicator",
+    );
+    switch (result.outcome) {
+      case "started":
+        return gateActed;
+      case "step-running":
+        return gateBlocked("fault", "A step is still running on this card.");
+      case "no-branch":
+        return gateBlocked("fault", "The card has no branch to review.");
+      default:
+        return (yield* stuckNow) === null
+          ? gateActed
+          : gateBlocked("fault", `The automatic Fix it was refused (${result.outcome}).`);
+    }
+  });
+
+  /**
    * T3o: the answer gate's action (T3O-115): reply to a question an unattended planning run asked
    * anyway, through its pending request or, when that did not survive, a new turn. Recorded on
    * the step either way, so the gate is never due twice for one wait.
@@ -11553,6 +11708,7 @@ const make = Effect.gen(function* () {
       "split-sign-off": autoApproveSplit,
       split: (card) => fireDeferredSplitApproval(card.id),
       build: startAutoBuildCard,
+      "review-settle": settleStuckReviewGate,
       "merged-done": settleMergedCard,
       merge: mergeGate,
     },
@@ -12247,7 +12403,7 @@ const make = Effect.gen(function* () {
   const handleReviewStepQuestion = Effect.fn("board-supervisor-handleReviewStepQuestion")(
     function* (card: BoardCard, state: BoardCardStepState) {
       const threadId = state.threadId;
-      const answer = boardReviewQuestionAnswer(state.stepId);
+      const answer = boardReviewQuestionAnswer(state.stepId, yield* reviewDisagreementsFor(card));
       if (threadId === null || answer === null) return;
       if (!answeredReviewQuestion(state)) {
         answeredReviewQuestions.set(state.cardId, `${state.stepId} ${state.attempt}`);
@@ -12703,7 +12859,7 @@ const make = Effect.gen(function* () {
       const text = desired
         ? BOARD_HUMAN_IN_LOOP_SWITCH_INSTRUCTION
         : isReviewDecidingStep(state)
-          ? `Switching to unattended: do not stop to ask permission: make every reasonable decision yourself and proceed. Call board_complete_step when the step is finished. ${boardBlockedInstruction(state.stepId)}`
+          ? `Switching to unattended: do not stop to ask permission: make every reasonable decision yourself and proceed. Call board_complete_step when the step is finished. ${boardBlockedInstruction(state.stepId, yield* reviewDisagreementsFor(card))}`
           : `Switching to unattended: do not stop to ask permission: make every reasonable decision yourself and proceed. Call board_complete_step when the step is finished; if you are truly blocked, ${BOARD_ENVELOPE_QUESTION_MECHANISM}, and never end a turn with an unanswered question in prose.`;
       yield* sendTurn({ threadId: state.threadId, text, runtimeMode: state.runtimeMode });
     }
@@ -15144,8 +15300,8 @@ const make = Effect.gen(function* () {
           ),
         ),
       ),
-    requestReviewRound: (cardId, carry) =>
-      requestReviewRound(cardId, carry).pipe(
+    requestReviewRound: (cardId, carry, decidedBy) =>
+      requestReviewRound(cardId, carry, decidedBy).pipe(
         Effect.catchCause((cause) =>
           // Total for the same reason the other two are: an RPC handler owes
           // the user a response, and a read-model hiccup must read as "the
