@@ -417,9 +417,9 @@ describe("test temp dir", () => {
     const root = scratch();
     try {
       NodeFS.mkdirSync(NodePath.join(root, `t3o-tests-${uid + 1}`));
-      assert.isNull(tmpfsTempDir(root, uid + 1));
+      assert.isNull(tmpfsTempDir(root, uid + 1, 0));
       NodeFS.writeFileSync(NodePath.join(root, `t3o-tests-${uid + 2}`), "");
-      assert.isNull(tmpfsTempDir(root, uid + 2));
+      assert.isNull(tmpfsTempDir(root, uid + 2, 0));
     } finally {
       NodeFS.rmSync(root, { recursive: true, force: true });
     }
