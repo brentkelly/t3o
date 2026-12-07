@@ -27,6 +27,7 @@ import {
   runSuite,
   stripPnpmExe,
   suiteFailures,
+  tmpfsTempDir,
 } from "./t3o-ci.ts";
 
 it("imports the committed t3o.json without warnings", () => {
@@ -383,5 +384,58 @@ describe("worker protocol release pins", () => {
     project.git("tag", "v0.1.10", "main");
     project.git("merge", "-q", "--no-edit", "main");
     assert.match(titles()[0]!, /to "0\.1\.10\.1" \(it is "0\.1\.9\.3"\)/);
+  });
+});
+
+describe("test temp dir", () => {
+  const scratch = () => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3o-ci-shm-"));
+  const uid = process.getuid?.() ?? 1000;
+
+  it("creates a private per-user folder under the tmpfs root", () => {
+    const root = scratch();
+    try {
+      const dir = tmpfsTempDir(root, uid, 0);
+      assert.strictEqual(dir, NodePath.join(root, `t3o-tests-${uid}`));
+      assert.strictEqual(NodeFS.statSync(dir!).mode & 0o777, 0o700);
+      assert.strictEqual(tmpfsTempDir(root, uid, 0), dir);
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("falls back when there is no tmpfs root", () => {
+    const root = scratch();
+    try {
+      assert.isNull(tmpfsTempDir(NodePath.join(root, "missing"), uid));
+      assert.isFalse(NodeFS.existsSync(NodePath.join(root, "missing")));
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("falls back when the folder belongs to another user or is not a folder", () => {
+    const root = scratch();
+    try {
+      NodeFS.mkdirSync(NodePath.join(root, `t3o-tests-${uid + 1}`));
+      assert.isNull(tmpfsTempDir(root, uid + 1, 0));
+      NodeFS.writeFileSync(NodePath.join(root, `t3o-tests-${uid + 2}`), "");
+      assert.isNull(tmpfsTempDir(root, uid + 2, 0));
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("falls back when the tmpfs has too little free space", () => {
+    const root = scratch();
+    try {
+      assert.isNull(tmpfsTempDir(root, uid, Number.MAX_SAFE_INTEGER));
+      assert.strictEqual(tmpfsTempDir(root, uid, 0), NodePath.join(root, `t3o-tests-${uid}`));
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("falls back without a uid", () => {
+    assert.isNull(tmpfsTempDir("/dev/shm", null));
   });
 });
