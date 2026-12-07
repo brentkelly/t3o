@@ -658,11 +658,6 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
     Layer.succeed(ServerSettings.ServerSettingsService, serverSettings),
     Layer.succeed(ServerActivation.ServerActivation, Deferred.await(activation)),
     Layer.succeed(SecureRandom.SecureRandom, testCrypto),
-    // Only the board's kept-worktree check reads SQL here: the worktree paths cards record.
-    Layer.succeed(SqlClient.SqlClient, (() =>
-      Effect.succeed(
-        (options.boardWorktreePaths ?? []).map((path) => ({ path })),
-      )) as unknown as SqlClient.SqlClient),
     FileSystem.layerNoop({
       exists: (path) =>
         options.unreadablePaths?.includes(path)
@@ -723,7 +718,16 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
     layer: Layer.effect(
       ThreadSettlementService.ThreadSettlementServiceV2,
       ThreadSettlementService.make,
-    ).pipe(Layer.provideMerge(layerDependencies)),
+    ).pipe(
+      // The service's only SQL read is the board's kept-worktree check: the paths cards record.
+      Layer.provide(
+        Layer.succeed(SqlClient.SqlClient, (() =>
+          Effect.succeed(
+            (options.boardWorktreePaths ?? []).map((path) => ({ path })),
+          )) as unknown as SqlClient.SqlClient),
+      ),
+      Layer.provideMerge(layerDependencies),
+    ),
   };
 });
 
