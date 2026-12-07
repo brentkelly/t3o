@@ -822,6 +822,30 @@ describe("BoardCardDetailPanel", () => {
     expect(html).toContain(">1 plan</button>");
   });
 
+  it.each([
+    [
+      { value: true, basis: "explicit", autoBuild: true },
+      "You drive the build in conversation, even with Auto-build on.",
+    ],
+    [{ value: true, basis: "explicit", autoBuild: false }, "You drive the build in conversation."],
+    [{ value: false, basis: "explicit", autoBuild: true }, "The build runs unattended."],
+    [
+      { value: false, basis: "auto-build", autoBuild: true },
+      "Default: unattended (Auto-build is on).",
+    ],
+    [{ value: true, basis: "no-plan", autoBuild: false }, "Default: conversation (no plan yet)."],
+  ] as const)("hints the build stance %j as %s (T3O-150)", (humanInLoop, hint) => {
+    const html = renderToStaticMarkup(
+      <BoardCardDetailPanel
+        {...baseProps}
+        detail={detail({ stage: BOARD_SEED_STAGE_IDS.building })}
+        humanInLoop={humanInLoop}
+        projectName="P"
+      />,
+    );
+    expect(html).toContain(hint);
+  });
+
   it("collapses the stage ladder, naming the card's stage on its header (T3O-38)", () => {
     const html = renderToStaticMarkup(
       <BoardCardDetailPanel

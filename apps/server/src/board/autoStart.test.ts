@@ -19,6 +19,7 @@ import * as Ref from "effect/Ref";
 import { projectBoardEvent } from "./projector.ts";
 import {
   cardArchived,
+  cardHumanInLoopUpdated,
   cardMoved,
   cardTitleUpdated,
   codexStep,
@@ -478,7 +479,9 @@ it.effect(
   },
 );
 
-it.effect("Auto-build runs the build unattended even when the card asks for a human", () => {
+// T3O-150: only a person sets the card's Human in the loop toggle, and it decides how the build
+// runs. Auto-build still moves the card and runs an untoggled card unattended.
+it.effect("a card's explicit Human in the loop wins over Auto-build for the build", () => {
   const card: BoardCard = { ...armedCard({ dependsOn: [] }), humanInLoop: true };
   return withGovernor(setup([card]), (h) =>
     Effect.gen(function* () {
@@ -487,7 +490,80 @@ it.effect("Auto-build runs the build unattended even when the card asks for a hu
 
       const state = boardCardStepState(yield* h.board, BoardCardId.make("waiter"));
       assert.strictEqual(state?.stepId, BUILDING);
+      assert.isTrue(state?.humanInLoop);
+    }),
+  );
+});
+
+it.effect("Auto-build runs an untoggled card's build unattended", () => {
+  const card = armedCard({ dependsOn: [] });
+  assert.isNull(card.humanInLoop);
+  return withGovernor(setup([card]), (h) =>
+    Effect.gen(function* () {
+      yield* h.pumpDomain(armEdit(card, 1));
+      yield* deliverAutoStart(h, "waiter", 2);
+
+      const state = boardCardStepState(yield* h.board, BoardCardId.make("waiter"));
+      assert.strictEqual(state?.stepId, BUILDING);
       assert.isFalse(state?.humanInLoop);
+    }),
+  );
+});
+
+it.effect("a child of an Auto-build group that asks for a human builds with one", () => {
+  const group: BoardCard = {
+    ...makeBoardCard({ id: "group", stage: READY, orderKey: "a" }),
+    group: {
+      target: "inherit",
+      autoBuild: true,
+      autoMerge: false,
+      autoPlan: false,
+      autoSignOff: false,
+      started: false,
+      placed: BOARD_SEED_STAGE_IDS.ready,
+      prevStage: null,
+      heading: true,
+      integrated: false,
+    },
+  };
+  const own = armedCard({ dependsOn: [], parentCardId: "group" });
+  const child: BoardCard = {
+    ...makeBoardCard({ id: "child", stage: READY, orderKey: "n", parentCardId: "group" }),
+    humanInLoop: true,
+  };
+  return withGovernor(setup([group, own, child]), (h) =>
+    Effect.gen(function* () {
+      yield* h.pumpDomain(armEdit(own, 1));
+      assert.strictEqual(stageOf(yield* h.board, "child"), BUILDING);
+      yield* deliverAutoStart(h, "child", 2);
+      const state = boardCardStepState(yield* h.board, BoardCardId.make("child"));
+      assert.strictEqual(state?.stepId, BUILDING);
+      assert.isTrue(state?.humanInLoop);
+    }),
+  );
+});
+
+it.effect("toggling Human in the loop mid-build under Auto-build retunes the running step", () => {
+  const card = armedCard({ dependsOn: [] });
+  return withGovernor(setup([card]), (h) =>
+    Effect.gen(function* () {
+      yield* h.pumpDomain(armEdit(card, 1));
+      yield* deliverAutoStart(h, "waiter", 2);
+      const stanceOf = Effect.map(
+        h.board,
+        (board) => boardCardStepState(board, BoardCardId.make("waiter"))?.humanInLoop,
+      );
+      const live = () =>
+        Effect.map(h.board, (board) =>
+          board.cards.find((candidate) => candidate.id === BoardCardId.make("waiter")),
+        );
+      assert.isFalse(yield* stanceOf);
+
+      yield* h.pumpDomain(cardHumanInLoopUpdated((yield* live())!, true, 3));
+      assert.isTrue(yield* stanceOf, "on: a person drives the build");
+
+      yield* h.pumpDomain(cardHumanInLoopUpdated((yield* live())!, false, 4));
+      assert.isFalse(yield* stanceOf, "explicit off: unattended again");
     }),
   );
 });

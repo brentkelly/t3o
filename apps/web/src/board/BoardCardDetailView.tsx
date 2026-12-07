@@ -25,6 +25,7 @@ import {
   parseReviewStepId,
   sortBoardCardThreadLinks,
   BOARD_CARD_ATTACHMENTS_MAX,
+  type BoardBuildHumanInLoopBasis,
   type BoardCardAttachment,
   type BoardCardDetail,
   type BoardCardId,
@@ -495,12 +496,13 @@ export interface BoardCardDetailViewProps {
   /** The read-model stage list: column labels, the stage ladder, and the
       per-card human-in-the-loop toggle's Build-role detection all read it. */
   readonly stages: ReadonlyArray<BoardStageDefinition>;
-  /** `null` off the build role (no toggle shown). `explicit` is whether the
-      card overrides the computed default; `basis` names why the default applies. */
+  /** `null` off the build role (no toggle shown). `basis` names why the stance applies
+      (`explicit` when the card overrides the default); `autoBuild` is the card's resolved
+      Auto-build, which an explicit toggle wins over. */
   readonly humanInLoop: {
     readonly value: boolean;
-    readonly explicit: boolean;
-    readonly basis: "plan" | "no-plan";
+    readonly basis: BoardBuildHumanInLoopBasis;
+    readonly autoBuild: boolean;
   } | null;
   readonly onSetHumanInLoop: (value: boolean) => void;
   /** The Plan review section (plan review); null where it is hidden. */
@@ -2344,11 +2346,7 @@ function ActionsSection({
           <span className="flex flex-col">
             <span className="font-medium text-foreground">Human in the loop</span>
             <span className="text-board-11 text-muted-foreground">
-              {humanInLoop.explicit
-                ? humanInLoop.value
-                  ? "You drive the build in conversation."
-                  : "The build runs unattended."
-                : humanInLoopDefaultHint(humanInLoop)}
+              {humanInLoopHint(humanInLoop)}
             </span>
           </span>
           <input
@@ -2364,14 +2362,22 @@ function ActionsSection({
   );
 }
 
-/** The toggle's hint for a card running on the DEFAULT stance: names the
-    default and the reason it applies. */
-function humanInLoopDefaultHint(humanInLoop: {
+/** The toggle's hint: the stance and, on the default, the reason it applies. An explicit
+    toggle under Auto-build says so, so a stale one on an automated card is not a silent stall. */
+function humanInLoopHint(humanInLoop: {
   readonly value: boolean;
-  readonly basis: "plan" | "no-plan";
+  readonly basis: BoardBuildHumanInLoopBasis;
+  readonly autoBuild: boolean;
 }): string {
   const stance = humanInLoop.value ? "conversation" : "unattended";
   switch (humanInLoop.basis) {
+    case "explicit":
+      if (!humanInLoop.value) return "The build runs unattended.";
+      return humanInLoop.autoBuild
+        ? "You drive the build in conversation, even with Auto-build on."
+        : "You drive the build in conversation.";
+    case "auto-build":
+      return `Default: ${stance} (Auto-build is on).`;
     case "plan":
       return `Default: ${stance} (a plan exists).`;
     case "no-plan":

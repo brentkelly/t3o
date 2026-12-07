@@ -22,12 +22,16 @@ User-facing wording lives in `docs/user/board-auto-plan.md`, `board-plan-review.
    approved too: the card is split first and then the group moves to Ready.
 4. **Auto-build.** A card in Ready moves to Building, including one that has only just arrived in
    Ready. "Ready" covers every way in: auto sign-off, a human approval, a dependency finishing, a
-   restart, or the toggle being turned on while the card is already there.
+   restart, or the toggle being turned on while the card is already there. The build runs
+   unattended unless a person has set the card's Human in the loop toggle, which decides how the
+   build runs: that card then waits on its person (violet), which is not an unattended loop.
+   Untick the toggle to hand the build back to Auto-build.
 5. **Auto-merge.** A card merges into its target branch as soon as it reaches Ready for merge,
    including one already waiting there. If the merge conflicts, an agent resolves the conflicts
    once and the merge goes ahead; a branch merely behind its base is brought up to date once. Each
    allowance is spent per stay in Ready for merge: a second conflict, a failed fix, or a retry
-   ladder run out ends in an amber hold that says why, and the card merges again only after a
+   ladder run out ends in an amber hold that says why (a fix agent that reports it needs a person
+   waits on one instead, violet, and the merge carries on once it is answered), and the card merges again only after a
    human clicks Merge or someone else pushes to the branch. Conflict fixes and branch updates on
    one project and base run one at a time: the rest wait in a queue, spending nothing, and the next
    one's merge is retried when the card ahead merges, stops, or waits on a human (Start now jumps
@@ -83,5 +87,7 @@ included.
   it left (see `board-auto-plan.md`), and so does an agent moving it back with `board_move_card`,
   which acts for a person. Nothing else turns a toggle off, and a failure never does.
 - **No unattended loops.** An unattended planning agent's questions are answered for it at most
-  three times per step; the next one waits for a person. A step that fails with no retry left
+  three times per step; the next one waits for a person. Any other step that reports `blocked`
+  waits for a person rather than being retried by itself; review triage and adjudication never
+  wait on a person. A step that fails with no retry left
   stops and waits for **Continue** with its toggle still on, rather than starting itself again.

@@ -12,6 +12,7 @@ import {
   type BoardCardStepState,
 } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";
@@ -20,9 +21,11 @@ import * as Ref from "effect/Ref";
 import {
   humanTurnStartRequested,
   aliveThreadShell,
+  buildingCard,
   cardMoved,
   codexStep,
   makeBoardCard,
+  movedToBuilding,
   settingsWith,
   stepCompleted,
   turnCompleted,
@@ -31,6 +34,7 @@ import {
   userInputResolved,
   withGovernor,
   type Harness,
+  type HarnessCommand,
   type HarnessEvent,
 } from "./supervisorHarness.testkit.ts";
 import type { BoardThreadState } from "./ThreadGateway.ts";
@@ -466,6 +470,159 @@ it.effect("an agent that reports blocked parks with reason question", () => {
     }),
   );
 });
+
+// T3O-150: an unattended step's own `blocked` report used to be recovered by its own turn end
+// (or un-parked onto background check-ins), looping overnight. It waits on a person instead.
+
+const unattendedBuild = (id: string) => ({
+  board: { cards: [buildingCard(id, "m")], nextCardNumberByProject: {} },
+  settings: settingsWith({ building: [codexStep], globalMaxConcurrent: 3 }),
+});
+
+/** An ISO stamp `ms` after another, for a report or answer that lands after the step started. */
+const isoAfter = (iso: string, milliseconds: number) =>
+  DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(iso), { milliseconds }));
+
+/** Every turn the board drove into a thread after the spawn's first one. */
+const sendsOf = (commands: ReadonlyArray<HarnessCommand>) =>
+  commands.filter((command) => command.type === "thread.send").length;
+const recoveriesOf = (commands: ReadonlyArray<HarnessCommand>) =>
+  commands.filter((command) => command.type === "board.card.recover-step").length;
+
+/** Start an unattended build and have its agent report `blocked` from its own thread. */
+const buildReportsBlocked = (h: Harness, id: string) =>
+  Effect.gen(function* () {
+    yield* h.pumpDomain(movedToBuilding(buildingCard(id, "m"), 1));
+    const started = boardCardStepState(yield* h.board, BoardCardId.make(id))!;
+    assert.strictEqual(started.status, "running");
+    assert.strictEqual(started.humanInLoop, false);
+    const threadId = started.threadId!;
+    const completedAt = isoAfter(started.startedAt!, 1_000);
+    yield* h.pumpDomain(
+      stepCompleted(BoardCardId.make(id), "blocked", 2, undefined, { threadId, completedAt }),
+    );
+    const parked = boardCardStepState(yield* h.board, BoardCardId.make(id))!;
+    assert.strictEqual(parked.status, "awaiting-input");
+    return { threadId, parked };
+  });
+
+const assertStillParked = (h: Harness, id: string, before: BoardCardStepState) =>
+  Effect.gen(function* () {
+    const after = boardCardStepState(yield* h.board, BoardCardId.make(id));
+    assert.strictEqual(after?.status, "awaiting-input");
+    assert.strictEqual(after?.attempt, before.attempt);
+    assert.strictEqual(after?.stallCount, before.stallCount);
+    const commands = yield* h.commands;
+    assert.strictEqual(recoveriesOf(commands), 0, "no recovery");
+    assert.strictEqual(sendsOf(commands), 0, "nothing sent to the thread");
+  });
+
+it.effect("an unattended step parked by its own blocked report stays parked at turn end", () =>
+  withGovernor(unattendedBuild("blocked-idle"), (h) =>
+    Effect.gen(function* () {
+      const { threadId, parked } = yield* buildReportsBlocked(h, "blocked-idle");
+      yield* h.pumpRuntime(turnCompleted(threadId));
+      yield* assertStillParked(h, "blocked-idle", parked);
+
+      yield* TestClock.adjust(Duration.hours(3));
+      yield* h.reactor.sweep;
+      yield* h.reactor.drain;
+      yield* assertStillParked(h, "blocked-idle", parked);
+    }),
+  ),
+);
+
+it.effect.each(["monitoring", "working"] as const)(
+  "a blocked park is not un-parked onto check-ins by %s work",
+  (backgroundWork) =>
+    withGovernor(unattendedBuild(`blocked-${backgroundWork}`), (h) =>
+      Effect.gen(function* () {
+        const id = `blocked-${backgroundWork}`;
+        const { threadId, parked } = yield* buildReportsBlocked(h, id);
+        yield* Ref.update(
+          h.shells,
+          (current) =>
+            new Map([
+              ...current,
+              [String(threadId), fakeThreadState(String(threadId), { backgroundWork })],
+            ]),
+        );
+        yield* h.pumpRuntime(turnCompleted(threadId));
+        yield* assertStillParked(h, id, parked);
+
+        yield* TestClock.adjust(Duration.minutes(31));
+        yield* h.reactor.sweep;
+        yield* h.reactor.drain;
+        yield* assertStillParked(h, id, parked);
+        const texts = (yield* h.commands).flatMap((command) =>
+          command.type === "thread.send" ? [command.text] : [],
+        );
+        assert.isFalse(texts.some((text) => text.includes("scheduled check-in")));
+      }),
+    ),
+);
+
+it.effect("a human turn on a blocked park resumes it; its ending is free, the next recovers", () =>
+  withGovernor(unattendedBuild("blocked-answered"), (h) =>
+    Effect.gen(function* () {
+      const { threadId } = yield* buildReportsBlocked(h, "blocked-answered");
+      yield* h.pumpRuntime(turnCompleted(threadId));
+      yield* TestClock.adjust(Duration.seconds(5));
+      const answeredAt = isoAfter(
+        boardCardStepState(yield* h.board, BoardCardId.make("blocked-answered"))!.startedAt!,
+        2_000,
+      );
+      yield* h.pumpDomain(humanTurnStartRequested(threadId, 3, answeredAt));
+      assert.strictEqual(
+        boardCardStepState(yield* h.board, BoardCardId.make("blocked-answered"))?.status,
+        "running",
+      );
+
+      yield* h.pumpRuntime(turnCompleted(threadId));
+      assert.strictEqual(recoveriesOf(yield* h.commands), 0, "the human's turn ending is free");
+      assert.strictEqual(sendsOf(yield* h.commands), 0);
+
+      yield* h.pumpRuntime(turnCompleted(threadId));
+      assert.strictEqual(recoveriesOf(yield* h.commands), 1, "the next ending recovers");
+    }),
+  ),
+);
+
+it.effect.each([
+  ["another thread", "other", 1_000],
+  ["no thread", null, 1_000],
+  ["before the run started", "own", -1_000],
+] as const)(
+  "a blocked park whose report came from %s is still recovered at turn end",
+  ([label, from, offset]) => {
+    const id = `blocked-stale-${label.replaceAll(" ", "-")}`;
+    return withGovernor(unattendedBuild(id), (h) =>
+      Effect.gen(function* () {
+        yield* h.pumpDomain(movedToBuilding(buildingCard(id, "m"), 1));
+        const started = boardCardStepState(yield* h.board, BoardCardId.make(id))!;
+        const threadId = started.threadId!;
+        const reporter =
+          from === "own"
+            ? threadId
+            : from === "other"
+              ? ThreadId.make("thread-elsewhere")
+              : undefined;
+        yield* h.pumpDomain(
+          stepCompleted(BoardCardId.make(id), "blocked", 2, undefined, {
+            ...(reporter === undefined ? {} : { threadId: reporter }),
+            completedAt: isoAfter(started.startedAt!, offset),
+          }),
+        );
+        assert.strictEqual(
+          boardCardStepState(yield* h.board, BoardCardId.make(id))?.status,
+          "awaiting-input",
+        );
+        yield* h.pumpRuntime(turnCompleted(threadId));
+        assert.strictEqual(recoveriesOf(yield* h.commands), 1);
+      }),
+    );
+  },
+);
 
 it.effect("re-entering the turn-end handler while already parked changes nothing", () => {
   const messages = new Map<string, string>();

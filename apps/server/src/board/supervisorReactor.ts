@@ -67,7 +67,7 @@ import {
   resolveBoardCiLoadThreshold,
   boardLiveLoadSensitive,
   boardCardChildren,
-  boardBuildHumanInLoopDefault,
+  boardBuildHumanInLoop,
   boardCardPendingSplit,
   boardCardPlans,
   boardCardPullRequestsEqual,
@@ -1409,16 +1409,6 @@ const make = Effect.gen(function* () {
     resolveBoardCardAutomationIn({ board, card, boardWideAutoMerge: false });
 
   /**
-   * The build stage's per-card human-in-the-loop default; a sub-board child counts as planned.
-   * Shared with the card detail so the toggle's hint and the run agree.
-   */
-  const buildHumanInLoopDefault = (
-    board: BoardState,
-    exec: BoardStageExecution,
-    card: BoardCard,
-  ): boolean => boardBuildHumanInLoopDefault(exec, isBoardCardPlanned(board, card.id));
-
-  /**
    * The human-in-the-loop stance for a stage's first-entry run: the build role reads the
    * per-card toggle, other stages their own setting. Re-entry is the caller's to force.
    */
@@ -1430,12 +1420,16 @@ const make = Effect.gen(function* () {
   ): boolean => {
     const stage = boardStageById(board, card.stage);
     const role = stage === null ? null : effectiveBoardStageRole(stage);
-    // The Automation toggles are the human's authorisation: Auto-build
-    // runs the build unattended over the card's own stance, and an
-    // auto-planned card is planned unattended — nobody is there to answer.
+    // The build reads the shared rule the card detail's hint shows: a person's explicit
+    // toggle wins, else Auto-build runs it unattended (T3O-150). An auto-planned card is
+    // planned unattended — nobody is there to answer.
     if (role === "build") {
-      if (automationIn(board, card).autoBuild.value) return false;
-      return card.humanInLoop ?? buildHumanInLoopDefault(board, exec, card);
+      return boardBuildHumanInLoop({
+        explicit: card.humanInLoop,
+        autoBuild: automationIn(board, card).autoBuild.value,
+        exec,
+        hasPlan: isBoardCardPlanned(board, card.id),
+      }).value;
     }
     if (
       role === "plan" &&
@@ -10854,6 +10848,14 @@ const make = Effect.gen(function* () {
       }
       return;
     }
+    // Parked by its own `blocked` report and unanswered (an answer resumes it first): it waits on a
+    // person, not on recovery or check-ins, which looped overnight (T3O-150). An old blocked row
+    // can pin a later park, erring toward a person; `deliverReopenedAutoPlan` needs a running step.
+    if (parkedByBlockedReport(board, found.card.id, found.state)) {
+      backgroundWaits.delete(String(threadId));
+      yield* steerPlanReviewPolicy(found.card.id);
+      return;
+    }
     // Ended to wait on its own background work: a wait, not a stop, supervised by the timeout
     // sweep's check-ins rather than recovery. A usage limit is checked first. A parked unattended
     // step goes back to running, since the sweep only checks in on running steps. A
@@ -10927,9 +10929,9 @@ const make = Effect.gen(function* () {
       activeTurnRef: shell?.activeTurnRef ?? null,
       backgroundWork: shell?.backgroundWork ?? null,
     });
-    // Unattended, running with no question → died mid-work. Awaiting-input with
-    // no pending question → the human answered and the agent ran another turn
-    // without completing (or died); either way death detection is re-armed.
+    // Unattended, running with no question → died mid-work. Awaiting-input with no pending
+    // question and no blocked report (a cancelled question, say) → nobody is waiting on it;
+    // either way death detection is re-armed.
     yield* recoverStep(found);
   });
 
@@ -10996,6 +10998,25 @@ const make = Effect.gen(function* () {
     });
     if (ended) yield* autoPlanNote(cardId, detail);
   });
+
+  /** An `awaiting-input` step its own thread parked with a `blocked` report since its last
+      start or nudge. Triage and adjudication never wait on a person and keep their recovery. */
+  const parkedByBlockedReport = (
+    board: BoardState,
+    cardId: BoardCardId,
+    state: BoardCardStepState,
+  ): boolean => {
+    if (state.status !== "awaiting-input" || isReviewDecidingStep(state)) return false;
+    const since = state.lastNudgeAt ?? state.startedAt;
+    return boardCardStepCompletions(board, cardId).some(
+      (entry) =>
+        entry.stepId === state.stepId &&
+        entry.outcome === "blocked" &&
+        entry.threadId !== null &&
+        entry.threadId === state.threadId &&
+        (since === null || isAfter(entry.completedAt, since)),
+    );
+  };
 
   /** The step's recorded `succeeded` completion, or undefined. */
   const stepSuccess = (board: BoardState, cardId: BoardCardId, state: BoardCardStepState) =>
@@ -12555,8 +12576,8 @@ const make = Effect.gen(function* () {
 
   /**
    * The stance a live step should hold over the one it froze at entry, or null. An unattended
-   * planning run, or a build with Auto-build on, stays unattended whatever the card's toggle
-   * says; otherwise the card's explicit override applies.
+   * planning run stays unattended whatever the card's toggle says; a build follows the card's
+   * explicit toggle, and with none keeps its entry stance.
    */
   const stanceOverride = (
     board: BoardState,
@@ -12584,7 +12605,9 @@ const make = Effect.gen(function* () {
       );
       return card.humanInLoop ?? resolveHumanInLoop(board, settings, card, exec);
     }
-    if (role === "build" && automationIn(board, card).autoBuild.value) return false;
+    // A build follows the card's explicit toggle, which wins over Auto-build (T3O-150). An
+    // untoggled card keeps the stance it entered Building with, Auto-build included: switching
+    // Auto-build mid-build retunes nothing, live or at boot.
     return card.humanInLoop;
   };
 

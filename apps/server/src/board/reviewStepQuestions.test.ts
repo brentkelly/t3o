@@ -210,3 +210,39 @@ it.effect("a reviewer's question still parks for a human", () =>
     }),
   ),
 );
+
+// T3O-150: a step parked by its own `blocked` report waits on a person at its turn end, but triage
+// never does, so its blocked park keeps the recovery it had.
+it.effect("a triage step parked by its own blocked report is still recovered at turn end", () => {
+  const base = fixture("triage@1");
+  const blocked: BoardStepCompletion = {
+    cardId,
+    stepId: "triage@1",
+    outcome: "blocked",
+    summary: "blocked",
+    payload: null,
+    threadId: THREAD,
+    completedAt: "2026-01-01T00:00:01.000Z",
+  };
+  return withGovernor(
+    {
+      ...base,
+      board: {
+        ...base.board,
+        stepStates: [{ ...runningStep("triage@1"), status: "awaiting-input" as const }],
+        stepCompletions: [...base.board.stepCompletions, blocked],
+      },
+      initialShells: new Map([[String(THREAD), fakeThreadState(String(THREAD))]]),
+    },
+    (h) =>
+      Effect.gen(function* () {
+        yield* h.reactor.drain;
+        const before = (yield* commandsOfType(h, "board.card.recover-step")).length;
+        yield* h.pumpRuntime(turnCompleted(THREAD, "turn-1"));
+        assert.strictEqual(
+          (yield* commandsOfType(h, "board.card.recover-step")).length,
+          before + 1,
+        );
+      }),
+  );
+});

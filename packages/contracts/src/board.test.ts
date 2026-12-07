@@ -65,7 +65,7 @@ import {
   boardOrderKeyBetween,
   BoardStageId,
   LEGACY_BOARD_CARD_ORDER_KEY,
-  boardBuildHumanInLoopDefault,
+  boardBuildHumanInLoop,
   BOARD_ATTENTION_SETTLE_MS,
   boardCardAttention,
   boardStallIsWaiting,
@@ -1666,19 +1666,34 @@ describe("per-card model overrides (t3o-29)", () => {
   });
 });
 
-describe("build-stage human-in-the-loop default (t3o-15 D6, T3O-27)", () => {
+describe("build-stage human-in-the-loop stance (t3o-15 D6, T3O-27, T3O-150)", () => {
   // The shipped defaults: a plan-less card pauses for a human, a planned one
   // runs unattended.
   const shipped = { humanInLoopWithPlan: false, humanInLoopWithoutPlan: true };
+  const stance = (explicit: boolean | null, autoBuild: boolean, hasPlan: boolean, exec = shipped) =>
+    boardBuildHumanInLoop({ explicit, autoBuild, exec, hasPlan });
 
   it("flips a card's default on whether it has a plan", () => {
-    expect(boardBuildHumanInLoopDefault(shipped, false)).toBe(true);
-    expect(boardBuildHumanInLoopDefault(shipped, true)).toBe(false);
+    expect(stance(null, false, false)).toEqual({ value: true, basis: "no-plan" });
+    expect(stance(null, false, true)).toEqual({ value: false, basis: "plan" });
   });
 
   it("still honours a with-plan pause the user switched on", () => {
     const pauseAll = { humanInLoopWithPlan: true, humanInLoopWithoutPlan: true };
-    expect(boardBuildHumanInLoopDefault(pauseAll, true)).toBe(true);
+    expect(stance(null, false, true, pauseAll)).toEqual({ value: true, basis: "plan" });
+  });
+
+  it("runs an untoggled card unattended under Auto-build, whatever the plan default", () => {
+    expect(stance(null, true, false)).toEqual({ value: false, basis: "auto-build" });
+    const pauseAll = { humanInLoopWithPlan: true, humanInLoopWithoutPlan: true };
+    expect(stance(null, true, true, pauseAll)).toEqual({ value: false, basis: "auto-build" });
+  });
+
+  it("lets a person's explicit toggle win over Auto-build", () => {
+    expect(stance(true, true, true)).toEqual({ value: true, basis: "explicit" });
+    expect(stance(false, true, false)).toEqual({ value: false, basis: "explicit" });
+    expect(stance(false, false, false)).toEqual({ value: false, basis: "explicit" });
+    expect(stance(true, false, true)).toEqual({ value: true, basis: "explicit" });
   });
 });
 
