@@ -13,13 +13,13 @@ const AccountConfig = Schema.Struct({
 
 const decodeAccountConfig = Schema.decodeEffect(Schema.fromJsonString(AccountConfig));
 
-export interface ClaudeOauthIdentity {
+interface ClaudeOauthIdentity {
   readonly organizationUuid: string | undefined;
   readonly emailAddress: string | undefined;
 }
 
 /** The signed-in account in `.claude.json`; undefined when unreadable or signed out. */
-export const readClaudeOauthIdentity = Effect.fn("readClaudeOauthIdentity")(
+const readClaudeOauthIdentity = Effect.fn("readClaudeOauthIdentity")(
   function* (accountConfigPath: string) {
     const fs = yield* FileSystem.FileSystem;
     const raw = yield* fs.readFileString(accountConfigPath);
@@ -38,7 +38,7 @@ export const readClaudeOauthIdentity = Effect.fn("readClaudeOauthIdentity")(
  * Whether a failed probe may reuse the last good account. Matching the organization alone lets
  * a re-login to another seat in the same organization republish the previous account and usage.
  */
-export const claudeFallbackAllowed = (
+const claudeFallbackAllowed = (
   lastGood: Pick<ClaudeCapabilitiesProbe, "email" | "workspaceId">,
   identity: ClaudeOauthIdentity | undefined,
 ): boolean => {
@@ -51,3 +51,18 @@ export const claudeFallbackAllowed = (
     identity.emailAddress.toLowerCase() === lastGood.email?.toLowerCase()
   );
 };
+
+/**
+ * The fallback check behind upstream's usage-access gate: without access T3 never reads the
+ * sign-in file, so only the organization the last probe saw (none) can match, as upstream does.
+ */
+export const readClaudeFallbackAllowed = (
+  usageAllowed: boolean,
+  accountConfigPath: string,
+  lastGood: Pick<ClaudeCapabilitiesProbe, "email" | "workspaceId">,
+) =>
+  usageAllowed
+    ? readClaudeOauthIdentity(accountConfigPath).pipe(
+        Effect.map((identity) => claudeFallbackAllowed(lastGood, identity)),
+      )
+    : Effect.succeed(lastGood.workspaceId === undefined);
