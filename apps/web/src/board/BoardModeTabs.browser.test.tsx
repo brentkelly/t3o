@@ -3,6 +3,8 @@
  * of room. That threshold is built on the control's rendered width,
  * so the control as rendered must fit inside the number it is sized by.
  */
+// The font the app ships (main.tsx), so the width does not depend on the host's fallback fonts.
+import "@fontsource-variable/inter";
 import "~/index.css";
 
 import { describe, expect, it } from "vite-plus/test";
@@ -24,6 +26,7 @@ describe("BoardModeTabs", () => {
     );
     const control = screen.getByRole("group", { name: "Workspace mode" });
     await expect.element(control).toHaveTextContent("BoardListThreads");
+    await document.fonts.ready;
     const width = control.element().getBoundingClientRect().width;
     expect(width).toBeLessThanOrEqual(MODE_TABS_WIDTH);
   });
