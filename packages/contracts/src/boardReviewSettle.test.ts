@@ -49,6 +49,7 @@ const decodeOverrides = Schema.decodeUnknownSync(BoardCardReviewOverrides);
 const decodeCarry = Schema.decodeUnknownSync(BoardReviewCarry);
 const decodePatch = Schema.decodeUnknownSync(BoardStageExecutionPatch);
 const decodeSettings = Schema.decodeUnknownSync(BoardSettings);
+const encodeSettings = Schema.encodeSync(BoardSettings);
 
 const completion = (stepId: string, payload: unknown): BoardStepCompletion => ({
   cardId,
@@ -550,10 +551,11 @@ describe("the review-settle gate", () => {
       updatedAt: "2026-12-01T00:00:00.000Z",
       ...overrides,
     }) as BoardCard;
+  const encoded = encodeSettings(DEFAULT_BOARD_SETTINGS);
   const humanSettings = decodeSettings({
-    ...Schema.encodeSync(BoardSettings)(DEFAULT_BOARD_SETTINGS),
+    ...encoded,
     pipeline: {
-      ...Schema.encodeSync(BoardSettings)(DEFAULT_BOARD_SETTINGS).pipeline,
+      ...encoded.pipeline,
       [BOARD_SEED_STAGE_IDS.review]: { kind: "review", disagreements: "human" },
     },
   });

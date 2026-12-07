@@ -48,6 +48,45 @@ describe("boardDecisionLogView", () => {
   });
 });
 
+describe("review-time decisions (T3O-151)", () => {
+  const review = (flag: BoardCardDecision["flag"]): BoardCardDecision => ({
+    ...decision("review call", flag),
+    stepId: "readjudicate@1",
+  });
+
+  it("open by default and are actionable on any card, not only an auto-planned one", () => {
+    const view = boardDecisionLogView({
+      decisions: [review("unclear")],
+      autoPlanned: false,
+      pastBuild: true,
+    });
+    expect(view?.defaultOpen).toBe(true);
+    expect(view?.canAct).toBe(true);
+  });
+
+  it("stay closed without an unclear entry, and offer nothing before Building ends", () => {
+    expect(
+      boardDecisionLogView({
+        decisions: [review("important")],
+        autoPlanned: false,
+        pastBuild: true,
+      })?.defaultOpen,
+    ).toBe(false);
+    expect(
+      boardDecisionLogView({ decisions: [review("unclear")], autoPlanned: false, pastBuild: false })
+        ?.canAct,
+    ).toBe(false);
+  });
+
+  it("a planning step id does not count as a review entry", () => {
+    const planning = { ...decision("plan call", "unclear"), stepId: "planning" };
+    expect(
+      boardDecisionLogView({ decisions: [planning], autoPlanned: false, pastBuild: true })
+        ?.defaultOpen,
+    ).toBe(false);
+  });
+});
+
 describe("boardDecisionFollowUp", () => {
   it("drafts a card for the first decision in reading order", () => {
     const view = boardDecisionLogView({

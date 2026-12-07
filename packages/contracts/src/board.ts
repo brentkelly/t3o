@@ -11671,7 +11671,7 @@ export function boardReviewCarriedFixFindings(
 }
 
 /** Who ordered this round's carried fixes; human when no one recorded it. */
-export function boardReviewCarryDecidedBy(
+function boardReviewCarryDecidedBy(
   carriedFindings: Readonly<Record<string, BoardReviewCarry>>,
   round: number,
 ): BoardReviewCarryDecidedBy {
@@ -12265,10 +12265,7 @@ export function boardReviewAdjudicationDecisions(input: {
 }
 
 /** Who ordered carried findings fixed, as the start of an agent-facing sentence. */
-export function boardReviewCarryOrderedText(
-  decidedBy: BoardReviewCarryDecidedBy,
-  ids: string,
-): string {
+function boardReviewCarryOrderedText(decidedBy: BoardReviewCarryDecidedBy, ids: string): string {
   switch (decidedBy) {
     case "adjudicator":
       return `The adjudicator ruled ${ids} must be fixed`;
@@ -12786,14 +12783,9 @@ export function boardReviewStuckState(input: {
   };
 }
 
-/**
- * Whether the board may settle a stuck round itself with an adjudicator-ordered Fix it
- * (T3O-151). Every stuck finding must be a plain second-pass deadlock; the round must be within
- * the REQUESTED budget (the last budgeted round settles once, so the fix round may run one past
- * it); and no human "Advance after this round" may be pending. These are the termination
- * guarantee: a round above the requested budget, a carried finding or a legacy escalation always
- * waits for a person.
- */
+/** Whether the board may apply the adjudicator's Fix it to a stuck round (T3O-151): every
+    finding a plain second-pass deadlock, the round within the REQUESTED budget, and no pending
+    "Advance after this round". These rules are the termination guarantee. */
 export function boardReviewAutoSettleable(input: {
   readonly stuck: {
     readonly round: number;
@@ -13346,7 +13338,7 @@ export type BoardReviewLaterModel = typeof BoardReviewLaterModel.Type;
  * `resolveBoardStageExecution` forces build mode so the loop always has a worktree.
  */
 /** Who settles a review disagreement: the adjudicator agent itself, or a human. */
-export const BOARD_REVIEW_DISAGREEMENTS = ["adjudicator", "human"] as const;
+const BOARD_REVIEW_DISAGREEMENTS = ["adjudicator", "human"] as const;
 export const BoardReviewDisagreements = Schema.Literals(BOARD_REVIEW_DISAGREEMENTS);
 export type BoardReviewDisagreements = typeof BoardReviewDisagreements.Type;
 

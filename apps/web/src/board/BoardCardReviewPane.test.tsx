@@ -7,7 +7,7 @@ import { BoardCardId, ThreadId, type BoardStepCompletion } from "@t3tools/contra
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vite-plus/test";
 
-import { BoardCardReviewPane } from "./BoardCardReviewPane";
+import { BoardCardReviewPane, carriedRulingText } from "./BoardCardReviewPane";
 
 const cardId = BoardCardId.make("card-1");
 const NOW = "2026-01-01T00:00:00.000Z";
@@ -337,5 +337,16 @@ describe("BoardCardReviewPane", () => {
     expect(html).toContain("Not running: card is off the review stage");
     expect(html).not.toContain("running now");
     expect(html).not.toContain("waiting to run");
+  });
+});
+
+describe("who ruled a carried Fix it (T3O-151)", () => {
+  it("never tells you that you ruled what the adjudicator or an agent did", () => {
+    expect(carriedRulingText("human", true)).toMatch(/^You sided with the adjudicator/);
+    expect(carriedRulingText("adjudicator", true)).toMatch(
+      /the adjudicator ruled this finding must be fixed/,
+    );
+    expect(carriedRulingText("adjudicator", false)).not.toMatch(/^You/);
+    expect(carriedRulingText("agent", false)).toMatch(/^An agent sided with the adjudicator/);
   });
 });

@@ -2619,11 +2619,13 @@ const RESOLVE_STUCK_REVIEW_REFUSALS: Record<string, string> = {
   "not-stuck": "This card's code review is not stuck, so there is nothing to resolve.",
   stuck: "This card's code review is stuck; pass ruling fix or dismiss.",
   "step-running": "A step is running on this card; wait for it to finish.",
-  "wrong-stage": "The card is not in Code review or Ready for merge, so it has no review to settle.",
+  "wrong-stage":
+    "The card is not in Code review or Ready for merge, so it has no review to settle.",
   "no-branch": "The card has no branch, so there is nothing to review.",
   "no-review-stage": "This board has no code review stage.",
   "unknown-card": "No such live card.",
-  failed: "The ruling could not be written; try again, or ask a human to rule in the card's Review pane.",
+  failed:
+    "The ruling could not be written; try again, or ask a human to rule in the card's Review pane.",
 };
 
 /**

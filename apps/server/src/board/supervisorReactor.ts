@@ -692,7 +692,10 @@ interface ReviewRulingInput {
   readonly decidedBy: Exclude<BoardReviewCarryDecidedBy, "human">;
   readonly ruling: BoardReviewCarryRuling;
   readonly note: string | null;
-  readonly stuck: { readonly round: number; readonly findings: ReadonlyArray<BoardReviewStuckFinding> };
+  readonly stuck: {
+    readonly round: number;
+    readonly findings: ReadonlyArray<BoardReviewStuckFinding>;
+  };
   readonly round: number;
 }
 
@@ -726,7 +729,10 @@ const reviewRulingDecision = (input: ReviewRulingInput): BoardCardDecisionInput 
     : boardReviewDecisionEntry({
         question: `Review round ${input.stuck.round} was stuck. How should it be resolved?`,
         decision: `${input.ruling === "fix" ? "Fix it" : "Not issues (dismissed)"}, round ${input.round}: ${listed}`,
-        reason: note.length > 0 ? `An agent ruled, asked by a human: ${note}` : "An agent ruled, asked by a human.",
+        reason:
+          note.length > 0
+            ? `An agent ruled, asked by a human: ${note}`
+            : "An agent ruled, asked by a human.",
         flag: "important",
       });
 };
