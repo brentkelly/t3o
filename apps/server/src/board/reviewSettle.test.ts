@@ -187,7 +187,7 @@ it.effect("a deadlocked round gets the adjudicator's Fix it on the tick, with no
       ) as { detail?: string } | undefined;
       assert.strictEqual(
         note?.detail,
-        "Triage and the adjudicator still disagreed on 1 finding in round 1; the adjudicator's ruling stands, so they are fixed in round 2.",
+        "Triage and the adjudicator still disagreed on 1 finding in round 1; the adjudicator's ruling stands, so it is fixed in round 2.",
       );
       const decisions = sent.find((c) => c.type === "board.card.record-decisions") as
         | {

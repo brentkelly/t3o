@@ -704,7 +704,7 @@ const reviewRulingNote = (input: ReviewRulingInput): string => {
   const n = input.stuck.findings.length;
   const findings = `${n} finding${n === 1 ? "" : "s"}`;
   if (input.decidedBy === "adjudicator") {
-    return `Triage and the adjudicator still disagreed on ${findings} in round ${input.stuck.round}; the adjudicator's ruling stands, so they are fixed in round ${input.round}.`;
+    return `Triage and the adjudicator still disagreed on ${findings} in round ${input.stuck.round}; the adjudicator's ruling stands, so ${n === 1 ? "it is" : "they are"} fixed in round ${input.round}.`;
   }
   const note = input.note?.trim() ?? "";
   const ruled =

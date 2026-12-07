@@ -37,7 +37,7 @@ import {
   type SupervisorReactorShape,
 } from "../../../board/supervisorReactor.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
-import { boardPlanSizeWarnings, boardHandlers } from "./handlers.ts";
+import { boardPlanSizeWarnings, boardHandlers, boardTurnRequestedSince } from "./handlers.ts";
 import { BoardToolkit } from "./tools.ts";
 import { projectBoardEvent, type BoardReadModel } from "../../../board/projector.ts";
 import {
@@ -4074,4 +4074,14 @@ it("board_propose_plans names a too-big size's dimension, worker and the largest
       "Plan 'split': no single worker has 18 cores, 16 GiB RAM and 45 GB disk together. Size it to fit one worker.",
     ],
   );
+});
+
+it("T3O-151: a finished step's thread rules only from a turn requested after its completions, failing closed", () => {
+  const done = ["2026-12-07T01:00:00.000Z", "2026-12-07T02:00:00.000Z"];
+  assert.isTrue(boardTurnRequestedSince("2026-12-07T02:00:01.000Z", done));
+  assert.isFalse(boardTurnRequestedSince("2026-12-07T01:30:00.000Z", done));
+  assert.isFalse(boardTurnRequestedSince(null, done));
+  // An unparseable stamp on either side refuses rather than allows.
+  assert.isFalse(boardTurnRequestedSince("not a date", done));
+  assert.isFalse(boardTurnRequestedSince("2026-12-07T03:00:00.000Z", [...done, "garbage"]));
 });

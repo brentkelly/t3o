@@ -227,6 +227,17 @@ const boardCardCapacityFor = (board: BoardState, card: BoardCard) => {
 const SIZE_UNITS = { cpu: "cores", ram: "GiB", disk: "GB" } as const;
 const SIZE_NAMES = { cpu: "CPU", ram: "RAM", disk: "Disk" } as const;
 
+/** T3o: whether a thread's latest turn was requested after every one of its step completions
+    (T3O-151). Fails closed: a missing or unparseable stamp on either side counts as not since. */
+export function boardTurnRequestedSince(
+  turnRequestedAt: string | null,
+  completedAt: ReadonlyArray<string>,
+): boolean {
+  if (turnRequestedAt === null) return false;
+  const requested = Date.parse(turnRequestedAt);
+  return completedAt.every((at) => requested > Date.parse(at));
+}
+
 /**
  * T3o: a planned size no worker the card could run on can take whole: per dimension too big for
  * the largest worker, naming it and the largest size that fits (T3O-86), or else a plan whose
@@ -1455,14 +1466,15 @@ const rawBoardHandlers = {
       };
     }
     const replaced = supersedes || repairs;
-    const recordedNew = existing === undefined || replaced;
     // T3o: the adjudicator's calls that used to reach a human go on the decision log, written
-    // once when the completion first lands; a failure never fails the recorded completion.
+    // once when a readable success first lands; a failure never fails the recorded completion.
+    const firstReadableSuccess = existing?.outcome !== "succeeded" || repairs;
     if (
       disagreements === "adjudicator" &&
       input.outcome === "succeeded" &&
       recordable &&
-      recordedNew
+      (existing === undefined || replaced) &&
+      firstReadableSuccess
     ) {
       yield* logAdjudicationDecisions(deps, { card, stepId, payload, board });
     }
@@ -2670,17 +2682,14 @@ const resolveStuckReview = Effect.fn("BoardToolkit.resolveStuckReview")(function
   }
   // A finished step's thread keeps its turn after board_complete_step returns, so it may rule
   // only from a turn requested after its last completion on this card: one a human sent it.
-  const lastCompletedAt = boardCardStepCompletions(board, card.id)
+  const completedAt = boardCardStepCompletions(board, card.id)
     .filter((completion) => completion.threadId === caller)
-    .reduce<number | null>(
-      (latest, completion) => Math.max(latest ?? 0, Date.parse(completion.completedAt)),
-      null,
-    );
-  if (lastCompletedAt !== null) {
+    .map((completion) => completion.completedAt);
+  if (completedAt.length > 0) {
     const state = yield* deps.threads.threadState(caller).pipe(Effect.orElseSucceed(() => null));
     const requestedAt =
       state !== null && state !== UNKNOWN_THREAD_STATE ? (state.turnRequestedAt ?? null) : null;
-    if (requestedAt === null || Date.parse(requestedAt) <= lastCompletedAt) {
+    if (!boardTurnRequestedSince(requestedAt, completedAt)) {
       return yield* new BoardToolError({
         code: "rejected",
         message:
