@@ -11,10 +11,12 @@ import {
   type BoardCardReviewOverrides,
   type BoardCardStepState,
   type BoardStepCompletion,
+  ThreadId,
 } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
+import { aliveThread } from "./threadGateway.testkit.ts";
 import {
   NOW,
   codexStep,
@@ -212,6 +214,51 @@ it.effect("a deadlocked round gets the adjudicator's Fix it on the tick, with no
     }),
   ),
 );
+
+it.effect("the round's final completion settles the deadlock on the event, with no tick", () => {
+  const stuck = deadlocked(1);
+  const last = stuck.at(-1)!;
+  const initial = board({});
+  return withGovernor(
+    {
+      ...initial,
+      board: {
+        ...initial.board,
+        stepStates: [
+          {
+            ...settled("readjudicate@1"),
+            status: "running" as const,
+            threadId: ThreadId.make("thread-readjudicate"),
+          },
+        ],
+        stepCompletions: stuck.slice(0, -1),
+      },
+      // A live thread, so boot reconcile leaves the step to the completion event.
+      initialShells: new Map([["thread-readjudicate", aliveThread("thread-readjudicate")]]),
+    },
+    ({ reactor, board: read, commands, pumpDomain }) =>
+      Effect.gen(function* () {
+        // Boot finishes first, so only the completion's event can settle the deadlock.
+        yield* reactor.drain;
+        assert.isFalse((yield* commands).some((c) => c.type === "board.card.set-review-carry"));
+        yield* pumpDomain({
+          type: "board.card-step-completed",
+          sequence: 10,
+          payload: { cardId, completion: last },
+        } as unknown as HarnessEvent);
+        yield* reactor.drain;
+        const carry = (yield* commands).find((c) => c.type === "board.card.set-review-carry") as
+          | { carry?: { round: number; entry: { decidedBy?: string } } }
+          | undefined;
+        assert.strictEqual(carry?.carry?.round, 2);
+        assert.strictEqual(carry?.carry?.entry.decidedBy, "adjudicator");
+        assert.strictEqual(
+          cardOf(yield* read).reviewOverrides?.carriedFindings["2"]?.decidedBy,
+          "adjudicator",
+        );
+      }),
+  );
+});
 
 it.effect("with A human settling disagreements, the deadlock stays stuck", () =>
   withGovernor(board({ disagreements: "human" }), ({ reactor, board: read, commands }) =>
