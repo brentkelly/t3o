@@ -177,7 +177,8 @@ describe("DesktopPreReadyPlatform", () => {
               : [],
           );
           assert.include(
-            files.get("/xdg/com.t3tools.T3Code/open-url"),
+            // T3o: fork identity expectation (T3O-71).
+            files.get("/xdg/com.brentkelly.t3o/open-url"),
             "app='/Applications/T3-Code-x86_64.AppImage'",
           );
         }),

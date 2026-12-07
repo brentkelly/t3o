@@ -336,7 +336,7 @@ describe("DesktopLinuxUrlHandler (T3o)", () => {
       assert.equal(recorded.files.length, 1);
       assert.notInclude(recorded.files[0]?.content, "MimeType=");
       assert.include(recorded.files[0]?.content, "NoDisplay=true");
-      assert.equal(recorded.copies.length, 1);
+      assert.equal(recorded.icons.length, 1);
       assert.deepEqual(recorded.commands, []);
     }).pipe(
       Effect.ensuring(
