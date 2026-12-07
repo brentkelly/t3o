@@ -38,9 +38,10 @@ export function assertClaudeIdleResumeOutput(
       turn.turnTokenUsage?.outputTokens,
       turn.turnTokenUsage?.otherUsage,
     ]),
+    // T3o: the fork's otherUsage also splits out cache tokens.
     [
       [7, { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, cacheCreationTokens: 0 }],
-      [7, undefined],
+      [7, { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, cacheCreationTokens: 0 }],
     ],
   );
 }

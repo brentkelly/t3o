@@ -3177,6 +3177,7 @@ it.effect("reads the card-thread filter on a file database", () =>
     const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3o-card-filter-" });
     const layerFile = ProjectionStore.layer.pipe(
       Layer.provideMerge(SqlitePersistence.layerFromPath(path.join(directory, "state.sqlite"))),
+      Layer.provide(NodeCrypto.layerDigest),
       Layer.provide(NodeServices.layer),
     );
 

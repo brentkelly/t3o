@@ -1410,9 +1410,9 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       const pullRequest = yield* manager.branchPullRequest({ cwd: repoDir, branch });
 
       expect(pullRequest?.number).toBe(285);
-      expect(cloneUrlLookups(providerCalls)).toEqual([
-        { operation: "getRepositoryCloneUrls", repository: "brentkelly/t3code-orchestrator" },
-      ]);
+      // Since v0.1.14 upstream accepts a same-repository PR listed from the checkout's own
+      // repository, so a rename alone never reaches the forge.
+      expect(cloneUrlLookups(providerCalls)).toEqual([]);
     }),
   );
 
@@ -1447,10 +1447,11 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         readonly found: boolean;
       }> = [
         {
+          // Upstream's same-repository match accepts it before the forge is asked (v0.1.14).
           name: "forge names another repository",
           pr: renamedRepositoryPr(branch, 1),
           forge: forgeNames("brentkelly/something-else"),
-          found: false,
+          found: true,
         },
         {
           name: "cross-repository PR",
@@ -1492,15 +1493,17 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
     Effect.gen(function* () {
       const branch = "board/rename-cache";
       const repoDir = yield* renamedRepositoryCheckout(branch);
+      // A transfer to another owner: upstream's same-repository match rejects the owner, so the
+      // forge is asked.
+      const transferred = (number: number, nameWithOwner: string) =>
+        renamedRepositoryPr(branch, number, {
+          url: `https://github.com/${nameWithOwner}/pull/${number}`,
+          headRepositoryNameWithOwner: nameWithOwner,
+          headRepositoryOwnerLogin: "mesh",
+        });
       const scenario: FakeProviderScenario = {
-        prListOtherwise: [
-          renamedRepositoryPr(branch, 11),
-          renamedRepositoryPr(branch, 12, {
-            url: "https://github.com/brentkelly/other/pull/12",
-            headRepositoryNameWithOwner: "brentkelly/other",
-          }),
-        ],
-        repositoryCloneUrls: forgeNames("brentkelly/t3o"),
+        prListOtherwise: [transferred(11, "mesh/t3o"), transferred(12, "mesh/other")],
+        repositoryCloneUrls: forgeNames("mesh/t3o"),
       };
       const { manager, providerCalls } = yield* makeManager({ providerScenario: scenario });
 
@@ -1511,7 +1514,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       expect(cloneUrlLookups(providerCalls)).toHaveLength(1);
 
       const failing: FakeProviderScenario = {
-        prListOtherwise: [renamedRepositoryPr(branch, 11)],
+        prListOtherwise: [transferred(11, "mesh/t3o")],
         repositoryCloneUrls: {},
       };
       const { manager: failingManager, providerCalls: failingCalls } = yield* makeManager({
