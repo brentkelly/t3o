@@ -1150,7 +1150,7 @@ it.layer(makeLayer("t3o-board-mcp-test-"))("board mcp toolkit", (it) => {
           resolveStuckReview: { ruling: "dismiss", note: "the owner says it is fine" },
         })
         .pipe(withScope(own.ownThread));
-      assert.strictEqual(result.reviewRound, 2);
+      assert.strictEqual("reviewRound" in result ? result.reviewRound : null, 2);
       assert.deepStrictEqual(reviewRulings, [
         {
           cardId: own.ownCard,

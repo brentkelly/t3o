@@ -459,7 +459,12 @@ const stuckBoard = () => ({
     stepCompletions: stuckRound,
     nextCardNumberByProject: {},
   },
-  settings: settings(),
+  // T3O-151: these are a human's rulings; the adjudicator would otherwise settle the deadlock.
+  settings: settingsWith({
+    building: [codexStep],
+    globalMaxConcurrent: 3,
+    review: { disagreements: "human" },
+  }),
 });
 
 it.effect("T3O-51: a plain request on a stuck loop is refused and writes nothing", () =>
