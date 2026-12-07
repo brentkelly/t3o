@@ -19,6 +19,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
@@ -936,6 +937,47 @@ it.effect("a re-delivered planning success fires an approval the first delivery 
       }));
       yield* h.pumpDomain(stepCompleted(cardId, "succeeded", 4, "planning"));
       assert.strictEqual(children(yield* h.board, "deferred-redelivered").length, 2);
+    }),
+  ),
+);
+
+// T3O-150: a step parked by its own `blocked` report is left parked at its turn end, but a review
+// policy that turn held back is still delivered there.
+it.effect("Unattended turned on mid-turn reaches a step that then parked itself blocked", () =>
+  withGovernor(fixture("blocked-handover"), (h) =>
+    Effect.gen(function* () {
+      const id = BoardCardId.make("blocked-handover");
+      yield* h.pumpDomain(cardMoved(planningCard("blocked-handover"), "sprint", "planning", 1));
+      yield* h.pumpDomain(reviewStarted(boardCardStepState(yield* h.board, id)!, 2, false));
+      const running = boardCardStepState(yield* h.board, id)!;
+      const threadId = running.threadId!;
+      yield* setShell(h, threadId, aliveThread(threadId));
+      const before = sends(yield* h.commands).length;
+
+      const card = (yield* h.board).cards.find((candidate) => candidate.id === id)!;
+      yield* h.pumpDomain(
+        cardUpdated({ ...card, planReview: { enabled: true, rounds: 2, unattended: true } }, 4),
+      );
+      assert.strictEqual(sends(yield* h.commands).length, before, "mid-turn: held");
+
+      yield* h.pumpDomain(
+        stepCompleted(id, "blocked", 5, "planning", {
+          threadId: ThreadId.make(threadId),
+          completedAt: DateTime.formatIso(
+            DateTime.add(DateTime.makeUnsafe(running.startedAt!), { seconds: 1 }),
+          ),
+        }),
+      );
+      assert.strictEqual(boardCardStepState(yield* h.board, id)?.status, "awaiting-input");
+
+      yield* setShell(h, threadId, fakeThreadState(threadId));
+      yield* h.pumpRuntime(turnCompleted(ThreadId.make(threadId), "turn-1"));
+      const after = sends(yield* h.commands);
+      assert.strictEqual(after.length, before + 1);
+      assert.include(after.at(-1)?.text, "The review is now unattended");
+      const state = boardCardStepState(yield* h.board, id)!;
+      assert.strictEqual(state.status, "running");
+      assert.include(state.planReviewPolicySent ?? "", "unattended=true");
     }),
   ),
 );

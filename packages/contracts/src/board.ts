@@ -3877,8 +3877,8 @@ export function boardStallIsWaiting(
   return reason === "usage-limit" || reason === "waiting-retry";
 }
 
-/** A card's proposed plans in `ordinal` order. A split child owns no plan row, so
-    "does this card have a plan?" is `isBoardCardPlanned`, not this length. */
+/** A card's proposed plans in `ordinal` order. A split child owns a copy of its plan;
+    "does this card have a plan?" is `isBoardCardPlanned`. */
 export function boardCardPlans(board: BoardState, cardId: BoardCardId): ReadonlyArray<BoardPlan> {
   // `filter` already copied, so the in-place sort is safe — and Hermes (mobile)
   // has no `Array#toSorted`.
@@ -10389,9 +10389,8 @@ export const BoardCardDetail = Schema.Struct({
   parentMergeStrategy: Schema.NullOr(BoardMergeStrategy).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
-  /** `plans.length > 0`, and only one input to the Build human-in-the-loop default: a
-      sub-board child owns no plan row yet takes `humanInLoopWithPlan`. Ask
-      `boardBuildHumanInLoop`. Decodes to false on older payloads. */
+  /** Whether the card counts as planned, as `isBoardCardPlanned` reads it; the card detail
+      passes it to `boardBuildHumanInLoop` as `hasPlan`. Decodes to false on older payloads. */
   hasPlan: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Proposed plans with bodies in ordinal order; bodies live only in `board_plans`.
       Decodes to `[]` on older payloads. */

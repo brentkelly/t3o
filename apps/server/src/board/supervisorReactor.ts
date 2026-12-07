@@ -11014,7 +11014,7 @@ const make = Effect.gen(function* () {
         entry.outcome === "blocked" &&
         entry.threadId !== null &&
         entry.threadId === state.threadId &&
-        (since === null || entry.completedAt > since),
+        (since === null || isAfter(entry.completedAt, since)),
     );
   };
 
@@ -12577,7 +12577,7 @@ const make = Effect.gen(function* () {
   /**
    * The stance a live step should hold over the one it froze at entry, or null. An unattended
    * planning run stays unattended whatever the card's toggle says; a build follows the card's
-   * explicit toggle, and with none stays unattended under Auto-build.
+   * explicit toggle, and with none keeps its entry stance.
    */
   const stanceOverride = (
     board: BoardState,
@@ -12605,10 +12605,9 @@ const make = Effect.gen(function* () {
       );
       return card.humanInLoop ?? resolveHumanInLoop(board, settings, card, exec);
     }
-    // An explicit toggle wins over Auto-build (T3O-150). Auto-build switched mid-build sends
-    // no retune, so an untoggled card keeps the stance it entered Building with.
-    if (role === "build" && card.humanInLoop === null && automationIn(board, card).autoBuild.value)
-      return false;
+    // A build follows the card's explicit toggle, which wins over Auto-build (T3O-150). An
+    // untoggled card keeps the stance it entered Building with, Auto-build included: switching
+    // Auto-build mid-build retunes nothing, live or at boot.
     return card.humanInLoop;
   };
 

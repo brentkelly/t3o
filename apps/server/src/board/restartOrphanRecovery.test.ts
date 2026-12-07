@@ -181,3 +181,35 @@ it.effect("boot: an errored session with the ladder spent still stalls and frees
       }),
   ),
 );
+
+// T3O-150: an untoggled card keeps the stance it entered Building with. Auto-build switched on
+// mid-build retunes nothing live, so boot must not flip it either.
+it.effect("boot: Auto-build turned on mid-build leaves an untoggled card's stance alone", () =>
+  withGovernor(
+    {
+      board: {
+        ...boardWithStep(runningStep({ humanInLoop: true })),
+        cards: [
+          makeBoardCard({
+            id: String(cardId),
+            stage: "building",
+            orderKey: "m",
+            worktree: readyWorktree(String(cardId)),
+            autoBuildSetting: true,
+          }),
+        ],
+      },
+      settings: settingsWith({ building: [codexStep], globalMaxConcurrent: 3 }),
+      initialShells: shells(aliveThreadShell(String(threadId))),
+    },
+    ({ board, commands, reactor }) =>
+      Effect.gen(function* () {
+        yield* reactor.drain;
+        assert.isNull((yield* board).cards[0]?.humanInLoop ?? null);
+        assert.isTrue(boardCardStepState(yield* board, cardId)?.humanInLoop);
+        assert.isFalse(
+          (yield* commands).some((command) => command.type === "board.card.retune-step"),
+        );
+      }),
+  ),
+);

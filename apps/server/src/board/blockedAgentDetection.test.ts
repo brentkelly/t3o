@@ -588,6 +588,42 @@ it.effect("a human turn on a blocked park resumes it; its ending is free, the ne
   ),
 );
 
+it.effect.each([
+  ["another thread", "other", 1_000],
+  ["no thread", null, 1_000],
+  ["before the run started", "own", -1_000],
+] as const)(
+  "a blocked park whose report came from %s is still recovered at turn end",
+  ([label, from, offset]) => {
+    const id = `blocked-stale-${label.replaceAll(" ", "-")}`;
+    return withGovernor(unattendedBuild(id), (h) =>
+      Effect.gen(function* () {
+        yield* h.pumpDomain(movedToBuilding(buildingCard(id, "m"), 1));
+        const started = boardCardStepState(yield* h.board, BoardCardId.make(id))!;
+        const threadId = started.threadId!;
+        const reporter =
+          from === "own"
+            ? threadId
+            : from === "other"
+              ? ThreadId.make("thread-elsewhere")
+              : undefined;
+        yield* h.pumpDomain(
+          stepCompleted(BoardCardId.make(id), "blocked", 2, undefined, {
+            ...(reporter === undefined ? {} : { threadId: reporter }),
+            completedAt: isoAfter(started.startedAt!, offset),
+          }),
+        );
+        assert.strictEqual(
+          boardCardStepState(yield* h.board, BoardCardId.make(id))?.status,
+          "awaiting-input",
+        );
+        yield* h.pumpRuntime(turnCompleted(threadId));
+        assert.strictEqual(recoveriesOf(yield* h.commands), 1);
+      }),
+    );
+  },
+);
+
 it.effect("re-entering the turn-end handler while already parked changes nothing", () => {
   const messages = new Map<string, string>();
   return withGovernor(planningBoard("idempotent", messages), ({ pumpDomain, pumpRuntime, board }) =>
