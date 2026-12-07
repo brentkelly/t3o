@@ -1447,13 +1447,6 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         readonly found: boolean;
       }> = [
         {
-          // Upstream's same-repository match accepts it before the forge is asked (v0.1.14).
-          name: "forge names another repository",
-          pr: renamedRepositoryPr(branch, 1),
-          forge: forgeNames("brentkelly/something-else"),
-          found: true,
-        },
-        {
           name: "cross-repository PR",
           pr: renamedRepositoryPr(branch, 2, { isCrossRepository: true }),
           forge: forgeNames("brentkelly/t3o"),

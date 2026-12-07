@@ -927,14 +927,14 @@ it.layer(makeBoardStackTestLayer("t3o-thread-gateway-contract-"))(
     );
 
     // Candidacy is re-checked at dispatch, so a thread that stopped being a
-    // candidate since — here, snoozed — is refused.
+    // candidate since — here, pinned — is refused.
     it.effect("an automatic settle refuses a thread that is no longer a candidate", () =>
       Effect.gen(function* () {
         const threadId = yield* createIdleThread("pinned");
         const threads = yield* LocalThreadGateway;
         const engine = yield* boardStackEngine;
         assert.isTrue((yield* threads.threadState(threadId))!.autoSettleCandidate);
-        // Pinned, not snoozed: since v0.1.14 a snoozed thread still settles automatically (#46857).
+        // Pinned, not snoozed: since v0.1.14 a snoozed thread still settles automatically.
         yield* engine.dispatch({
           type: "thread.pin",
           commandId: CommandId.make("cmd-contract-pin"),

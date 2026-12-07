@@ -2954,6 +2954,33 @@ layer("GitHubPullRequestApi.layer", (it) => {
       }),
   );
 
+  // T3o (T3O-8): a failure that is not a scope refusal surfaces instead of reading again without checks.
+  it.effect("fails a missing pull ref beside a failed check rollup, in GitHub's words", () =>
+    Effect.gen(function* () {
+      const failedChecks = {
+        type: "INTERNAL",
+        message: "Something went wrong while executing your query.",
+        path: ["repository", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup"],
+      };
+      mockedExecute.mockReturnValueOnce(
+        Effect.succeed(
+          output(encodeJson({ ...unresolvedCore, errors: [unresolvedPullRef, failedChecks] })),
+        ),
+      );
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      const error = yield* Effect.flip(cli.getPullRequestDetail(pullRequestInput));
+      expect(error).toMatchObject({
+        _tag: "GitHubApiResponseError",
+        status: 200,
+        githubErrors: [
+          "Could not resolve head ref 'refs/pull/7/head'. (at repository.pullRequest.baseRef.compare)",
+          "Something went wrong while executing your query. (at repository.pullRequest.commits.nodes.0.commit.statusCheckRollup)",
+        ],
+      });
+      expect(mockedExecute).toHaveBeenCalledOnce();
+    }),
+  );
+
   it.effect.each([false, true])(
     "continues after the core check page without reading it twice (reviewer refusal: %s)",
     (refused) =>
