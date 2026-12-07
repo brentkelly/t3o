@@ -8,7 +8,10 @@ import {
   boardCardAutoMergeArmed,
   boardCardInheritedDependsOn,
   boardCardMergeStayCounts,
+  boardCardStepCompletions,
   boardCardStepThisStay,
+  boardReviewAutoSettleable,
+  boardReviewStuckState,
   boardNextStageId,
   boardProjectStageConfig,
   boardStageBeforeBuild,
@@ -19,6 +22,7 @@ import {
   isBoardCardPullRequestTerminal,
   isBoardMergeStageExecution,
   isBoardPlanReviewRunning,
+  isBoardReviewStageExecution,
   isBoardTerminalStepStatus,
   isLiveBoardCardThreadLink,
   resolveBoardCardAutomation,
@@ -148,6 +152,8 @@ export function boardGateDue(input: BoardGateInput): BoardGateDue {
   const role = effectiveBoardStageRole(stage);
   // A group merges its own branch once its children are in, so only the merge gates read groups.
   if (role === "merge") return boardMergeGateDue(input, index);
+  // A group's review runs on its integration branch, so a stuck group settles like a card.
+  if (role === "review") return boardReviewSettleGateDue(input, index);
   if (card.group !== null) return null;
   const before = boardStageBeforeBuild(board);
   if (role !== "plan" && card.stage !== before?.stageId) return null;
@@ -212,6 +218,37 @@ export function boardGateDue(input: BoardGateInput): BoardGateDue {
     cards: board.cards,
   });
   return unmet.length === 0 ? { gate: "build" } : null;
+}
+
+/**
+ * The review-settle gate (T3O-151): a review loop stuck on a second-pass deadlock, on a board
+ * whose adjudicator settles disagreements, gets the adjudicator's Fix it with no human. Cheapest
+ * checks first, since the tick asks this of every card in review.
+ */
+function boardReviewSettleGateDue(input: BoardGateInput, index: BoardGateIndex): BoardGateDue {
+  const { board, card, settings } = input;
+  const execution = resolveBoardStageExecution(
+    settings,
+    card.stage,
+    boardProjectStageConfig(board, card.projectId),
+  );
+  if (!isBoardReviewStageExecution(execution) || execution.disagreements !== "adjudicator") {
+    return null;
+  }
+  const step = index.stepByCard.get(String(card.id)) ?? null;
+  if (step !== null && !isBoardTerminalStepStatus(step.status)) return null;
+  const stuck = boardReviewStuckState({
+    completions: boardCardStepCompletions(board, card.id),
+    overrides: card.reviewOverrides,
+  });
+  if (stuck === null) return null;
+  return boardReviewAutoSettleable({
+    stuck,
+    overrides: card.reviewOverrides,
+    rounds: execution.rounds,
+  })
+    ? { gate: "review-settle" }
+    : null;
 }
 
 /** Whether this card's merge runs itself: its own toggle, its group's, or the board-wide setting. */

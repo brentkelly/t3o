@@ -885,10 +885,17 @@ const BOARD_REVIEW_CARRY_RULINGS = ["fix", "dismiss"] as const;
 export const BoardReviewCarryRuling = Schema.Literals(BOARD_REVIEW_CARRY_RULINGS);
 export type BoardReviewCarryRuling = typeof BoardReviewCarryRuling.Type;
 
+/** Who ruled a carry: a human's button, the adjudicator's automatic settle, or an agent a
+    human asked. Absent reads as human, so older carries decode unchanged. */
+const BOARD_REVIEW_CARRY_DECIDERS = ["human", "adjudicator", "agent"] as const;
+export const BoardReviewCarryDecidedBy = Schema.Literals(BOARD_REVIEW_CARRY_DECIDERS);
+export type BoardReviewCarryDecidedBy = typeof BoardReviewCarryDecidedBy.Type;
+
 export const BoardReviewCarry = Schema.Struct({
   ruling: BoardReviewCarryRuling,
   findings: Schema.Array(BoardReviewCarriedFinding),
   note: Schema.NullOr(Schema.String.check(Schema.isMaxLength(2000))),
+  decidedBy: Schema.optional(BoardReviewCarryDecidedBy),
 });
 export type BoardReviewCarry = typeof BoardReviewCarry.Type;
 
@@ -2346,6 +2353,8 @@ export const BOARD_GATES = [
   "split-sign-off",
   "split",
   "build",
+  // T3o: the adjudicator's automatic Fix it on a deadlocked review round (T3O-151).
+  "review-settle",
   // T3o: the merge gates, last (T3O-116).
   "merged-done",
   "merge",
@@ -11548,6 +11557,8 @@ export function boardBuildStepPayloadDefect(payload: string | null): string | nu
     carried in. `carried` marks the second. */
 export interface BoardReviewRoundFinding extends BoardReviewFinding {
   readonly carried: boolean;
+  /** Who ordered a carried finding fixed; absent on the reviewer's own findings. */
+  readonly carriedBy?: BoardReviewCarryDecidedBy;
 }
 
 /** One finding a follow-up pass is asked about, with what triage and
@@ -11579,6 +11590,11 @@ export interface BoardReviewStuckFinding {
   readonly rulingNote: string;
   /** The round the finding was first raised in, for a carried finding. */
   readonly carriedFrom: number | null;
+  /** Who ordered a carried finding fixed; null for the reviewer's own finding. */
+  readonly carriedBy?: BoardReviewCarryDecidedBy | null;
+  /** A second-pass deadlock: overruled, re-triaged, re-adjudicated, and the re-adjudication
+      still went against triage. The only stuck shape the board settles by itself (T3O-151). */
+  readonly deadlock?: boolean;
 }
 
 /** What one round of the loop says — the ONE definition of the
@@ -11654,6 +11670,25 @@ export function boardReviewCarriedFixFindings(
   return carry?.ruling === "fix" ? carry.findings : [];
 }
 
+/** Who ordered this round's carried fixes; human when no one recorded it. */
+export function boardReviewCarryDecidedBy(
+  carriedFindings: Readonly<Record<string, BoardReviewCarry>>,
+  round: number,
+): BoardReviewCarryDecidedBy {
+  return carriedFindings[String(round)]?.decidedBy ?? "human";
+}
+
+/** The ids of this round's carried fixes the adjudicator ordered (T3O-151): the only carried
+    findings triage may reject and the adjudicator may rule `rejection-justified`. */
+function boardReviewAdjudicatorCarriedIds(
+  carriedFindings: Readonly<Record<string, BoardReviewCarry>>,
+  round: number,
+): ReadonlySet<string> {
+  return boardReviewCarryDecidedBy(carriedFindings, round) === "adjudicator"
+    ? new Set(boardReviewCarriedFixFindings(carriedFindings, round).map((f) => f.findingId))
+    : new Set();
+}
+
 /** Every finding a human ruled not an issue at or before this round,
     with the latest ruling per finding winning — a later Fix it on the same
     finding takes it off this list. */
@@ -11684,7 +11719,10 @@ export function boardReviewDismissals(
     .map((item) => ({ ...item.entry, round: item.round }));
 }
 
-function carriedAsRoundFinding(entry: BoardReviewCarriedFinding): BoardReviewRoundFinding {
+function carriedAsRoundFinding(
+  entry: BoardReviewCarriedFinding,
+  carriedBy: BoardReviewCarryDecidedBy,
+): BoardReviewRoundFinding {
   return {
     id: entry.findingId,
     severity: entry.severity,
@@ -11693,6 +11731,7 @@ function carriedAsRoundFinding(entry: BoardReviewCarriedFinding): BoardReviewRou
     title: entry.title,
     detail: entry.detail,
     carried: true,
+    carriedBy,
   };
 }
 
@@ -11735,8 +11774,9 @@ function boardReviewRoundVerdicts(input: {
   );
   if (Option.isNone(reviewPayload)) return { kind: "unreadable", stepId: reviewStep.stepId };
 
-  const carried = boardReviewCarriedFixFindings(input.carriedFindings, round).map(
-    carriedAsRoundFinding,
+  const carriedBy = boardReviewCarryDecidedBy(input.carriedFindings, round);
+  const carried = boardReviewCarriedFixFindings(input.carriedFindings, round).map((entry) =>
+    carriedAsRoundFinding(entry, carriedBy),
   );
   const carriedIds = new Set(carried.map((finding) => finding.id));
   const findings: ReadonlyArray<BoardReviewRoundFinding> = [
@@ -12070,16 +12110,26 @@ export function boardReviewRoundResolution(input: {
     const verdict = latestVerdict(finding.id)?.verdict ?? null;
     const isOverruled = fold.overruled.includes(finding);
     let isStuck = false;
+    let deadlock = false;
     if (isOverruled) {
       const redisposition = redispositions.get(finding.id);
       if (redisposition === undefined || redisposition.action === "escalated") isStuck = true;
       else if (!reverdicts.has(finding.id)) isStuck = true;
-      else if (verdict !== "fix-upheld" && verdict !== "rejection-justified") isStuck = true;
+      else if (verdict !== "fix-upheld" && verdict !== "rejection-justified") {
+        isStuck = true;
+        deadlock = verdict !== "escalated";
+      }
     }
     if (verdict === "escalated") isStuck = true;
-    // A human ordered a carried finding fixed: anything short of an upheld fix
-    // is still the same dispute.
-    if (finding.carried && !(action === "fixed" && verdict === "fix-upheld")) isStuck = true;
+    // A carried finding settles only on an upheld fix; one the adjudicator ordered may also
+    // settle on a justified rejection (it proved impossible). Anything else is the same dispute.
+    if (
+      finding.carried &&
+      !(action === "fixed" && verdict === "fix-upheld") &&
+      !(finding.carriedBy === "adjudicator" && action === "rejected" && verdict === "rejection-justified")
+    ) {
+      isStuck = true;
+    }
     if (!isStuck) continue;
     const origin = finding.carried ? boardReviewCarriedOrigin(finding.id) : null;
     const disposition = redispositions.get(finding.id) ?? fold.dispositions.get(finding.id);
@@ -12097,6 +12147,8 @@ export function boardReviewRoundResolution(input: {
       rulingVerdict: ruling?.verdict ?? null,
       rulingNote: ruling?.note ?? "",
       carriedFrom: origin?.round ?? null,
+      carriedBy: finding.carried ? (finding.carriedBy ?? "human") : null,
+      deadlock: deadlock && !finding.carried,
     });
   }
   const fixedFindings = findings.filter((finding) => latestAction(finding.id) === "fixed");
@@ -12149,6 +12201,25 @@ export function boardReviewRoundResolution(input: {
   return { kind: "continue" };
 }
 
+/** Who ordered carried findings fixed, as the start of an agent-facing sentence. */
+export function boardReviewCarryOrderedText(
+  decidedBy: BoardReviewCarryDecidedBy,
+  ids: string,
+): string {
+  switch (decidedBy) {
+    case "adjudicator":
+      return `The adjudicator ruled ${ids} must be fixed`;
+    case "agent":
+      return `An agent, asked by a human, ordered ${ids} fixed`;
+    case "human":
+      return `A human ordered ${ids} fixed`;
+  }
+}
+
+/** Why an `escalated` verdict is refused on a board whose adjudicator settles disagreements. */
+export const BOARD_REVIEW_ESCALATION_DELEGATED_REFUSAL =
+  "The owner has delegated disagreements to you: `escalated` is not available on this board. Rule rejection-justified or rejection-unjustified and complete the step again.";
+
 /**
  * Asked only by the completion handler, after `boardStepPayloadDefect` passed; never by the
  * decider's repair or Reopen paths, which judge records written before these rules.
@@ -12160,6 +12231,8 @@ export function boardReviewCompletionDefect(input: {
   readonly completions: ReadonlyArray<BoardStepCompletion>;
   readonly carriedFindings: Readonly<Record<string, BoardReviewCarry>>;
   readonly roundModes?: Readonly<Record<string, BoardReviewRoundMode>>;
+  /** The review stage's resolved `disagreements`; absent behaves as `human`. */
+  readonly disagreements?: BoardReviewDisagreements;
 }): string | null {
   const parsed = parseReviewStepId(input.stepId);
   if (parsed === null || parsed.phase === "sync") return null;
@@ -12193,6 +12266,9 @@ export function boardReviewCompletionDefect(input: {
   const carriedIds = new Set(
     boardReviewCarriedFixFindings(input.carriedFindings, round).map((f) => f.findingId),
   );
+  const adjudicatorCarried = boardReviewAdjudicatorCarriedIds(input.carriedFindings, round);
+  const ordered = (ids: ReadonlyArray<string>) =>
+    boardReviewCarryOrderedText(boardReviewCarryDecidedBy(input.carriedFindings, round), listIds(ids));
   const missing = (required: Iterable<string>, given: ReadonlySet<string>) =>
     [...required].filter((id) => !given.has(id));
   const listIds = (ids: ReadonlyArray<string>) => ids.map((id) => `'${id}'`).join(", ");
@@ -12230,7 +12306,7 @@ export function boardReviewCompletionDefect(input: {
       (d) => carriedIds.has(d.findingId) && d.action === "rejected" && d.note.trim() === "",
     );
     if (unexplained.length > 0) {
-      return `A human ordered ${listIds(unexplained.map((d) => d.findingId))} fixed: fix them, or reject one only if it genuinely cannot be done, with a note saying why. Complete the step again.`;
+      return `${ordered(unexplained.map((d) => d.findingId))}: fix them, or reject one only if it genuinely cannot be done, with a note saying why. Complete the step again.`;
     }
     return null;
   }
@@ -12241,6 +12317,12 @@ export function boardReviewCompletionDefect(input: {
     return boardReviewRoundModeOf({ roundModes: input.roundModes ?? {} }, round).kind === "settling"
       ? "The payload must say `anotherRound`. This is a settling round, so the value is recorded but has no effect: only critical findings force another round. Complete the step again with it."
       : "The payload must say `anotherRound`: true for another review round, false only if this round raised nothing new beyond points already settled. Complete the step again with it.";
+  }
+  if (
+    input.disagreements === "adjudicator" &&
+    adjudication.verdicts.some((v) => v.verdict === "escalated")
+  ) {
+    return BOARD_REVIEW_ESCALATION_DELEGATED_REFUSAL;
   }
   const given = new Set(adjudication.verdicts.map((v) => v.findingId));
   let required: ReadonlyArray<string> = [...carriedIds];
@@ -12264,16 +12346,18 @@ export function boardReviewCompletionDefect(input: {
   const rejectionRuled = adjudication.verdicts.filter(
     (v) =>
       carriedIds.has(v.findingId) &&
+      !adjudicatorCarried.has(v.findingId) &&
       (v.verdict === "rejection-justified" || v.verdict === "rejection-unjustified"),
   );
   if (rejectionRuled.length > 0) {
-    return `A human ordered ${listIds(rejectionRuled.map((v) => v.findingId))} fixed, so only fix-upheld, fix-incomplete or fix-absent apply to them. Complete the step again.`;
+    return `${ordered(rejectionRuled.map((v) => v.findingId))}, so only fix-upheld, fix-incomplete or fix-absent apply to them. Complete the step again.`;
   }
   const belowBarDefect = boardReviewBelowBarDefect({
     verdicts: adjudication.verdicts,
     review: done.get(reviewStepId("review", round)),
     carriedIds,
     listIds,
+    ordered,
   });
   if (belowBarDefect !== null) return belowBarDefect;
   const escalations = adjudication.verdicts.filter((v) => v.verdict === "escalated");
@@ -12322,6 +12406,7 @@ function boardReviewBelowBarDefect(input: {
   readonly review: BoardStepCompletion | undefined;
   readonly carriedIds: ReadonlySet<string>;
   readonly listIds: (ids: ReadonlyArray<string>) => string;
+  readonly ordered: (ids: ReadonlyArray<string>) => string;
 }): string | null {
   const ruled = input.verdicts.filter((v) => v.belowBar === true);
   if (ruled.length === 0) return null;
@@ -12331,7 +12416,7 @@ function boardReviewBelowBarDefect(input: {
   }
   const carried = ruled.filter((v) => input.carriedIds.has(v.findingId));
   if (carried.length > 0) {
-    return `A human ordered ${input.listIds(carried.map((v) => v.findingId))} fixed, so it cannot be ruled below the bar. Drop \`belowBar\` from those verdicts and complete the step again.`;
+    return `${input.ordered(carried.map((v) => v.findingId))}, so it cannot be ruled below the bar. Drop \`belowBar\` from those verdicts and complete the step again.`;
   }
   const decoded =
     input.review === undefined
@@ -12362,14 +12447,22 @@ function boardReviewBelowBarDefect(input: {
  * finding, and the adjudicator alone escalates one, through its `escalated`
  * verdict. The returned string is agent-facing.
  */
-export function boardReviewBlockedOutcomeRefusal(stepId: string): string | null {
+export function boardReviewBlockedOutcomeRefusal(
+  stepId: string,
+  disagreements: BoardReviewDisagreements = "human",
+): string | null {
+  const delegated = disagreements === "adjudicator";
   switch (parseReviewStepId(stepId)?.phase) {
     case "triage":
     case "retriage":
-      return "Triage never stops for a human. Fix each finding, or reject it with your reasoning, including 'outside this card's brief' or 'needs a product decision'. The adjudicator decides whether a human is needed. Complete failed only if your tooling is broken; failed re-runs the step.";
+      return delegated
+        ? "Triage never stops for a human. Fix each finding, or reject it with your reasoning, including 'outside this card's brief' or 'needs a product decision'. The adjudicator settles every disagreement. Complete failed only if your tooling is broken; failed re-runs the step."
+        : "Triage never stops for a human. Fix each finding, or reject it with your reasoning, including 'outside this card's brief' or 'needs a product decision'. The adjudicator decides whether a human is needed. Complete failed only if your tooling is broken; failed re-runs the step.";
     case "adjudicate":
     case "readjudicate":
-      return "Rule on every finding. If one genuinely needs a human, give it the `escalated` verdict with your reason; never block the step. Complete failed only if your tooling is broken; failed re-runs the step.";
+      return delegated
+        ? "Rule on every finding yourself: the owner has delegated every disagreement to you, so there is no `escalated` verdict and no human to ask. Never block the step. Complete failed only if your tooling is broken; failed re-runs the step."
+        : "Rule on every finding. If one genuinely needs a human, give it the `escalated` verdict with your reason; never block the step. Complete failed only if your tooling is broken; failed re-runs the step.";
     default:
       return null;
   }
@@ -12377,14 +12470,22 @@ export function boardReviewBlockedOutcomeRefusal(stepId: string): string | null 
 
 /** The board's answer to a question a triage or adjudication step raised,
     or null for any other step, whose questions go to a human. */
-export function boardReviewQuestionAnswer(stepId: string): string | null {
+export function boardReviewQuestionAnswer(
+  stepId: string,
+  disagreements: BoardReviewDisagreements = "human",
+): string | null {
+  const delegated = disagreements === "adjudicator";
   switch (parseReviewStepId(stepId)?.phase) {
     case "triage":
     case "retriage":
-      return "No human is available to answer this, and triage never waits for one. Decide it yourself: fix the finding, or reject it with your reasoning (including 'outside this card's brief' or 'needs a product decision'). The adjudicator decides whether a human is needed.";
+      return delegated
+        ? "No human is available to answer this, and triage never waits for one. Decide it yourself: fix the finding, or reject it with your reasoning (including 'outside this card's brief' or 'needs a product decision'). The adjudicator settles every disagreement."
+        : "No human is available to answer this, and triage never waits for one. Decide it yourself: fix the finding, or reject it with your reasoning (including 'outside this card's brief' or 'needs a product decision'). The adjudicator decides whether a human is needed.";
     case "adjudicate":
     case "readjudicate":
-      return "No human is available to answer this. Decide it yourself: rule on the finding, and use the `escalated` verdict with your reason only if it genuinely needs a human.";
+      return delegated
+        ? "No human is available to answer this: the owner has delegated every disagreement to you. Decide it yourself and rule on the finding using your best judgement."
+        : "No human is available to answer this. Decide it yourself: rule on the finding, and use the `escalated` verdict with your reason only if it genuinely needs a human.";
     default:
       return null;
   }
@@ -12614,6 +12715,35 @@ export function boardReviewStuckState(input: {
   };
 }
 
+/**
+ * Whether the board may settle a stuck round itself with an adjudicator-ordered Fix it
+ * (T3O-151). Every stuck finding must be a plain second-pass deadlock; the round must be within
+ * the REQUESTED budget (the last budgeted round settles once, so the fix round may run one past
+ * it); and no human "Advance after this round" may be pending. These are the termination
+ * guarantee: a round above the requested budget, a carried finding or a legacy escalation always
+ * waits for a person.
+ */
+export function boardReviewAutoSettleable(input: {
+  readonly stuck: { readonly round: number; readonly findings: ReadonlyArray<BoardReviewStuckFinding> };
+  readonly overrides: BoardCardReviewOverrides | null;
+  /** The review stage's configured `rounds`. */
+  readonly rounds: number;
+}): boolean {
+  const { stuck, overrides } = input;
+  if (stuck.findings.length === 0) return false;
+  if (overrides?.stopAfterRound != null) return false;
+  const requested = overrides?.rounds ?? input.rounds;
+  if (stuck.round > requested) return false;
+  return stuck.findings.every(
+    (finding) =>
+      finding.deadlock === true &&
+      finding.carriedFrom === null &&
+      (finding.carriedBy ?? null) === null &&
+      finding.rulingVerdict !== null &&
+      BOARD_REVIEW_OVERRULING_VERDICTS.has(finding.rulingVerdict),
+  );
+}
+
 const clipText = (text: string, max: number): string =>
   text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`;
 
@@ -12624,9 +12754,12 @@ export function boardReviewCarryFromStuck(input: {
   readonly findings: ReadonlyArray<BoardReviewStuckFinding>;
   readonly ruling: BoardReviewCarryRuling;
   readonly note: string | null;
+  /** Omitted for a human's ruling, so a human carry stays byte-identical. */
+  readonly decidedBy?: Exclude<BoardReviewCarryDecidedBy, "human">;
 }): BoardReviewCarry {
   const note = input.note === null ? null : input.note.trim();
   return {
+    ...(input.decidedBy === undefined ? {} : { decidedBy: input.decidedBy }),
     ruling: input.ruling,
     note: note === null || note.length === 0 ? null : clipText(note, 2000),
     findings: input.findings.map((finding) => ({
@@ -12754,8 +12887,9 @@ export function deriveBoardCardReviewSummary(input: {
     const verdicts = new Map<string, BoardReviewAdjudication>();
     for (const v of adjudicate?.verdicts ?? []) verdicts.set(v.findingId, v);
     for (const v of readjudicate?.verdicts ?? []) verdicts.set(v.findingId, v);
+    const carriedBy = boardReviewCarryDecidedBy(input.carriedFindings ?? {}, round);
     const carried = boardReviewCarriedFixFindings(input.carriedFindings ?? {}, round).map(
-      carriedAsRoundFinding,
+      (entry) => carriedAsRoundFinding(entry, carriedBy),
     );
     const carriedIds = new Set(carried.map((finding) => finding.id));
     const roundFindings = [
@@ -13103,6 +13237,11 @@ export type BoardReviewLaterModel = typeof BoardReviewLaterModel.Type;
  * the per-phase configs. The executor ignores the top-level `prompt`/`model`, and
  * `resolveBoardStageExecution` forces build mode so the loop always has a worktree.
  */
+/** Who settles a review disagreement: the adjudicator agent itself, or a human. */
+export const BOARD_REVIEW_DISAGREEMENTS = ["adjudicator", "human"] as const;
+export const BoardReviewDisagreements = Schema.Literals(BOARD_REVIEW_DISAGREEMENTS);
+export type BoardReviewDisagreements = typeof BoardReviewDisagreements.Type;
+
 export const BoardStageExecutionReview = Schema.Struct({
   kind: Schema.Literal("review"),
   autoExecute: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
@@ -13143,6 +13282,12 @@ export const BoardStageExecutionReview = Schema.Struct({
   /** The board marks the pull request ready when the card reaches the merge stage, so full CI
       runs once after review. Global, because a forge without drafts just gets a normal PR. */
   draftPullRequests: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Who settles a disagreement triage and the adjudicator can't (T3O-151). `adjudicator` never
+      stops for a human: the adjudicator cannot escalate, and a second-pass deadlock becomes an
+      automatic Fix it. A decoding default, so existing boards switch over with no migration. */
+  disagreements: BoardReviewDisagreements.pipe(
+    Schema.withDecodingDefault(Effect.succeed("adjudicator" as const)),
+  ),
   /** Null runs the review phase's own model on every round. */
   laterReviewModel: Schema.NullOr(BoardReviewLaterModel).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
@@ -13738,6 +13883,7 @@ export const BoardStageExecutionPatch = Schema.Struct({
   convergeAfterRound: Schema.optionalKey(Schema.NullOr(PositiveInt)),
   settleBelowFindings: Schema.optionalKey(BoardReviewSettleBelowFindings),
   draftPullRequests: Schema.optionalKey(Schema.Boolean),
+  disagreements: Schema.optionalKey(BoardReviewDisagreements),
   laterReviewModel: Schema.optionalKey(Schema.NullOr(BoardReviewLaterModel)),
   phases: Schema.optionalKey(
     Schema.Struct({
@@ -13785,6 +13931,7 @@ export const BOARD_STAGE_EXECUTION_PATCH_KEYS: Readonly<
     "convergeAfterRound",
     "settleBelowFindings",
     "draftPullRequests",
+    "disagreements",
     "laterReviewModel",
     "phases",
   ],

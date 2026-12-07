@@ -6,6 +6,8 @@
 import type {
   BoardCardPullRequest,
   BoardReviewCarriedFinding,
+  BoardReviewCarryDecidedBy,
+  BoardReviewDisagreements,
   BoardReviewFollowUpFinding,
   BoardReviewFollowUpPhase,
   BoardReviewPhaseId,
@@ -173,6 +175,8 @@ export interface ComposeStepPromptInput {
       `build`-role step reads it: a build agent, or a skill it calls, may open
       the pull request before the review loop does. */
   readonly draftPullRequests?: boolean;
+  /** The Code review stage's `disagreements`: words a review step's blocked instruction. */
+  readonly reviewDisagreements?: BoardReviewDisagreements;
 }
 
 /** How the agent is told to name its step on the completion call.
@@ -254,14 +258,22 @@ export const BOARD_ENVELOPE_AUTOMATION_GUARD =
 /** What a step does when it is truly blocked, as one sentence.
     Triage and adjudication never reach a human that way: triage fixes or
     rejects each finding, and only the adjudicator escalates one. */
-export function boardBlockedInstruction(stepId: string): string {
+export function boardBlockedInstruction(
+  stepId: string,
+  disagreements: BoardReviewDisagreements = "human",
+): string {
+  const delegated = disagreements === "adjudicator";
   switch (parseReviewStepId(stepId)?.phase) {
     case "triage":
     case "retriage":
-      return "Nobody will answer a question here: never raise a user-input request or complete blocked. Fix each finding, or reject it with your reasoning; the adjudicator decides whether a human is needed.";
+      return delegated
+        ? "Nobody will answer a question here: never raise a user-input request or complete blocked. Fix each finding, or reject it with your reasoning; the adjudicator settles every disagreement."
+        : "Nobody will answer a question here: never raise a user-input request or complete blocked. Fix each finding, or reject it with your reasoning; the adjudicator decides whether a human is needed.";
     case "adjudicate":
     case "readjudicate":
-      return "Nobody will answer a question here: never raise a user-input request or complete blocked. Rule on every finding yourself, and give the `escalated` verdict, with your reason, only to a finding that genuinely needs a human.";
+      return delegated
+        ? "Nobody will answer a question here: never raise a user-input request or complete blocked. The owner has delegated every disagreement to you: rule on every finding yourself."
+        : "Nobody will answer a question here: never raise a user-input request or complete blocked. Rule on every finding yourself, and give the `escalated` verdict, with your reason, only to a finding that genuinely needs a human.";
     default:
       return `If you are truly blocked and need a human decision, ${BOARD_ENVELOPE_QUESTION_MECHANISM}; never end a turn with an unanswered question in prose.`;
   }
@@ -275,6 +287,8 @@ export function boardStepPostamble(input: {
   readonly autoPlan?: boolean;
   /** Auto sign-off is on: what the planner proposes is approved without a human. */
   readonly autoSignOff?: boolean;
+  /** The Code review stage's `disagreements`, for a review step's blocked instruction. */
+  readonly reviewDisagreements?: BoardReviewDisagreements;
 }): string {
   const { step } = input;
   const call = completionCall(step);
@@ -297,7 +311,7 @@ export function boardStepPostamble(input: {
         `Commit as you go: the supervisor watches for new commits and activity to tell a productive long job from a wedged one, and a run that shows neither will be nudged and eventually escalated.`,
         input.role === "plan" && input.autoPlan === true
           ? BOARD_AUTO_PLAN_NO_QUESTIONS
-          : boardBlockedInstruction(step.stepId),
+          : boardBlockedInstruction(step.stepId, input.reviewDisagreements),
         BOARD_ENVELOPE_AUTOMATION_GUARD,
       ];
   const deliverable =
@@ -334,6 +348,9 @@ export function composeStepPrompt(input: ComposeStepPromptInput): string {
     step: input.step,
     ...(input.step.autoPlan === true ? { autoPlan: true } : {}),
     ...(input.step.autoSignOff === true ? { autoSignOff: true } : {}),
+    ...(input.reviewDisagreements === undefined
+      ? {}
+      : { reviewDisagreements: input.reviewDisagreements }),
   });
   // The build draft line rides on the body, so an empty-body
   // re-entry stays the clean conversational thread it is.
@@ -472,12 +489,17 @@ const BOARD_REVIEW_STRICT_CRITICAL =
 const BOARD_REVIEW_BELOW_BAR_RULING =
   'For an `improvement` finding that does not meet this round\'s bar, add `belowBar: true` to its verdict and say why in the note; still give the normal verdict. It then counts as a nitpick: it does not force another round. Never set it on a critical, on a finding a human ordered fixed, on the CI finding, or on a finding the reviewer marked `source: "pr-comment"`, and never with `escalated`. Never escalate a finding that is below the bar; rule it `belowBar` instead.';
 
+/** The below-bar ruling when the adjudicator settles disagreements: no escalation to mention. */
+const BOARD_REVIEW_BELOW_BAR_RULING_DELEGATED =
+  'For an `improvement` finding that does not meet this round\'s bar, add `belowBar: true` to its verdict and say why in the note; still give the normal verdict. It then counts as a nitpick: it does not force another round. Never set it on a critical, on a finding the board ordered fixed, on the CI finding, or on a finding the reviewer marked `source: "pr-comment"`.';
+
 /** The raised bar for a full round past `convergeAfterRound`, compiled in after the user's
     prompt so it overrides that prompt's severity definitions. Empty at tier 0 and for triage. */
 function boardReviewBarBlock(input: {
   readonly phase: BoardReviewPhaseId | BoardReviewFollowUpPhase;
   readonly round: number;
   readonly tier: BoardReviewBarTier | undefined;
+  readonly disagreements?: BoardReviewDisagreements | undefined;
 }): string {
   const { tier } = input;
   if (tier === undefined || tier === 0) return "";
@@ -497,7 +519,13 @@ function boardReviewBarBlock(input: {
       return "";
     case "adjudicate":
     case "readjudicate":
-      return [bar, strict, BOARD_REVIEW_BELOW_BAR_RULING]
+      return [
+        bar,
+        strict,
+        input.disagreements === "adjudicator"
+          ? BOARD_REVIEW_BELOW_BAR_RULING_DELEGATED
+          : BOARD_REVIEW_BELOW_BAR_RULING,
+      ]
         .filter((part) => part.length > 0)
         .join(" ");
   }
@@ -576,12 +604,25 @@ function boardReviewCarriedBlock(input: {
     const detail = c.finding.detail.trim();
     return `${boardReviewFindingLine(c.finding)}${detail.length > 0 ? `\n  ${detail}` : ""}`;
   });
+  const by = input.carried[0]!.finding.carriedBy ?? "human";
+  if (by === "adjudicator") {
+    const rule =
+      input.phase === "triage"
+        ? "Triage and the adjudicator still disagreed on these findings last round, so the adjudicator ruled they must be fixed this round. They are blocking: fix each one and give a disposition for every id below. You may still reject one, but only with evidence that it cannot be done."
+        : `The adjudicator ruled these findings must be fixed this round. Give a verdict for every id below. ${BOARD_REVIEW_ADJUDICATOR_CARRIED_FINAL}`;
+    return [rule, ...lines].join("\n");
+  }
+  const who = by === "agent" ? "An agent, asked by a human, ordered" : "A human ordered";
   const rule =
     input.phase === "triage"
-      ? "A human ordered these findings fixed this round. They are blocking and must-fix: fix each one and give a disposition for every id below. Reject one only if it genuinely cannot be done, with a note saying why."
-      : "A human ordered these findings fixed this round. Give a verdict for every id below; only fix-upheld, fix-incomplete or fix-absent apply to them.";
+      ? `${who} these findings fixed this round. They are blocking and must-fix: fix each one and give a disposition for every id below. Reject one only if it genuinely cannot be done, with a note saying why.`
+      : `${who} these findings fixed this round. Give a verdict for every id below; only fix-upheld, fix-incomplete or fix-absent apply to them.`;
   return [rule, ...lines].join("\n");
 }
+
+/** The last word on a fix the adjudicator ordered (T3O-151). */
+const BOARD_REVIEW_ADJUDICATOR_CARRIED_FINAL =
+  "This is the last word on them: rule `fix-upheld` or, if triage showed it cannot be done, `rejection-justified`. Anything else stops the card for the owner. If you accept the work as it stands, record an `unclear` decision with `board_record_decisions` and, only as a last resort, file the follow-up card.";
 
 /** Only the `board_complete_step` payload shape the executor parses to gate convergence;
     review craft, safety stance and PR workflow live in the editable phase prompt. Names no
@@ -590,8 +631,10 @@ export function boardReviewPhaseProtocol(input: {
   readonly phase: BoardReviewPhaseId;
   readonly round: number;
   readonly barTier?: BoardReviewBarTier;
+  readonly disagreements?: BoardReviewDisagreements | undefined;
 }): string {
   const raised = (input.barTier ?? 0) > 0;
+  const delegated = input.disagreements === "adjudicator";
   switch (input.phase) {
     case "review":
       return [
@@ -611,13 +654,19 @@ export function boardReviewPhaseProtocol(input: {
       ].join(" ");
     case "adjudicate":
       return [
-        `To finish this phase, complete with a succeeded outcome and a JSON payload { verdicts: [{ ${boardReviewVerdictFields(raised)} }], anotherRound }, where \`verdict\` is one of fix-upheld, fix-incomplete, fix-absent, rejection-justified, rejection-unjustified, escalated.`,
+        `To finish this phase, complete with a succeeded outcome and a JSON payload { verdicts: [{ ${boardReviewVerdictFields(raised)} }], anotherRound }, where \`verdict\` is one of ${boardReviewVerdictVocabulary(delegated)}.`,
         BOARD_REVIEW_ADJUDICATOR_CONSISTENCY,
         `Set \`anotherRound\` to false only if this round raised nothing new beyond points already settled; otherwise true. ${boardReviewAnotherRoundIgnored(raised)}`,
         "A ruling against triage (rejection-unjustified, fix-absent or fix-incomplete) on a blocking finding sends it straight back to triage in this round for one more pass.",
-        BOARD_REVIEW_ADJUDICATOR_ESCALATION,
+        delegated ? BOARD_REVIEW_ADJUDICATOR_DELEGATED : BOARD_REVIEW_ADJUDICATOR_ESCALATION,
       ].join(" ");
   }
+}
+
+function boardReviewVerdictVocabulary(delegated: boolean): string {
+  return delegated
+    ? "fix-upheld, fix-incomplete, fix-absent, rejection-justified, rejection-unjustified"
+    : "fix-upheld, fix-incomplete, fix-absent, rejection-justified, rejection-unjustified, escalated";
 }
 
 function boardReviewVerdictFields(raised: boolean): string {
@@ -634,12 +683,14 @@ function boardReviewAnotherRoundIgnored(raised: boolean): string {
 function boardReviewFollowUpProtocol(
   phase: BoardReviewFollowUpPhase,
   barTier: BoardReviewBarTier | undefined,
+  disagreements: BoardReviewDisagreements | undefined,
 ): string {
   const raised = (barTier ?? 0) > 0;
+  const delegated = disagreements === "adjudicator";
   const ignored = boardReviewAnotherRoundIgnored(raised);
   return phase === "retriage"
-    ? `To finish this step, complete with a succeeded outcome and a JSON payload { fixedSha, dispositions: [{ findingId, action: "fixed" | "rejected", note }] }, with a disposition for every listed id. ${BOARD_REVIEW_TRIAGE_NEVER_ASKS}`
-    : `To finish this step, complete with a succeeded outcome and a JSON payload { verdicts: [{ ${boardReviewVerdictFields(raised)} }], anotherRound }, with a verdict for every listed id, where \`verdict\` is one of fix-upheld, fix-incomplete, fix-absent, rejection-justified, rejection-unjustified, escalated. Set \`anotherRound\` to false only if this round raised nothing new beyond points already settled; ${ignored.charAt(0).toLowerCase()}${ignored.slice(1)} ${BOARD_REVIEW_ADJUDICATOR_ESCALATION}`;
+    ? `To finish this step, complete with a succeeded outcome and a JSON payload { fixedSha, dispositions: [{ findingId, action: "fixed" | "rejected", note }] }, with a disposition for every listed id. ${delegated ? BOARD_REVIEW_TRIAGE_NEVER_ASKS_DELEGATED : BOARD_REVIEW_TRIAGE_NEVER_ASKS}`
+    : `To finish this step, complete with a succeeded outcome and a JSON payload { verdicts: [{ ${boardReviewVerdictFields(raised)} }], anotherRound }, with a verdict for every listed id, where \`verdict\` is one of ${boardReviewVerdictVocabulary(delegated)}. Set \`anotherRound\` to false only if this round raised nothing new beyond points already settled; ${ignored.charAt(0).toLowerCase()}${ignored.slice(1)} ${delegated ? BOARD_REVIEW_ADJUDICATOR_DELEGATED : BOARD_REVIEW_ADJUDICATOR_ESCALATION}`;
 }
 
 /** Triage's forced never-ask rule. It sits in the machine contract,
@@ -647,10 +698,30 @@ function boardReviewFollowUpProtocol(
 const BOARD_REVIEW_TRIAGE_NEVER_ASKS =
   "Triage never stops for a human: never ask a question, raise a user-input request, or complete blocked. Every finding is fixed or rejected. Reject a finding that falls outside this card's brief, or needs a product or scope decision, saying so; this outranks any instruction above to reject only with concrete evidence, and the adjudicator decides whether a human is needed. Complete failed only if your tooling is broken: failed re-runs the step.";
 
+/** Triage's never-ask rule when the adjudicator settles disagreements. */
+const BOARD_REVIEW_TRIAGE_NEVER_ASKS_DELEGATED =
+  "Triage never stops for a human: never ask a question, raise a user-input request, or complete blocked. Every finding is fixed or rejected. Reject a finding that falls outside this card's brief, or needs a product or scope decision, saying so; this outranks any instruction above to reject only with concrete evidence, and the adjudicator settles every disagreement. Complete failed only if your tooling is broken: failed re-runs the step.";
+
+/** The adjudicator's rule when the owner has delegated every disagreement to it (T3O-151):
+    no escalation, best judgement, and the owner kept informed through the decision log. */
+const BOARD_REVIEW_ADJUDICATOR_DELEGATED =
+  "The owner has delegated every disagreement to you: rule on every finding yourself; there is no `escalated` verdict and no human to ask, so never ask a question, raise a user-input request, or complete blocked. Where triage and the review disagree on scope, product or feasibility, use your best judgement to resolve it so the work can progress. The card's brief is evidence, not the final word: it may itself be wrong or incomplete, which is often why the disagreement exists. Prefer keeping the work inside this card (rule it must-fix). Only when the gap is clearly a separate feature that does not belong in this card, file ONE Backlog card for it with `board_create_card` (automation off; first search `board_list_cards` for a card covering it by title), rule the finding `rejection-justified`, and name the card's key in your note. Before completing, record every ruling the owner would want to know about with `board_record_decisions`: flag it `important`, or `unclear` when it accepts a risk the owner should check (security, data loss, anything irreversible), saying what you decided and why.";
+
 /** The adjudicator's escalation rule: the only way a review finding
     reaches a human. */
 const BOARD_REVIEW_ADJUDICATOR_ESCALATION =
   "Rule on every finding yourself. The `escalated` verdict hands a finding to a human and stops the loop; it does not send the finding back to triage. Use it only on a rejected blocking finding, and only when there is a genuine reason you cannot decide: a product or scope call the card's brief does not settle, or a risk only the owner can accept. Uncertainty or difficulty is not a reason: weigh the evidence and rule. Its note must say why a human is needed. Judge a scope or product rejection against the card's brief, not the code. Escalation is the only way to reach a human: never ask a question, raise a user-input request, or complete blocked.";
+
+function boardReviewCarriedByLine(carriedBy: BoardReviewCarryDecidedBy | undefined): string {
+  switch (carriedBy) {
+    case "adjudicator":
+      return "The adjudicator ruled this must be fixed; it may still be rejected with evidence it cannot be done.";
+    case "agent":
+      return "An agent, asked by a human, ordered this fixed.";
+    default:
+      return "A human ordered this fixed.";
+  }
+}
 
 /**
  * Compose a follow-up pass's prompt: re-triage or re-adjudicate,
@@ -670,11 +741,14 @@ export function composeBoardReviewFollowUpPrompt(input: {
   readonly mode?: BoardReviewRoundMode;
   /** The round's raised bar; absent is 0. */
   readonly barTier?: BoardReviewBarTier;
+  /** The review stage's `disagreements`; absent words the prompt for `human`. */
+  readonly disagreements?: BoardReviewDisagreements;
 }): string {
+  const delegated = input.disagreements === "adjudicator";
   const header = `Code review, ${BOARD_REVIEW_STEP_PHASE_LABELS[input.phase]} step, round ${input.round} of up to ${input.rounds}${boardReviewSettlingTag(input.mode)}${boardReviewBarTag(input.phase, input.barTier)}.\nCall board_get_card_context first and read the \`steps\` payloads: they carry every prior phase's findings, dispositions and verdicts for this card.`;
   const listed = input.findings.map((f) => {
     const lines = [boardReviewFindingLine(f.finding)];
-    if (f.finding.carried) lines.push("  A human ordered this fixed.");
+    if (f.finding.carried) lines.push(`  ${boardReviewCarriedByLine(f.finding.carriedBy)}`);
     if (f.triageAction !== null) {
       lines.push(
         `  Triage: ${f.triageAction}${f.triageNote.trim() === "" ? "" : `: ${f.triageNote.trim()}`}`,
@@ -692,20 +766,34 @@ export function composeBoardReviewFollowUpPrompt(input: {
     }
     return lines.join("\n");
   });
-  const anyCarried = input.findings.some((f) => f.finding.carried);
+  const strictCarried = input.findings.some(
+    (f) => f.finding.carried && f.finding.carriedBy !== "adjudicator",
+  );
+  const adjudicatorCarried = input.findings.some(
+    (f) => f.finding.carried && f.finding.carriedBy === "adjudicator",
+  );
   const preamble =
     input.phase === "retriage"
       ? [
           "The adjudicator overruled you on these findings. Fix each if you can. Reject again only with a reason that directly answers the ruling, not the same argument; the adjudicator rules last. Give a disposition for every listed id.",
-          anyCarried
+          strictCarried
             ? "For a finding a human ordered fixed, your earlier fix was ruled incomplete: complete the fix, or reject it with a note saying why it cannot be done."
+            : "",
+          adjudicatorCarried
+            ? "For a finding the adjudicator ruled must be fixed, complete the fix, or reject it only with evidence that it cannot be done."
             : "",
         ]
       : [
-          `This is the final ruling before a human is called. Triage answered your ruling on these findings; weigh the new argument on its merits, and give a verdict for every listed id. ${BOARD_REVIEW_ADJUDICATOR_CONSISTENCY}`,
-          anyCarried
+          delegated
+            ? `This is the final ruling on these findings. Triage answered your ruling; weigh the new argument on its merits, and give a verdict for every listed id. ${BOARD_REVIEW_ADJUDICATOR_CONSISTENCY}`
+            : `This is the final ruling before a human is called. Triage answered your ruling on these findings; weigh the new argument on its merits, and give a verdict for every listed id. ${BOARD_REVIEW_ADJUDICATOR_CONSISTENCY}`,
+          delegated && !strictCarried && !adjudicatorCarried
+            ? "If you still rule against triage, the board orders the finding fixed in the next round and reviews that fix in the round after; triage may then only reject it with evidence that it cannot be done. If it is not worth that, rule `rejection-justified` now."
+            : "",
+          strictCarried
             ? "For a finding a human ordered fixed, only fix-upheld, fix-incomplete or fix-absent apply."
             : "",
+          adjudicatorCarried ? BOARD_REVIEW_ADJUDICATOR_CARRIED_FINAL : "",
         ];
   return [
     header,
@@ -715,8 +803,13 @@ export function composeBoardReviewFollowUpPrompt(input: {
     input.prompt.trim(),
     input.draftPullRequests === true ? BOARD_DRAFT_PULL_REQUEST_KEEP : "",
     boardReviewSettlingBlock({ phase: input.phase, mode: input.mode }),
-    boardReviewBarBlock({ phase: input.phase, round: input.round, tier: input.barTier }),
-    boardReviewFollowUpProtocol(input.phase, input.barTier),
+    boardReviewBarBlock({
+      phase: input.phase,
+      round: input.round,
+      tier: input.barTier,
+      disagreements: input.disagreements,
+    }),
+    boardReviewFollowUpProtocol(input.phase, input.barTier, input.disagreements),
   ]
     .filter((part) => part.trim().length > 0)
     .join("\n\n");
@@ -774,6 +867,8 @@ export function composeBoardReviewPhasePrompt(input: {
   readonly mode?: BoardReviewRoundMode;
   /** The round's raised bar; absent is 0. */
   readonly barTier?: BoardReviewBarTier;
+  /** The review stage's `disagreements`; absent words the prompt for `human`. */
+  readonly disagreements?: BoardReviewDisagreements;
 }): string {
   const ci =
     input.ciFinding == null || input.phase === "adjudicate"
@@ -793,7 +888,12 @@ export function composeBoardReviewPhasePrompt(input: {
       phase: input.phase,
     }) ?? "",
     boardReviewSettlingBlock({ phase: input.phase, mode: input.mode }),
-    boardReviewBarBlock({ phase: input.phase, round: input.round, tier: input.barTier }),
+    boardReviewBarBlock({
+      phase: input.phase,
+      round: input.round,
+      tier: input.barTier,
+      disagreements: input.disagreements,
+    }),
     boardReviewPhaseProtocol(input),
   ]
     .filter((part) => part.trim().length > 0)
