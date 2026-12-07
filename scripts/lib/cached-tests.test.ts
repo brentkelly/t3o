@@ -98,7 +98,9 @@ describe("cachedTestTasks", () => {
   });
 
   it("reuses individual results, invalidates filesystem inputs, and never caches failures", async () => {
-    const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "cached-tests-"));
+    // vp does not track reads under /dev as task inputs, so a TMPDIR on /dev/shm would hide fixture.txt.
+    const parent = NodeOS.tmpdir().startsWith("/dev/") ? "/tmp" : NodeOS.tmpdir();
+    const directory = await NodeFSP.mkdtemp(NodePath.join(parent, "cached-tests-"));
     const root = NodePath.resolve(import.meta.dirname, "../..");
     let runId = 0;
     const run = (files = ["a.test.ts", "b.test.ts"], uncached: Array<string> = []) =>

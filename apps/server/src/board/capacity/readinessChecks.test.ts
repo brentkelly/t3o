@@ -30,6 +30,8 @@ import { spawnReadinessProbe, type ReadinessSpawnInput } from "./readinessSpawn.
 
 const ELF = Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]);
 const uid = NodeOS.userInfo().uid;
+// /dev is a system root a check may read, so a TMPDIR on /dev/shm would put the "outside" paths inside it.
+const fixtureParent = NodeOS.tmpdir().startsWith("/dev/") ? "/tmp" : NodeOS.tmpdir();
 
 const ok = (stdout: string): ReadinessRun => ({ exitCode: 0, stdout, stderr: "", timedOut: false });
 
@@ -52,7 +54,7 @@ const withFixture = <A, E>(
   }) => Effect.Effect<A, E>,
 ) =>
   Effect.acquireUseRelease(
-    Effect.sync(() => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3o-ready-checks-test-"))),
+    Effect.sync(() => NodeFS.mkdtempSync(NodePath.join(fixtureParent, "t3o-ready-checks-test-"))),
     (root) => {
       const calls: Array<ReadinessSpawnInput> = [];
       const home = NodePath.join(root, "home");
