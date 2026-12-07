@@ -31,6 +31,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import type { McpInvocationScope } from "../../McpInvocationContext.ts";
 import { BoardEngine } from "../../../board/BoardEngine.ts";
 import { BoardQueries } from "../../../board/BoardQueries.ts";
+import { ThreadGateway } from "../../../board/ThreadGateway.ts";
 import {
   SupervisorReactor,
   type SupervisorReactorShape,
@@ -1143,7 +1144,29 @@ it.layer(makeLayer("t3o-board-mcp-test-"))("board mcp toolkit", (it) => {
       );
       assert.strictEqual(delegated.code, "rejected");
 
-      // The card's own finished adjudicator thread, which a human is now talking to, may rule.
+      // The thread that closed the stuck round may not rule from the turn that closed it.
+      const ownTurn = yield* Effect.flip(
+        boardHandlers
+          .board_move_card({
+            cardId: own.ownCard,
+            resolveStuckReview: { ruling: "dismiss", note: "my own call" },
+          })
+          .pipe(withScope(own.ownThread)),
+      );
+      assert.strictEqual(ownTurn.code, "rejected");
+      assert.include(ownTurn.message, "never settles its own dispute");
+      assert.deepStrictEqual(reviewRulings, []);
+
+      // Once a human messages it, the card's own finished adjudicator thread may rule.
+      yield* TestClock.adjust("1 second");
+      yield* (yield* ThreadGateway).send({
+        commandId: CommandId.make("cmd-human-turn-resolve-stuck"),
+        threadId: own.ownThread,
+        text: "Please dismiss that finding.",
+        attachments: [],
+        runtimeMode: "full-access",
+        interactionMode: "default",
+      });
       const result = yield* boardHandlers
         .board_move_card({
           cardId: own.ownCard,

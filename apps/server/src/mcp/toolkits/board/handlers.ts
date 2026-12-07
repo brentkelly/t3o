@@ -2630,9 +2630,8 @@ const RESOLVE_STUCK_REVIEW_REFUSALS: Record<string, string> = {
 
 /**
  * T3o: `board_move_card`'s `resolveStuckReview` (T3O-151): an agent a human asked settles a stuck
- * review with Fix it or Reviewer is wrong, through the reactor's ruling path. An agent never
- * settles its own dispute: a thread holding a live step on the card, a live unattended step
- * thread anywhere, a delegated child and a schedule run not owning the card are refused.
+ * review. An agent never settles its own dispute: live step threads, delegated children, schedule
+ * runs not owning the card, and a thread still in the turn that completed a step here are refused.
  */
 const resolveStuckReview = Effect.fn("BoardToolkit.resolveStuckReview")(function* (
   deps: BoardToolDeps,
@@ -2668,6 +2667,26 @@ const resolveStuckReview = Effect.fn("BoardToolkit.resolveStuckReview")(function
       message:
         "A thread running a board step cannot settle a stuck review: an agent never settles its own dispute. Finish your step; a human, or an agent a human asks, rules on the stuck review.",
     });
+  }
+  // A finished step's thread keeps its turn after board_complete_step returns, so it may rule
+  // only from a turn requested after its last completion on this card: one a human sent it.
+  const lastCompletedAt = boardCardStepCompletions(board, card.id)
+    .filter((completion) => completion.threadId === caller)
+    .reduce<number | null>(
+      (latest, completion) => Math.max(latest ?? 0, Date.parse(completion.completedAt)),
+      null,
+    );
+  if (lastCompletedAt !== null) {
+    const state = yield* deps.threads.threadState(caller).pipe(Effect.orElseSucceed(() => null));
+    const requestedAt =
+      state !== null && state !== UNKNOWN_THREAD_STATE ? (state.turnRequestedAt ?? null) : null;
+    if (requestedAt === null || Date.parse(requestedAt) <= lastCompletedAt) {
+      return yield* new BoardToolError({
+        code: "rejected",
+        message:
+          "This thread ran a step on this card and is still in the turn that finished it: an agent never settles its own dispute. A human rules on the stuck review, or messages a thread to ask it to.",
+      });
+    }
   }
   const supervisor = yield* SupervisorReactor;
   const result = yield* supervisor.requestReviewRound(
