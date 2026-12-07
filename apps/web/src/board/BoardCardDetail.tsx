@@ -34,6 +34,7 @@ import {
   deriveBoardCardThreadState,
   boardBuildHumanInLoop,
   resolveBoardStageExecution,
+  type BoardCardPlanReview,
   type BoardCardShell,
   type BoardCardThreadShell,
   type BoardStageId,
@@ -91,6 +92,7 @@ import { boardCardBlocksHint, boardCardPriorityStartedNote } from "./boardCardPr
 import {
   boardCardPlanReviewView,
   boardPlanReviewFinishedFromActivity,
+  nextBoardCardPlanReview,
   boardPlanStageExecution,
 } from "./boardCardPlanReview";
 import { projectIconColorOf } from "./projectAccent";
@@ -1229,6 +1231,28 @@ export function BoardCardDetail({
           onArchive: () => setArchiveGroupOpen(true),
           ownBranch: boardShellGroup(groupShells, cardShell)?.target === "own",
         };
+  const planReview = boardCardPlanReviewView({
+    card,
+    isGroup: card.group !== null,
+    stages,
+    planStageExecution: boardPlanStageExecution(boardSettings, stages, projectExecutionConfig),
+    planReviewStarted: detail.planReviewStarted,
+    awaitingStart: detail.planReviewAwaitingStart !== undefined,
+    hasPlan: detail.plans.length > 0,
+    finished: boardPlanReviewFinishedFromActivity(detail.activity),
+    projectTitle: projectName,
+    signOff: (() => {
+      const signOff = resolveBoardShellAutomation({
+        shells: groupShells,
+        stages: stageState,
+        card,
+        boardWideAutoMerge,
+      }).autoSignOff;
+      return { on: signOff.value, tag: boardAutomationSourceTag(signOff) };
+    })(),
+  });
+  const setPlanReview = (next: BoardCardPlanReview) =>
+    runCommand(updateCard({ environmentId, input: { cardId: card.id, planReview: next } }));
   // The Automation section. A done or archived card has nothing left
   // to automate, so it gets none.
   const automationGroup = groupView === null || cardShell === undefined ? null : cardShell;
@@ -1243,6 +1267,11 @@ export function BoardCardDetail({
         inPlanning={boardStageWithRole(stageState, "plan")?.stageId === card.stage}
         planReviewUnattended={
           card.planReview?.enabled === true && card.planReview.unattended === true
+        }
+        onMakePlanReviewUnattended={
+          planReview?.enabled === true && !planReview.unattended
+            ? () => setPlanReview(nextBoardCardPlanReview(planReview, { unattended: true }))
+            : undefined
         }
         planningFinished={boardCardPlanningFinishedFromDetail({
           stages: stageState,
@@ -1357,29 +1386,8 @@ export function BoardCardDetail({
       onSetHumanInLoop={(value) =>
         runCommand(updateCard({ environmentId, input: { cardId: card.id, humanInLoop: value } }))
       }
-      planReview={boardCardPlanReviewView({
-        card,
-        isGroup: card.group !== null,
-        stages,
-        planStageExecution: boardPlanStageExecution(boardSettings, stages, projectExecutionConfig),
-        planReviewStarted: detail.planReviewStarted,
-        awaitingStart: detail.planReviewAwaitingStart !== undefined,
-        hasPlan: detail.plans.length > 0,
-        finished: boardPlanReviewFinishedFromActivity(detail.activity),
-        projectTitle: projectName,
-        signOff: (() => {
-          const signOff = resolveBoardShellAutomation({
-            shells: groupShells,
-            stages: stageState,
-            card,
-            boardWideAutoMerge,
-          }).autoSignOff;
-          return { on: signOff.value, tag: boardAutomationSourceTag(signOff) };
-        })(),
-      })}
-      onSetPlanReview={(planReview) =>
-        runCommand(updateCard({ environmentId, input: { cardId: card.id, planReview } }))
-      }
+      planReview={planReview}
+      onSetPlanReview={setPlanReview}
       onStartPlanReview={() =>
         runCommand(startPlanReview({ environmentId, input: { cardId: card.id } }))
       }

@@ -71,12 +71,15 @@ function reportFailureFor(cardKey: string) {
 function useSetCardAutomation(environmentId: EnvironmentId, card: BoardAutomationNode) {
   const setCardAutomation = useAtomCommand(boardEnvironment.setCardAutomation);
   const report = reportFailureFor(card.key ?? card.id);
-  return (patch: AutomationPatch) => {
-    void setCardAutomation({
+  /** Resolves true when the change landed. */
+  return (patch: AutomationPatch) =>
+    setCardAutomation({
       environmentId,
       input: { cardId: BoardCardId.make(card.id), ...patch },
-    }).then(report);
-  };
+    }).then((result) => {
+      report(result);
+      return result._tag !== "Failure";
+    });
 }
 
 function AutomationRowView({
@@ -256,7 +259,7 @@ function BoardGroupAutomationPanel(
   };
   const change = (row: BoardAutomationRow, next: boolean) => {
     if (row.id === "ownMerge") {
-      setOwn({ autoMerge: next });
+      void setOwn({ autoMerge: next });
       return;
     }
     const toggle = row.id;
@@ -308,32 +311,42 @@ function BoardGroupAutomationPanel(
   );
 }
 
-/** A leaf card's switches, and Make hands-off while a gate is still off. */
+/** A leaf card's switches, and Make hands-off while a gate or an attended plan review is left. */
 function CardAutomationRows({
   rows,
   handsOffPatch,
+  onMakePlanReviewUnattended,
   environmentId,
   card,
 }: {
   readonly rows: ReadonlyArray<BoardAutomationRow>;
   readonly handsOffPatch: AutomationPatch | null;
+  readonly onMakePlanReviewUnattended: (() => void) | undefined;
   readonly environmentId: EnvironmentId;
   readonly card: BoardAutomationNode;
 }) {
   const set = useSetCardAutomation(environmentId, card);
+  const makeHandsOff = async () => {
+    if (handsOffPatch !== null && !(await set(handsOffPatch))) return;
+    onMakePlanReviewUnattended?.();
+  };
   return (
     <div className="flex flex-col gap-3">
       {rows.map((row) => {
         const toggle = row.id === "ownMerge" ? "autoMerge" : row.id;
         return (
-          <AutomationRowView key={row.id} onChange={(next) => set({ [toggle]: next })} row={row} />
+          <AutomationRowView
+            key={row.id}
+            onChange={(next) => void set({ [toggle]: next })}
+            row={row}
+          />
         );
       })}
-      {handsOffPatch === null ? null : (
+      {handsOffPatch === null && onMakePlanReviewUnattended === undefined ? null : (
         <Button
           className="self-start"
           data-board-make-hands-off
-          onClick={() => set(handsOffPatch)}
+          onClick={() => void makeHandsOff()}
           size="compact"
           variant="outline"
         >
@@ -360,6 +373,8 @@ export function BoardCardAutomation(props: {
   readonly inPlanning: boolean;
   /** The card's plan review is on and unattended. */
   readonly planReviewUnattended?: boolean;
+  /** Present while the card's plan review is on but attended: Make hands-off also runs it. */
+  readonly onMakePlanReviewUnattended?: (() => void) | undefined;
 }) {
   if (props.group !== null) {
     return <GroupAutomationSection {...props} group={props.group} />;
@@ -387,6 +402,7 @@ export function BoardCardAutomation(props: {
         card={props.card}
         environmentId={props.environmentId}
         handsOffPatch={boardMakeHandsOffPatch(resolved)}
+        onMakePlanReviewUnattended={props.onMakePlanReviewUnattended}
         rows={rows}
       />
     </BoardCollapsibleSection>

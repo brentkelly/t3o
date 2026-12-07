@@ -30,8 +30,8 @@ gate, and the header shows one tag per gate saying whether you pass it or the bo
 - **Auto-merge**: the card merges itself once code review passes. See
   [auto-merge](board-auto-merge.md).
 
-**Make hands-off** turns on every switch that is still off and can be turned on. The header then
-shows a **Hands-off** tag.
+**Make hands-off** turns on every switch that is still off and can be turned on, then, if the
+card's plan review is on, switches it to **Unattended**. The header then shows a **Hands-off** tag.
 
 With Auto sign-off on, a proposed split is approved for you too: the new group takes the card's own
 Auto-plan, Auto sign-off, Auto-build and Auto-merge, and merges where the planner recommended. The
