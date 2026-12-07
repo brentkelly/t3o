@@ -63,6 +63,13 @@ import * as GitManager from "../../../git/GitManager.ts";
 import { IssueService } from "../../../issue/IssueService.ts";
 import { ThreadIssueService } from "../../../orchestration-v2/ThreadIssueService.ts";
 import * as PullRequestService from "../../../pullRequest/PullRequestService.ts";
+import * as ThreadViewers from "../../../orchestration-v2/ThreadViewers.ts";
+import { HandoffImport } from "../../../peer/handoff/HandoffImport.ts";
+import { ThreadHandoff } from "../../../peer/handoff/ThreadHandoff.ts";
+import { HostResources } from "../../../resourceTelemetry/HostResources.ts";
+import { McpSignIn } from "../../../mcpApps/McpSignIn.ts";
+import { ThreadImportService } from "../../../orchestration-v2/ThreadImportService.ts";
+import * as WorkspaceFolders from "../../../workspace/WorkspaceFolders.ts";
 
 const layerServerEnvironment = Layer.mock(ServerEnvironment.ServerEnvironment)({
   getEnvironmentId: Effect.succeed("environment-scratch" as never),
@@ -107,6 +114,13 @@ const layerStubServices = Layer.mergeAll(
   Layer.mock(IssueService)({}),
   Layer.mock(ThreadIssueService)({}),
   Layer.mock(PullRequestService.PullRequestService)({}),
+  Layer.mock(WorkspaceFolders.WorkspaceFolders)({}),
+  ThreadViewers.layer,
+  Layer.mock(HandoffImport)({}),
+  Layer.mock(ThreadHandoff)({}),
+  Layer.mock(HostResources)({}),
+  Layer.mock(McpSignIn)({}),
+  Layer.mock(ThreadImportService)({}),
   Layer.succeed(SqlClient.SqlClient, {} as unknown as SqlClient.SqlClient), // T3o: the board merge guard (T3O-133).
   // T3o: the board toolkit registers on the same server; unused here.
   Layer.mock(BoardEngine)({}),
