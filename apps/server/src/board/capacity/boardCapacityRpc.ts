@@ -26,6 +26,7 @@ import {
   type ProjectId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
 
 import { ServerSettingsService } from "../../serverSettings.ts";
@@ -167,9 +168,12 @@ export const boardCapacityAction = Effect.fn("BoardCapacityRpc.action")(function
               ),
             ]
           : [input.projectId];
-      for (const projectId of projects) {
-        yield* recheck(input.workerId, projectId).pipe(Effect.forkDetach);
-      }
+      // Answers when every run ends, so the page can show it running. Detached, so a client
+      // that leaves mid-run doesn't cancel the worker's check.
+      const runs = yield* Effect.forEach(projects, (projectId) =>
+        recheck(input.workerId, projectId).pipe(Effect.forkDetach),
+      );
+      yield* Effect.forEach(runs, Fiber.await, { concurrency: "unbounded", discard: true });
       return null;
     }
     case "readinessOutput": {

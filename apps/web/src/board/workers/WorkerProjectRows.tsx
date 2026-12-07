@@ -100,6 +100,8 @@ export function WorkerProjectRows(props: {
   readonly live: boolean;
   readonly nowMs: number;
   readonly onDetails: (details: FailedSetupDetails) => void;
+  readonly isRechecking: (projectId: ProjectId) => boolean;
+  readonly onRecheck: (projectId: ProjectId) => void;
 }) {
   const { worker } = props;
   if (props.projects.length === 0) return null;
@@ -152,6 +154,8 @@ export function WorkerProjectRows(props: {
                   : workerProjectState(cell, readiness)
             }
             onDetails={props.onDetails}
+            rechecking={props.isRechecking(project.id)}
+            onRecheck={() => props.onRecheck(project.id)}
           />
         );
       })}
@@ -168,6 +172,8 @@ function ProjectRow(props: {
   readonly live: boolean;
   readonly state: WorkerProjectState;
   readonly onDetails: (details: FailedSetupDetails) => void;
+  readonly rechecking: boolean;
+  readonly onRecheck: () => void;
 }) {
   const { state, worker, project } = props;
   const capacityAction = useAtomCommand(boardEnvironment.capacityAction);
@@ -178,21 +184,25 @@ function ProjectRow(props: {
   } | null>(null);
   const offlineHint = `Available when ${props.workerLabel} reconnects`;
   const recheck = (
-    <BoardHint label={props.live ? "Re-check: run the readiness script again" : offlineHint}>
+    <BoardHint
+      label={
+        !props.live
+          ? offlineHint
+          : props.rechecking
+            ? "Re-checking…"
+            : "Re-check: run the readiness script again"
+      }
+    >
       <span>
         <Button
           size="icon-xs"
           variant="ghost-muted"
           aria-label={`Re-check ${project.title} on ${props.workerLabel}`}
-          disabled={!props.live}
-          onClick={() =>
-            void capacityAction({
-              environmentId: props.environmentId,
-              input: { action: "recheck", workerId: props.workerId, projectId: project.id },
-            })
-          }
+          aria-busy={props.rechecking}
+          disabled={!props.live || props.rechecking}
+          onClick={props.onRecheck}
         >
-          <RefreshCwIcon />
+          <RefreshCwIcon className={cn(props.rechecking && "animate-spin")} />
         </Button>
       </span>
     </BoardHint>

@@ -42,6 +42,7 @@ import { joinCodeInPlay, joinDialogPhase, openJoinCodes } from "./joinDialog";
 import { RemoveWorkerDialog } from "./RemoveWorkerDialog";
 import { RenameWorkerDialog } from "./RenameWorkerDialog";
 import { useBoardReadinessUpdates } from "./useBoardReadinessUpdates";
+import { useWorkerRecheck } from "./useWorkerRecheck";
 import { localWorkerLabel } from "./threadWorker";
 import {
   boardProjectList,
@@ -198,6 +199,8 @@ export function WorkersSection(props: {
   const [renaming, setRenaming] = useState<BoardWorkerView | null>(null);
   const [removing, setRemoving] = useState<BoardWorkerView | null>(null);
   const [failedSetup, setFailedSetup] = useState<FailedSetupDetails | null>(null);
+  const { recheck, isRechecking } = useWorkerRecheck(environmentId);
+  const projectIds = projects.map((project) => project.id);
   const { state } = workers;
   // "Last seen", the open codes' expiry and "Set up just now" are coarse: re-read the clock
   // only when one changes.
@@ -297,6 +300,7 @@ export function WorkersSection(props: {
               label={localName}
               live
               refreshAccountsBlocked={null}
+              onRecheckAll={() => recheck(BOARD_LOCAL_WORKER_ID, projectIds)}
               onRename={() => setRenaming(localWorkerView(localName))}
             />
           }
@@ -315,6 +319,8 @@ export function WorkersSection(props: {
             live
             nowMs={nowMs}
             onDetails={setFailedSetup}
+            isRechecking={(projectId) => isRechecking(BOARD_LOCAL_WORKER_ID, projectId)}
+            onRecheck={(projectId) => recheck(BOARD_LOCAL_WORKER_ID, [projectId])}
           />
           <BoardServerPlanningCallouts environmentId={environmentId} />
         </WorkerBlock>
@@ -361,6 +367,7 @@ export function WorkersSection(props: {
                   label={worker.label}
                   live={live}
                   refreshAccountsBlocked={refreshAccountsBlocked(worker.id, worker.status)}
+                  onRecheckAll={() => recheck(worker.id, projectIds)}
                   onRename={() => setRenaming(worker)}
                   onRemove={() => setRemoving(worker)}
                 />
@@ -378,6 +385,8 @@ export function WorkersSection(props: {
                 live={live}
                 nowMs={nowMs}
                 onDetails={setFailedSetup}
+                isRechecking={(projectId) => isRechecking(worker.id, projectId)}
+                onRecheck={(projectId) => recheck(worker.id, [projectId])}
               />
             </WorkerBlock>
           );
@@ -625,12 +634,12 @@ function WorkerMenu(props: {
   readonly live: boolean;
   /** Why Refresh accounts can't run here, or null. */
   readonly refreshAccountsBlocked: string | null;
+  readonly onRecheckAll: () => void;
   readonly onRename: () => void;
   /** Absent for the board server, which can't be removed. */
   readonly onRemove?: () => void;
 }) {
   const navigate = useNavigate();
-  const capacityAction = useAtomCommand(boardEnvironment.capacityAction);
   const refreshAccounts = useAtomCommand(boardEnvironment.refreshAccounts, {
     reportFailure: false,
   });
@@ -684,15 +693,7 @@ function WorkerMenu(props: {
         <EllipsisIcon className="size-3.5" />
       </MenuTrigger>
       <MenuPopup align="end">
-        <MenuItem
-          disabled={!props.live}
-          onClick={() =>
-            void capacityAction({
-              environmentId: props.environmentId,
-              input: { action: "recheck", workerId: props.workerId, projectId: null },
-            })
-          }
-        >
+        <MenuItem disabled={!props.live} onClick={props.onRecheckAll}>
           Re-check all projects
         </MenuItem>
         <MenuItem
