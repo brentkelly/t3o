@@ -32,7 +32,7 @@ import {
   boardStagesInOrder,
   isBoardStageAtOrAfterBuild,
   deriveBoardCardThreadState,
-  boardBuildHumanInLoopDefault,
+  boardBuildHumanInLoop,
   resolveBoardStageExecution,
   type BoardCardShell,
   type BoardCardThreadShell,
@@ -807,12 +807,20 @@ export function BoardCardDetail({
             buildStageId,
             projectExecutionConfig,
           );
-          const fallback = boardBuildHumanInLoopDefault(exec, detail.hasPlan);
-          return {
-            value: card.humanInLoop ?? fallback,
-            explicit: card.humanInLoop !== null,
-            basis: detail.hasPlan ? "plan" : "no-plan",
-          } as const;
+          // Board-wide auto-merge never moves Auto-build, so `false` matches the server.
+          const autoBuild = resolveBoardShellAutomation({
+            shells: allShellCards,
+            stages: stageState,
+            card,
+            boardWideAutoMerge: false,
+          }).autoBuild.value;
+          const stance = boardBuildHumanInLoop({
+            explicit: card.humanInLoop,
+            autoBuild,
+            exec,
+            hasPlan: detail.hasPlan,
+          });
+          return { ...stance, autoBuild };
         })()
       : null;
 

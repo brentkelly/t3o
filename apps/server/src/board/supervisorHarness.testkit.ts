@@ -1463,6 +1463,8 @@ export const stepCompleted = (
    * completion whose step is not the card's live one, so other stages must say so.
    */
   stepId: string = String(BOARD_SEED_STAGE_IDS.building),
+  /** The reporting thread and time, as the MCP handler stamps them; null / `NOW` by default. */
+  from: { readonly threadId?: ThreadId; readonly completedAt?: string } = {},
 ): HarnessEvent =>
   ({
     type: "board.card-step-completed",
@@ -1475,8 +1477,8 @@ export const stepCompleted = (
         outcome,
         summary: `report ${outcome}`,
         payload: null,
-        threadId: null,
-        completedAt: NOW,
+        threadId: from.threadId ?? null,
+        completedAt: from.completedAt ?? NOW,
       },
     },
   }) as unknown as HarnessEvent;

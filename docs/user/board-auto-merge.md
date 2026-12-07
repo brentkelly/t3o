@@ -61,7 +61,8 @@ auto-merge is looked at rather than given up on:
   does not resolve conflicts twice. Clicking Merge allows one more fix.
 - **An agent fixing the branch fails**, or the card has no pull request or no checkout to merge
   from: the card holds and says why. Linking a pull request to a card that had none lets the merge
-  go ahead by itself.
+  go ahead by itself. A fix agent that says it needs a person waits on you (Input needed) instead
+  of holding; answer it and the merge carries on.
 
 ### One conflict fix at a time
 

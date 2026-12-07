@@ -2402,7 +2402,7 @@ export const BoardCard = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
   externalRef: Schema.NullOr(BoardCardExternalRef),
-  /** Null means untouched: the effective value is `boardBuildHumanInLoopDefault`, which
+  /** Null means untouched: the effective value is `boardBuildHumanInLoop`, which
       moves with whether the card is planned (a sub-board child always is). Build role only. */
   humanInLoop: Schema.NullOr(Schema.Boolean).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   /** Null until the card enters Building. Decodes to null on older payloads so a from-empty
@@ -3878,7 +3878,7 @@ export function boardStallIsWaiting(
 }
 
 /** A card's proposed plans in `ordinal` order. A split child owns no plan row, so
-    "does this card have a plan?" is `boardBuildHumanInLoopDefault`, not this length. */
+    "does this card have a plan?" is `isBoardCardPlanned`, not this length. */
 export function boardCardPlans(board: BoardState, cardId: BoardCardId): ReadonlyArray<BoardPlan> {
   // `filter` already copied, so the in-place sort is safe — and Hermes (mobile)
   // has no `Array#toSorted`.
@@ -3887,16 +3887,25 @@ export function boardCardPlans(board: BoardState, cardId: BoardCardId): Readonly
     .sort((left, right) => left.ordinal - right.ordinal);
 }
 
+/** Why a build runs with the stance it does; the card detail's toggle hint names it. */
+export type BoardBuildHumanInLoopBasis = "explicit" | "auto-build" | "plan" | "no-plan";
+
 /**
- * The Build stage's human-in-the-loop default for a card with no explicit
- * `humanInLoop`: `humanInLoopWithPlan` when it has a plan, else
- * `humanInLoopWithoutPlan`. The caller applies the per-card toggle, which wins.
+ * The Build stage's human-in-the-loop stance, shared by the reactor and the card detail so
+ * the toggle's hint and the run agree. A person's explicit per-card toggle wins; with none,
+ * Auto-build runs the build unattended, else the stage's plan / no-plan default applies.
  */
-export function boardBuildHumanInLoopDefault(
-  exec: Pick<BoardStageExecution, "humanInLoopWithPlan" | "humanInLoopWithoutPlan">,
-  hasPlan: boolean,
-): boolean {
-  return hasPlan ? exec.humanInLoopWithPlan : exec.humanInLoopWithoutPlan;
+export function boardBuildHumanInLoop(input: {
+  readonly explicit: boolean | null;
+  readonly autoBuild: boolean;
+  readonly exec: Pick<BoardStageExecution, "humanInLoopWithPlan" | "humanInLoopWithoutPlan">;
+  readonly hasPlan: boolean;
+}): { readonly value: boolean; readonly basis: BoardBuildHumanInLoopBasis } {
+  if (input.explicit !== null) return { value: input.explicit, basis: "explicit" };
+  if (input.autoBuild) return { value: false, basis: "auto-build" };
+  return input.hasPlan
+    ? { value: input.exec.humanInLoopWithPlan, basis: "plan" }
+    : { value: input.exec.humanInLoopWithoutPlan, basis: "no-plan" };
 }
 
 /**
@@ -10382,7 +10391,7 @@ export const BoardCardDetail = Schema.Struct({
   ),
   /** `plans.length > 0`, and only one input to the Build human-in-the-loop default: a
       sub-board child owns no plan row yet takes `humanInLoopWithPlan`. Ask
-      `boardBuildHumanInLoopDefault`. Decodes to false on older payloads. */
+      `boardBuildHumanInLoop`. Decodes to false on older payloads. */
   hasPlan: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Proposed plans with bodies in ordinal order; bodies live only in `board_plans`.
       Decodes to `[]` on older payloads. */
