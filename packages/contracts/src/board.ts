@@ -12126,7 +12126,11 @@ export function boardReviewRoundResolution(input: {
     if (
       finding.carried &&
       !(action === "fixed" && verdict === "fix-upheld") &&
-      !(finding.carriedBy === "adjudicator" && action === "rejected" && verdict === "rejection-justified")
+      !(
+        finding.carriedBy === "adjudicator" &&
+        action === "rejected" &&
+        verdict === "rejection-justified"
+      )
     ) {
       isStuck = true;
     }
@@ -12332,7 +12336,10 @@ export function boardReviewCompletionDefect(input: {
   );
   const adjudicatorCarried = boardReviewAdjudicatorCarriedIds(input.carriedFindings, round);
   const ordered = (ids: ReadonlyArray<string>) =>
-    boardReviewCarryOrderedText(boardReviewCarryDecidedBy(input.carriedFindings, round), listIds(ids));
+    boardReviewCarryOrderedText(
+      boardReviewCarryDecidedBy(input.carriedFindings, round),
+      listIds(ids),
+    );
   const missing = (required: Iterable<string>, given: ReadonlySet<string>) =>
     [...required].filter((id) => !given.has(id));
   const listIds = (ids: ReadonlyArray<string>) => ids.map((id) => `'${id}'`).join(", ");
@@ -12788,7 +12795,10 @@ export function boardReviewStuckState(input: {
  * waits for a person.
  */
 export function boardReviewAutoSettleable(input: {
-  readonly stuck: { readonly round: number; readonly findings: ReadonlyArray<BoardReviewStuckFinding> };
+  readonly stuck: {
+    readonly round: number;
+    readonly findings: ReadonlyArray<BoardReviewStuckFinding>;
+  };
   readonly overrides: BoardCardReviewOverrides | null;
   /** The review stage's configured `rounds`. */
   readonly rounds: number;
@@ -12839,7 +12849,9 @@ export function boardReviewStuckFindingLabel(finding: {
   readonly line: number | null;
 }): string {
   const where =
-    finding.file === null ? "" : ` (${finding.file}${finding.line === null ? "" : `:${finding.line}`})`;
+    finding.file === null
+      ? ""
+      : ` (${finding.file}${finding.line === null ? "" : `:${finding.line}`})`;
   return `${finding.title}${where}`;
 }
 
@@ -12984,8 +12996,8 @@ export function deriveBoardCardReviewSummary(input: {
     for (const v of adjudicate?.verdicts ?? []) verdicts.set(v.findingId, v);
     for (const v of readjudicate?.verdicts ?? []) verdicts.set(v.findingId, v);
     const carriedBy = boardReviewCarryDecidedBy(input.carriedFindings ?? {}, round);
-    const carried = boardReviewCarriedFixFindings(input.carriedFindings ?? {}, round).map(
-      (entry) => carriedAsRoundFinding(entry, carriedBy),
+    const carried = boardReviewCarriedFixFindings(input.carriedFindings ?? {}, round).map((entry) =>
+      carriedAsRoundFinding(entry, carriedBy),
     );
     const carriedIds = new Set(carried.map((finding) => finding.id));
     const roundFindings = [
