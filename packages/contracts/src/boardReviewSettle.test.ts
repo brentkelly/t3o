@@ -8,6 +8,7 @@ import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
 import {
+  BOARD_DECISIONS_PER_CALL_MAX,
   BOARD_REVIEW_ESCALATION_DELEGATED_REFUSAL,
   BOARD_SEED_STAGE_IDS,
   BoardCardId,
@@ -443,6 +444,28 @@ describe("boardReviewAdjudicationDecisions", () => {
     expect(decisions[0]!.decision).toBe("rejection-unjustified: still wrong");
     expect(decisions[0]!.flag).toBe("important");
     expect(decisions[0]!.decidedBy).toBe("agent");
+  });
+
+  it("folds rulings past the per-call cap into one final entry that counts them", () => {
+    const verdicts = Array.from({ length: BOARD_DECISIONS_PER_CALL_MAX + 2 }, (_, index) => ({
+      findingId: `f${index}`,
+      verdict: "rejection-unjustified",
+      note: "still wrong",
+    }));
+    const decisions = boardReviewAdjudicationDecisions({
+      stepId: "readjudicate@1",
+      payload: JSON.stringify({ verdicts, anotherRound: true }),
+      completions: deadlocked(1).slice(0, 4),
+      carriedFindings: {},
+    });
+    expect(decisions).toHaveLength(BOARD_DECISIONS_PER_CALL_MAX);
+    const last = decisions.at(-1)!;
+    expect(last.question).toMatch(/3 more rulings/);
+    expect(last.decision).toBe(
+      [0, 1, 2]
+        .map((offset) => `f${BOARD_DECISIONS_PER_CALL_MAX - 1 + offset}: rejection-unjustified`)
+        .join("; "),
+    );
   });
 
   it("logs a first-pass accepted rejection only on a critical finding", () => {

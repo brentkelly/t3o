@@ -12245,7 +12245,12 @@ export function boardReviewAdjudicationDecisions(input: {
       ? true
       : v.verdict === "rejection-justified" && findings.get(v.findingId)?.severity === "critical",
   );
-  return logged.slice(0, BOARD_DECISIONS_PER_CALL_MAX).map((v) => {
+  // One dispatch holds at most the cap, so the overflow folds into a final entry that counts it.
+  const overflow =
+    logged.length > BOARD_DECISIONS_PER_CALL_MAX
+      ? logged.slice(BOARD_DECISIONS_PER_CALL_MAX - 1)
+      : [];
+  const entries = logged.slice(0, logged.length - overflow.length).map((v) => {
     const finding = findings.get(v.findingId);
     const label =
       finding === undefined ? `'${v.findingId}'` : boardReviewStuckFindingLabel(finding);
@@ -12262,6 +12267,16 @@ export function boardReviewAdjudicationDecisions(input: {
       flag: "important",
     });
   });
+  if (overflow.length === 0) return entries;
+  return [
+    ...entries,
+    boardReviewDecisionEntry({
+      question: `Review round ${parsed.round}: ${overflow.length} more rulings than one log entry each allows.`,
+      decision: overflow.map((v) => `${v.findingId}: ${v.verdict}`).join("; "),
+      reason: `The rest of the adjudicator's ${input.stepId} payload holds each ruling's note.`,
+      flag: "important",
+    }),
+  ];
 }
 
 /** Who ordered carried findings fixed, as the start of an agent-facing sentence. */
