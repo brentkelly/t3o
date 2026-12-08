@@ -18,7 +18,7 @@ import {
 import { useAtomValue } from "@effect/atom-react";
 import { Link } from "@tanstack/react-router";
 import { AsyncResult } from "effect/reactivity";
-import { useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { Button } from "../components/ui/button";
 import { Toggle, ToggleGroup } from "../components/ui/toggle-group";
@@ -75,12 +75,21 @@ function BoardCardCapacityPanel(props: {
   readonly onSetupAction: (action: "retry" | "cancel") => void;
   readonly setupOpen: boolean;
   readonly onToggleSetup: () => void;
-  /** The fetched log's text, or null until "Open full log" is pressed. */
+  /** The fetched log's text, or null while the log is closed. */
   readonly log: string | null;
-  readonly onOpenLog: () => void;
+  readonly onToggleLog: () => void;
 }) {
   const { capacity, setup, log } = props;
   const showSetupDetail = setup.collapsed === null || props.setupOpen;
+  const logRef = useRef<HTMLPreElement>(null);
+  // Follows new output while the reader is at the bottom; scrolling up stops it.
+  const followLog = useRef(true);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the log element's scroll at its end as new text lands
+  useLayoutEffect(() => {
+    const element = logRef.current;
+    if (log !== null && element !== null && followLog.current)
+      element.scrollTop = element.scrollHeight;
+  }, [log]);
   return (
     <div className="flex flex-col gap-2.5 text-board-12">
       <div className="flex flex-col gap-0.5 text-muted-foreground">
@@ -167,12 +176,27 @@ function BoardCardCapacityPanel(props: {
                     Cancel setup
                   </Button>
                 ) : null}
-                <Button onClick={props.onOpenLog} size="xs" variant="ghost-muted">
-                  Open full log
+                <Button
+                  onClick={() => {
+                    followLog.current = true;
+                    props.onToggleLog();
+                  }}
+                  size="xs"
+                  variant="ghost-muted"
+                >
+                  {log === null ? "Open full log" : "Hide log"}
                 </Button>
               </div>
               {log === null ? null : (
-                <pre className="max-h-48 overflow-auto rounded-md bg-muted p-2 font-mono text-board-11 whitespace-pre-wrap">
+                <pre
+                  className="max-h-48 overflow-auto rounded-md bg-muted p-2 font-mono text-board-11 whitespace-pre-wrap"
+                  onScroll={(event) => {
+                    const element = event.currentTarget;
+                    followLog.current =
+                      element.scrollHeight - element.scrollTop - element.clientHeight < 8;
+                  }}
+                  ref={logRef}
+                >
                   {log.length === 0 ? "No output." : log}
                 </pre>
               )}
@@ -183,6 +207,8 @@ function BoardCardCapacityPanel(props: {
     </div>
   );
 }
+
+const SETUP_LOG_POLL_MS = 3000;
 
 /** The panel wired to the board: a card's commands, and its worker's capacity when the card
     has no worktree yet (the only time Too big applies). */
@@ -222,7 +248,33 @@ export function BoardCardCapacityPanelHost(props: {
   const summary = boardCardResourcesSummary(capacity, setup);
   // Held here, not in the panel: collapsing Resources unmounts the panel.
   const [setupOpen, setSetupOpen] = useState(false);
+  const [logOpen, setLogOpen] = useState(false);
   const [log, setLog] = useState<string | null>(null);
+  const setupRunning = card.resources?.setup?.status === "running";
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls the worker's setup log: it has no stream
+  useEffect(() => {
+    if (!logOpen) return;
+    let live = true;
+    const fetchLog = () =>
+      void capacityAction({
+        environmentId,
+        input: { action: "setupLog", cardId: card.id },
+      }).then((result) => {
+        if (!live) return;
+        setLog(
+          result._tag === "Success"
+            ? (result.value ?? "")
+            : "Couldn't read the log from the worker.",
+        );
+      });
+    // Once on open and once when the run ends; every few seconds while it runs.
+    fetchLog();
+    const timer = setupRunning ? setInterval(fetchLog, SETUP_LOG_POLL_MS) : null;
+    return () => {
+      live = false;
+      if (timer !== null) clearInterval(timer);
+    };
+  }, [logOpen, setupRunning, capacityAction, environmentId, card.id]);
   return (
     <BoardCollapsibleSection
       className="border-t border-border p-3.5"
@@ -240,18 +292,10 @@ export function BoardCardCapacityPanelHost(props: {
     >
       <BoardCardCapacityPanel
         capacity={capacity}
-        log={log}
-        onOpenLog={() => {
-          void capacityAction({
-            environmentId,
-            input: { action: "setupLog", cardId: card.id },
-          }).then((result) =>
-            setLog(
-              result._tag === "Success"
-                ? (result.value ?? "")
-                : "Couldn't read the log from the worker.",
-            ),
-          );
+        log={logOpen ? log : null}
+        onToggleLog={() => {
+          if (logOpen) setLog(null);
+          setLogOpen(!logOpen);
         }}
         onSetSize={(size) => void updateCard({ environmentId, input: { cardId: card.id, size } })}
         onSetupAction={(action) =>

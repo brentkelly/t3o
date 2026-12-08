@@ -2863,6 +2863,8 @@ export const BoardStepQueuedDetail = Schema.Struct({
   /** Which `setup` wait: the worker's readiness fails, it has no checkout, or the card's own
       setup script holds the agent. Absent: a checkout is on its way. */
   setupCause: Schema.optionalKey(Schema.Literals(["not-ready", "not-set-up", "card-setup"])),
+  /** T3o: a `card-setup` wait whose script failed or was cancelled: only a retry ends it. */
+  setupFailed: Schema.optionalKey(Schema.Literal(true)),
   /** T3o: why the board server can't plan (T3O-87): its project folder is missing or empty
       (Clone here), or exists and isn't a checkout of the project's repository. */
   serverCheckout: Schema.optionalKey(Schema.Literals(["missing", "not-a-checkout"])),

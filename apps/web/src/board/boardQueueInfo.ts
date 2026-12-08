@@ -223,6 +223,16 @@ function withQueueReason(
         detail: `${reason.worker} runs an older T3o than this board needs. Run \`pnpm t3o-update\` there.`,
       };
     case "setup":
+      if (reason.cause === "card-setup" && reason.setupFailed) {
+        return {
+          ...base,
+          blocked: true,
+          label: "Setup failed",
+          headline: "This card's setup failed",
+          detail: `The project's setup script failed in this card's worktree on ${reason.worker}, and the agent doesn't start until it passes. Fix what it reports, then Start now or Retry it under Resources.`,
+          forceStartHint: "Run the setup script again, then start the agent as soon as it passes.",
+        };
+      }
       if (reason.cause === "card-setup") {
         return {
           ...base,

@@ -161,11 +161,23 @@ describe("boardQueueInfo with worker capacity (T3O-86)", () => {
   });
 
   it("tells a checkout on its way from a worker that needs a human, and the card's own setup", () => {
-    const setup = (cause: "not-ready" | "not-set-up" | "card-setup" | null, cloning = false) =>
+    const setup = (
+      cause: "not-ready" | "not-set-up" | "card-setup" | null,
+      cloning = false,
+      setupFailed = false,
+    ) =>
       boardQueueInfo({
         slot: slot(1, 1),
         running: 0,
-        reason: { kind: "setup", worker: "mbp", project: "advisor", cloning, failed: false, cause },
+        reason: {
+          kind: "setup",
+          worker: "mbp",
+          project: "advisor",
+          cloning,
+          failed: false,
+          cause,
+          setupFailed,
+        },
       })!;
     const cloning = setup(null, true);
     expect(cloning.label).toBe("Queued · setting up");
@@ -181,5 +193,9 @@ describe("boardQueueInfo with worker capacity (T3O-86)", () => {
     const own = setup("card-setup");
     expect(own.label).toBe("Queued · setup running");
     expect(own.blocked).not.toBe(true);
+    // It failed: amber, and Start now says it runs setup again.
+    const failed = setup("card-setup", false, true);
+    expect(failed).toMatchObject({ blocked: true, label: "Setup failed" });
+    expect(failed.forceStartHint).toContain("setup script again");
   });
 });

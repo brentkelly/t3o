@@ -1,5 +1,6 @@
 import {
   BoardCardId,
+  BoardWorkerId,
   BoardStageId,
   CommandId,
   ProjectId,
@@ -332,6 +333,65 @@ it.effect("force-start-step marks a queued step for admission over the cap (t3o-
       // governor is the only thing that admits anything.
       assert.strictEqual(event.payload.state.status, "queued");
       assert.strictEqual(event.payload.state.slotHeld, false);
+    }
+  }),
+);
+
+it.effect("force-start-step retries a failed setup that holds the agent", () =>
+  Effect.gen(function* () {
+    const card = makeCard({
+      id: "card-1",
+      worktree: {
+        branch: "board/t3-1",
+        baseRefName: "main",
+        path: "/worktrees/t3-1",
+        status: "ready",
+        attempts: 1,
+        lastError: null,
+        reclaimBlockedReason: null,
+      },
+      resources: {
+        sizing: null,
+        grant: null,
+        setup: {
+          status: "failed",
+          stage: "setup-script",
+          exitCode: 1,
+          startedAt: NOW,
+          durationMs: 1000,
+          workerId: BoardWorkerId.make("local"),
+          detail: null,
+          blocking: true,
+        },
+      },
+    });
+    const board = makeReadModel({
+      cards: [card],
+      stepStates: [
+        stepState("card-1", "queued", { threadId: null, slotHeld: false, startedAt: null }),
+      ],
+      nextCardNumberByProject: {},
+    });
+    const events = yield* decideBoardCommandOnModel({
+      command: {
+        type: "board.card.force-start-step",
+        commandId: CommandId.make("c1"),
+        cardId: card.id,
+        createdAt: NOW,
+      },
+      readModel: board,
+    }).pipe(
+      Effect.map(boardDecidedEvents),
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    );
+    assert.deepStrictEqual(
+      events.map((event) => event.type),
+      ["board.card-step-force-start-requested", "board.card-resources-recorded"],
+    );
+    const retry = events[1]!;
+    if (retry.type === "board.card-resources-recorded") {
+      assert.strictEqual(retry.payload.setupRequested, "retry");
+      assert.strictEqual(retry.payload.card.resources?.setup?.status, "running");
     }
   }),
 );

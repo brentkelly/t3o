@@ -649,6 +649,30 @@ const cardResourcesRecordedEvent = Effect.fn("cardResourcesRecordedEvent")(funct
   } satisfies PlannedBoardEvent;
 });
 
+/** T3o: Retry re-runs the setup script only: fetch, checkout and submodules stand. */
+const setupRetryEvent = (
+  card: BoardCard,
+  setup: NonNullable<NonNullable<BoardCard["resources"]>["setup"]>,
+  command: Pick<BoardCommand, "commandId" | "createdAt">,
+) =>
+  cardResourcesRecordedEvent({
+    card,
+    resources: {
+      ...card.resources!,
+      setup: {
+        ...setup,
+        status: "running",
+        stage: "setup-script",
+        exitCode: null,
+        startedAt: command.createdAt,
+        durationMs: null,
+        detail: null,
+      },
+    },
+    command,
+    setupRequested: "retry",
+  });
+
 /** The planner's size for a card proposed one plan, or null when nothing changes. A split's
     sizes reach each child at approval instead. */
 const plannerSizeRecorded = Effect.fn("plannerSizeRecorded")(function* (input: {
@@ -5524,24 +5548,7 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
         });
       }
       if (setup.status === "running") return [];
-      // Retry re-runs the setup script only: fetch, checkout and submodules stand.
-      return yield* cardResourcesRecordedEvent({
-        card,
-        resources: {
-          ...card.resources!,
-          setup: {
-            ...setup,
-            status: "running",
-            stage: "setup-script",
-            exitCode: null,
-            startedAt: command.createdAt,
-            durationMs: null,
-            detail: null,
-          },
-        },
-        command,
-        setupRequested: "retry",
-      });
+      return yield* setupRetryEvent(card, setup, command);
     }
 
     case "board.card.undo-provision": {
@@ -6196,15 +6203,29 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
         forceStart: true,
         updatedAt: command.createdAt,
       };
-      return {
+      const forced = {
         ...(yield* makeBoardEventBase({
           cardId: command.cardId,
           occurredAt: command.createdAt,
           commandId: command.commandId,
         })),
-        type: "board.card-step-force-start-requested",
+        type: "board.card-step-force-start-requested" as const,
         payload: { cardId: command.cardId, state },
       };
+      // T3o: a failed setup that holds the agent is never skipped, so Start now retries it;
+      // the forced step starts once it passes.
+      const card = board.cards.find((candidate) => candidate.id === command.cardId);
+      const setup = card?.resources?.setup ?? null;
+      if (
+        card === undefined ||
+        setup === null ||
+        !setup.blocking ||
+        (setup.status !== "failed" && setup.status !== "cancelled") ||
+        card.worktree?.status !== "ready"
+      ) {
+        return forced;
+      }
+      return [forced, yield* setupRetryEvent(card, setup, command)];
     }
 
     case "board.card.recover-step": {

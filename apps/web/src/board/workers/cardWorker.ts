@@ -303,6 +303,8 @@ export type BoardQueueReason =
       readonly failed: boolean;
       /** Why, when it isn't a checkout on its way: see `BoardStepQueuedDetail.setupCause`. */
       readonly cause: "not-ready" | "not-set-up" | "card-setup" | null;
+      /** The card's own setup failed: Start now retries it. */
+      readonly setupFailed: boolean;
     };
 
 /**
@@ -399,6 +401,7 @@ export function boardQueueReason(input: {
         cloning: setup?.phase === "cloning",
         failed: setup?.phase === "failed",
         cause: detail?.setupCause ?? null,
+        setupFailed: detail?.setupFailed === true,
       };
     }
   }

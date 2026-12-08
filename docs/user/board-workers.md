@@ -280,7 +280,9 @@ and what the planner uses for new placements.
 **Setup** runs once for each new worktree, before the card's agent starts: fetch, checkout,
 submodules, then the project's setup script. The card shows **Preparing** while it runs and its
 details list the stages, with **Retry**, **Cancel setup** and the full log. Setup that runs longer
-than the project's setup timeout (30 minutes unless changed in the Resources tab) fails.
+than the project's setup timeout (30 minutes unless changed in the Resources tab) fails. A card
+whose setup failed shows **Setup failed** and waits until setup passes; **Start now** on it runs
+the setup script again, then starts the agent once it passes.
 
 **Readiness** says whether a worker can run a project's cards at all. T3o checks it before a
 worker takes a project's cards, then every hour while ready and every 15 minutes while not;

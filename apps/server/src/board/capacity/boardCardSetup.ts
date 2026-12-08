@@ -55,9 +55,10 @@ const cardBuiltOnce = (board: BoardState, cardId: BoardCardId) => {
 export function setupHold(card: BoardCard, workerId: BoardWorkerId): CapacityHold | null {
   const setup = card.resources?.setup ?? null;
   if (setup === null || !setup.blocking || setup.status === "succeeded") return null;
+  const failed = setup.status === "failed" || setup.status === "cancelled";
   return {
     queuedBy: "setup",
-    detail: { workerId, setupCause: "card-setup" },
+    detail: { workerId, setupCause: "card-setup", ...(failed ? { setupFailed: true } : {}) },
     blocksWorker: false,
   };
 }
