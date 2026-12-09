@@ -34,8 +34,9 @@ gate, and the header shows one tag per gate saying whether you pass it or the bo
 card's plan review is on, switches it to **Unattended**. The header then shows a **Hands-off** tag.
 
 With Auto sign-off on, a proposed split is approved for you too: the new group takes the card's own
-Auto-plan, Auto sign-off, Auto-build and Auto-merge, and merges where the planner recommended. The
-card waits in Ready as the group; fully planned children land in Ready (and build, with Auto-build
+Auto-plan, Auto sign-off and Auto-build, and merges where the planner recommended. Its children
+merge on their own whenever the group's Auto-build is on (or the card's Auto-merge was); the
+group's own branch merges per the card's Auto-merge. The card waits in Ready as the group; fully planned children land in Ready (and build, with Auto-build
 on), and children that still need planning go straight to Planning when Auto-plan is on, Backlog
 otherwise. With Auto sign-off off, a split waits for you at the gate. The planning agent is told
 which applies, so it splits only when the work warrants it.

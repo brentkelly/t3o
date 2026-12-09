@@ -4873,14 +4873,18 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
         card,
         boardWideAutoMerge: false,
       });
+      const autoBuild = command.autoBuild ?? recommendation.autoBuild;
+      const target = command.mergeTarget ?? recommendation.mergeTarget;
       const settings = {
-        autoBuild: command.autoBuild ?? recommendation.autoBuild,
-        target: command.mergeTarget ?? recommendation.mergeTarget,
+        autoBuild,
+        target,
         // The card's own planning automation carries over to the group: sign-off alone
         // would sit inert until someone turned the group's Auto-plan on.
         autoPlan: command.autoPlan ?? cardAutomation.autoPlan.value,
         autoSignOff: command.autoSignOff ?? cardAutomation.autoSignOff.value,
-        ...(command.autoMerge === undefined ? {} : { autoMerge: command.autoMerge }),
+        // An Auto-build split promises its children merge on their own (T3O-154).
+        autoMerge:
+          command.autoMerge ?? (target === "own" || autoBuild || cardAutomation.autoMerge.value),
       };
       // The graph is agent-authored and therefore re-validated at the gate —
       // propose checked it on ingest, but the gate is where a human

@@ -546,7 +546,9 @@ export function boardGroupSettingsVm(
     autoBuild: {
       on: group.autoBuild,
       note: group.autoBuild
-        ? "Ready children whose dependencies are met build, review and merge on their own."
+        ? boardWide || group.autoMerge
+          ? "Ready children whose dependencies are met build, review and merge on their own."
+          : "Ready children whose dependencies are met build and review on their own, then wait for you to merge, unless a card has its own Auto-merge on."
         : "Children wait for you to start them. Turning this off never interrupts a running child.",
     },
     autoMerge: boardWide

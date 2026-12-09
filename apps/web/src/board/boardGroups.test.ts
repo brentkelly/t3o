@@ -388,6 +388,16 @@ describe("targets and settings", () => {
     expect(note({ autoBuild: false })).toContain("wait for you");
   });
 
+  it("says an auto-build group's children wait to merge when Auto-merge children is off (T3O-154)", () => {
+    const note = (settings: Partial<BoardCardGroup>, boardWideAutoMerge = false) => {
+      const g = shell("g-9", "planning", { group: group(settings) });
+      return boardGroupSettingsVm([g], STAGES, g, { boardWideAutoMerge })!.autoBuild.note;
+    };
+    expect(note({ autoBuild: true, autoMerge: true })).toContain("build, review and merge");
+    expect(note({ autoBuild: true, autoMerge: false })).toContain("then wait for you to merge");
+    expect(note({ autoBuild: true, autoMerge: false }, true)).toContain("build, review and merge");
+  });
+
   it("explains a group's stage in one line", () => {
     const input = { shells, stages: STAGES, attentionFor: noAttention };
     expect(boardGroupNote(input, middle)).toContain("Building while any child is underway");

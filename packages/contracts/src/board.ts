@@ -6361,7 +6361,8 @@ export const BoardPlansApproveCommand = Schema.Struct({
   mergeTarget: Schema.optionalKey(BoardCardGroupTarget),
   /** The new group's Auto-plan, Auto sign-off and Auto-merge. Absent: Auto-plan
       and Auto sign-off take the card's resolved values, Auto-merge is on for an
-      own-branch group and off otherwise. */
+      own-branch group, when the group's Auto-build is on, or when the card's
+      resolved Auto-merge is on, and off otherwise. */
   autoPlan: Schema.optionalKey(Schema.Boolean),
   autoSignOff: Schema.optionalKey(Schema.Boolean),
   autoMerge: Schema.optionalKey(Schema.Boolean),

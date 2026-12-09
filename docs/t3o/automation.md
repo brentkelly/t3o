@@ -19,7 +19,10 @@ User-facing wording lives in `docs/user/board-auto-plan.md`, `board-plan-review.
    hands off) while a review runs turns that card's Unattended on, never interrupting the review;
    turning Auto-plan off leaves it on (`T3O-141`).
 3. **Auto sign-off.** When the plan is complete, the card moves to Ready. A proposed split is
-   approved too: the card is split first and then the group moves to Ready.
+   approved too: the card is split first and then the group moves to Ready. A split approved with
+   Auto-build on, or from a card whose Auto-merge is on, gives its group **Auto-merge children**
+   on, so an Auto-build split's children merge with no human step; the group's own branch still
+   merges per the card's Auto-merge.
 4. **Auto-build.** A card in Ready moves to Building, including one that has only just arrived in
    Ready. "Ready" covers every way in: auto sign-off, a human approval, a dependency finishing, a
    restart, or the toggle being turned on while the card is already there. The build runs

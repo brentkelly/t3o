@@ -199,6 +199,7 @@ const approve = (input?: {
   readonly mergeTarget?: BoardCardGroupTarget;
   readonly autoPlan?: boolean;
   readonly autoSignOff?: boolean;
+  readonly autoMerge?: boolean;
 }): BoardCommand => ({
   type: "board.plans.approve",
   commandId: CommandId.make("cmd-approve"),
@@ -207,6 +208,7 @@ const approve = (input?: {
   ...(input?.mergeTarget === undefined ? {} : { mergeTarget: input.mergeTarget }),
   ...(input?.autoPlan === undefined ? {} : { autoPlan: input.autoPlan }),
   ...(input?.autoSignOff === undefined ? {} : { autoSignOff: input.autoSignOff }),
+  ...(input?.autoMerge === undefined ? {} : { autoMerge: input.autoMerge }),
   createdAt: NOW,
 });
 
@@ -613,6 +615,62 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("split gate (T3O-
       const manual = approvedEvent(yield* decideEvents(approve(), makeBoard({ plans })));
       expect(manual.payload.card.group).toMatchObject({ autoPlan: false, autoSignOff: false });
     }),
+  );
+
+  it.effect("turns the group's Auto-merge children on for an Auto-build split (T3O-154)", () =>
+    Effect.gen(function* () {
+      const plans = [makePlan({ key: "p1", ordinal: 0 }), makePlan({ key: "p2", ordinal: 1 })];
+      const autoMergeOf = (
+        command: Parameters<typeof approve>[0],
+        parent?: Partial<Parameters<typeof makeCard>[0]>,
+      ) =>
+        decideEvents(
+          approve(command),
+          makeBoard({ plans, ...(parent === undefined ? {} : { parent }) }),
+        ).pipe(Effect.map((events) => approvedEvent(events).payload.card.group?.autoMerge));
+      // OUT-3: Inherit with Auto-build on and the card's Auto-merge unset.
+      expect(yield* autoMergeOf({ autoBuild: true, mergeTarget: "inherit" })).toBe(true);
+      // An explicit off on the card does not stop Auto-build arming it.
+      expect(
+        yield* autoMergeOf(
+          { autoBuild: true, mergeTarget: "inherit" },
+          { autoMergeSetting: false },
+        ),
+      ).toBe(true);
+      // Auto-build off: the card's own Auto-merge decides.
+      expect(
+        yield* autoMergeOf(
+          { autoBuild: false, mergeTarget: "inherit" },
+          { autoMergeSetting: true },
+        ),
+      ).toBe(true);
+      expect(yield* autoMergeOf({ autoBuild: false, mergeTarget: "inherit" })).toBe(false);
+      // An own-branch group keeps its default.
+      expect(yield* autoMergeOf({ autoBuild: false, mergeTarget: "own" })).toBe(true);
+      // An explicit choice on the approval wins over everything.
+      expect(
+        yield* autoMergeOf(
+          { autoBuild: true, mergeTarget: "own", autoMerge: false },
+          { autoMergeSetting: true },
+        ),
+      ).toBe(false);
+    }),
+  );
+
+  it.effect(
+    "arms Auto-merge children when Auto-build comes from the recommendation (T3O-154)",
+    () =>
+      Effect.gen(function* () {
+        const plans = [makePlan({ key: "p1", ordinal: 0 }), makePlan({ key: "p2", ordinal: 1 })];
+        const board = makeBoard({
+          parent: {
+            splitRecommendation: { autoBuild: true, mergeTarget: "inherit" },
+          },
+          plans,
+        });
+        const group = approvedEvent(yield* decideEvents(approve(), board)).payload.card.group;
+        expect(group).toMatchObject({ target: "inherit", autoBuild: true, autoMerge: true });
+      }),
   );
 
   it.effect("falls back for a proposal stored before the recommendation existed", () =>

@@ -11493,6 +11493,7 @@ const make = Effect.gen(function* () {
   /**
    * T3o: the split-sign-off gate's action (T3O-115): Auto sign-off approves a proposed split with
    * the parent's own resolved toggles as the group's settings and the planner's merge target.
+   * Auto-merge is left to the decider, which turns it on for an Auto-build split (T3O-154).
    */
   const autoApproveSplit = Effect.fn("board-supervisor-autoApproveSplit")(function* (
     card: BoardCard,
@@ -11509,7 +11510,6 @@ const make = Effect.gen(function* () {
       mergeTarget: boardSplitRecommendationOf(board, live).mergeTarget,
       autoPlan: resolved.autoPlan.value,
       autoSignOff: resolved.autoSignOff.value,
-      autoMerge: resolved.autoMerge.value,
       createdAt: yield* nowIso,
     });
     if (approved.kind !== "landed") return gateBlockedBy(approved);
