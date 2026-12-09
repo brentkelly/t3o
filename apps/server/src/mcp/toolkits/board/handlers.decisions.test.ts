@@ -136,6 +136,8 @@ const seedTree = Effect.fn("seedTree")(function* () {
         type: "board.plans.approve",
         commandId: CommandId.make(`cmd-approve-${cardId}`),
         cardId,
+        // An Auto-build split defaults Auto-merge on (T3O-154); the toggle tests need it off.
+        autoMerge: false,
         createdAt: t0,
       });
       return yield* childrenOf(cardId);
