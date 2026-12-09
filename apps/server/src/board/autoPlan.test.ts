@@ -463,6 +463,40 @@ it.effect("Auto sign-off approves a split with the parent's own toggles (T3O-115
   );
 });
 
+it.effect(
+  "Auto sign-off arms Auto-merge children for an Auto-build Inherit split (T3O-154)",
+  () => {
+    const card = {
+      ...splitCard("overnight", true),
+      autoSignOffSetting: true,
+      splitRecommendation: { autoBuild: true, mergeTarget: "inherit" as const },
+    };
+    return withGovernor(
+      {
+        board: { cards: [card], plans: splitPlans("overnight"), nextCardNumberByProject: {} },
+        settings,
+      },
+      ({ pumpDomain, board, commands }) =>
+        Effect.gen(function* () {
+          const id = BoardCardId.make("overnight");
+          yield* pumpDomain(cardMoved(card, "sprint", "planning", 1));
+          yield* pumpDomain(stepCompleted(id, "succeeded", 2, PLANNING));
+
+          const approval = (yield* commands).find(
+            (command) => command.type === "board.plans.approve",
+          );
+          assert.ok(approval !== undefined && !("autoMerge" in approval));
+          const parent = cardOf((yield* board).cards, "overnight");
+          assert.deepInclude(parent?.group, {
+            target: "inherit",
+            autoBuild: true,
+            autoMerge: true,
+          });
+        }),
+    );
+  },
+);
+
 it.effect("an auto-plan-only split waits at the gate, unapproved", () => {
   const card = splitCard("epic", false);
   return withGovernor(

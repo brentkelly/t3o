@@ -20,7 +20,8 @@ is the same thing the Merge button does; the switch just also covers next time.
 
 A card inside a group takes its group's **Auto-merge children** setting, whether it merges into the
 group's own branch or to trunk. An Own-branch group has it on by default, so each child merges
-itself down as it finishes, which is what lets the next sibling start. A card's own switch, on or
+itself down as it finishes, which is what lets the next sibling start. A split approved with
+Auto-build on, or from a card with Auto-merge on, starts with it on as well. A card's own switch, on or
 off, overrides the group.
 
 ## Arming the whole board
