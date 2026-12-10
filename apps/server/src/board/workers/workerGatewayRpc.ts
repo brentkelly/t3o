@@ -75,6 +75,8 @@ const runGatewayCall = (
         return host.pendingTurnStartAt(call.threadId);
       case "subagentAwaitingApproval":
         return host.subagentAwaitingApproval(call.threadId);
+      case "personInCurrentRun":
+        return host.personInCurrentRun(call.threadId);
       case "projects":
         return host.projects;
       case "project":

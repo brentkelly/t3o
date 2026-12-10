@@ -213,6 +213,9 @@ const SERVER_COMMAND_PREFIXES = [
   "server:",
 ] as const;
 
+/** Message ids upstream gives a person's answer to a question, and approval feedback. */
+const PERSON_ANSWER_PREFIXES = ["async-answer:", "approval-feedback:"] as const;
+
 /** Whether a person issued this command from a client, read from its id alone. */
 const isHumanCommandId = (commandId: CommandId | null): boolean =>
   commandId !== null && !SERVER_COMMAND_PREFIXES.some((prefix) => commandId.startsWith(prefix));
@@ -664,6 +667,24 @@ const makeThreadGatewayV2 = Effect.gen(function* () {
 
   const shellOf = (threadId: ThreadId) =>
     projections.getThreadShell(threadId).pipe(Effect.mapError(readError("threadShell")));
+
+  /** The command that first wrote this record (a run or message, by id) into the thread's log. */
+  const firstCommandIdOf = (threadId: ThreadId, eventType: string, recordId: string) =>
+    sql<{ readonly commandId: string | null }>`
+      SELECT command_id AS "commandId"
+      FROM orchestration_v2_events
+      WHERE thread_id = ${threadId}
+        AND event_type = ${eventType}
+        AND json_extract(payload_json, '$.id') = ${recordId}
+      ORDER BY sequence
+      LIMIT 1
+    `.pipe(
+      NodeSqliteClient.readOnly,
+      Effect.map((rows) => {
+        const commandId = rows[0]?.commandId;
+        return commandId == null ? null : CommandId.make(commandId);
+      }),
+    );
 
   // T3o: a finished turn's usage, read off the projection the event just updated. A thread
   // that is gone by then (a catch-up over a deleted one) reports nothing.
@@ -1187,6 +1208,45 @@ const makeThreadGatewayV2 = Effect.gen(function* () {
           : { text: newest.text, createdAt: DateTime.formatIso(newest.createdAt) };
       },
       Effect.mapError(readError("latestAssistantMessage")),
+    ),
+    // T3o (T3O-155): read at call time from the in-flight run's own records. Tracking turn
+    // signals instead misses steers, held worker signals and server restarts.
+    personInCurrentRun: Effect.fn("ThreadGatewayV2.personInCurrentRun")(
+      function* (threadId) {
+        const shell = yield* shellOf(threadId);
+        const runId = shell?.activeRunId ?? null;
+        if (runId === null) return "no" as const;
+        const { runs, messages } = yield* projections.getThreadRecords(
+          threadId,
+          ["runs", "messages"],
+          { runIds: [runId], messageRoles: ["user"], messageRunIds: [runId] },
+        );
+        const run = runs.find((candidate) => candidate.id === runId);
+        if (run === undefined) return "no" as const;
+        const opening =
+          messages.find((message) => message.id === run.userMessageId) ??
+          (yield* projections.getThreadRecords(threadId, ["messages"], {
+            messageIds: [run.userMessageId],
+          })).messages[0];
+        if (opening !== undefined) {
+          const commandId = yield* firstCommandIdOf(threadId, "run.created", runId);
+          if (runOrigin(commandId, run, opening) === "human") return "yes" as const;
+        }
+        for (const message of opening === undefined ? messages : [opening, ...messages]) {
+          if (message.createdBy !== "user") continue;
+          if (message.id !== run.userMessageId && message.creationSource !== "server") {
+            return "yes" as const;
+          }
+          // A person's answer to the agent's question, or approval feedback, is stored as the
+          // server's: its command tells it apart from the board's own answers.
+          if (PERSON_ANSWER_PREFIXES.some((prefix) => message.id.startsWith(prefix))) {
+            const commandId = yield* firstCommandIdOf(threadId, "message.updated", message.id);
+            if (isHumanCommandId(commandId)) return "yes" as const;
+          }
+        }
+        return "no" as const;
+      },
+      Effect.mapError(readError("personInCurrentRun")),
     ),
     // The timeout sweep's life sign: the thread's own update time moves with
     // every message, turn item and run change the engine records.

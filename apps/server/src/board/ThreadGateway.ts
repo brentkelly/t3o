@@ -220,6 +220,9 @@ export interface BoardProjectDetail extends BoardProject {
 }
 
 /** The newest assistant message on a thread. */
+/** `personInCurrentRun`'s answer: `no` also covers a thread with no run in flight. */
+export type BoardRunPresence = "yes" | "no" | "unknown";
+
 export interface BoardAssistantMessage {
   readonly text: string;
   readonly createdAt: string;
@@ -430,6 +433,11 @@ export interface ThreadGatewayShape {
   readonly subagentAwaitingApproval: (
     threadId: ThreadId,
   ) => Effect.Effect<boolean, ThreadReadError>;
+  /** Whether a person took part in the thread's in-flight run: started it, steered it, or answered
+      its question. `unknown` when the thread's worker can't say (T3O-155). */
+  readonly personInCurrentRun: (
+    threadId: ThreadId,
+  ) => Effect.Effect<BoardRunPresence, ThreadReadError>;
 
   /** Every project, deleted ones included. */
   readonly projects: () => Effect.Effect<ReadonlyArray<BoardProject>, ThreadReadError>;

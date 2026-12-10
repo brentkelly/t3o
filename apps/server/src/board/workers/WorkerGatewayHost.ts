@@ -879,6 +879,7 @@ export const makeWorkerGatewayHost = Effect.gen(function* () {
     lastSignalAt: (threadId) => wireRead(local.lastSignalAt(threadId)),
     pendingTurnStartAt: (threadId) => wireRead(local.pendingTurnStartAt(threadId)),
     subagentAwaitingApproval: (threadId) => wireRead(local.subagentAwaitingApproval(threadId)),
+    personInCurrentRun: (threadId) => wireRead(local.personInCurrentRun(threadId)),
     projects: wireRead(local.projects()),
     project: (projectId) => wireRead(local.project(projectId)),
     subscribeSignals: (afterSequence, withUsage) =>
