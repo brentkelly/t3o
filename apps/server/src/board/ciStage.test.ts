@@ -3562,6 +3562,39 @@ it.effect("a restart that can't start a pass reports the hold's reason", () =>
   }),
 );
 
+it.effect("a restart that abandons a fix agent and can't start a pass holds the old one", () =>
+  Effect.gen(function* () {
+    const { runner } = yield* scriptedRunner([{ result: "failed", failedIndex: 1, exitCode: 1 }]);
+    const subject = card("restart-start-lost", review);
+    let refuseStart = false;
+    yield* withGovernor(
+      {
+        board: boardWith([subject]),
+        settings,
+        failCommand: (command) =>
+          refuseStart &&
+          command.type === "board.card.record-ci" &&
+          command.action.kind === "start-pass",
+      },
+      (h) =>
+        Effect.gen(function* () {
+          yield* enterCiAndRun(h, subject, 1);
+          const fixing = (yield* live(h, subject.id)).ci!;
+          assert.strictEqual(fixing.phase, "fixing");
+          refuseStart = true;
+          assert.deepStrictEqual(yield* h.reactor.restartCi(subject.id, plainRestart), {
+            outcome: "held",
+            reason: "CI couldn't start a new pass.",
+          });
+          assert.strictEqual(stepStatus(yield* h.board, subject.id), "abandoned");
+          const after = (yield* live(h, subject.id)).ci!;
+          assert.strictEqual(after.runId, fixing.runId);
+          assert.strictEqual(after.phase, "held");
+        }),
+    ).pipe(Effect.provideService(BoardCiRunner, runner));
+  }),
+);
+
 it.effect("a restart of a settled pass that can't start reports the bare cause", () =>
   Effect.gen(function* () {
     const { runner } = yield* scriptedRunner([{ result: "failed", failedIndex: 1 }]);

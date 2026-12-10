@@ -6961,7 +6961,14 @@ const make = Effect.gen(function* () {
     const heldCause = yield* startCiPass(card.id, {
       fixThreadId: null,
       fresh: options.freshAttempts,
-    });
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("board supervisor: restart CI couldn't start a pass", {
+          cardId: card.id,
+          error,
+        }).pipe(Effect.as(undefined)),
+      ),
+    );
     if (live !== null) yield* schedule();
     const board = yield* readBoard;
     const after = board.cards.find((candidate) => candidate.id === card.id);
@@ -6974,10 +6981,12 @@ const make = Effect.gen(function* () {
       return { outcome: "restarted", replaced } as const;
     }
     // The bare cause: the agent relays it, and must never point the person at Retry CI.
-    return {
-      outcome: "held",
-      reason: heldCause ?? "CI couldn't start a new pass; the card's activity says why.",
-    } as const;
+    const reason = heldCause ?? "CI couldn't start a new pass.";
+    // The old pass lost its fiber and any fix agent; left live, nothing would ever resume it.
+    if (after.ci !== null && isCiPassLive(after, after.ci.runId)) {
+      yield* holdCiPass(after, after.ci.runId, reason);
+    }
+    return { outcome: "held", reason } as const;
   });
 
   /**
