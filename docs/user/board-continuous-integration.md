@@ -235,8 +235,11 @@ space, then press **Retry CI**.
 steps and any CI agent are stopped, and the card waits with "Stopped by you" until you press Retry
 CI.
 
-Retry CI, Stop CI, Send back to review anyway, Skip CI and skipping a step are for people only;
-agents can't press them.
+You can ask any agent to rerun CI, for example once it has fixed something for you; it commits its
+fix first, and pushes it when CI checks the pull request. A run that's still going is replaced.
+When you tell an agent to rerun, it starts with fresh fix attempts, as **Retry CI** does. When an
+agent restarts CI on its own, the fix attempts already used are kept, so a card that ran out still
+comes back to you. Skip CI, Send back to review anyway and skipping a step stay with people.
 
 Turning **Run CI for this project** off asks first when cards are in CI: they move on to Ready for
 merge with auto-merge off. Removing every step does not turn CI off: cards already in CI wait until

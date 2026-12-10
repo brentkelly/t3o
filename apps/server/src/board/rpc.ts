@@ -557,8 +557,8 @@ function makeBoardRpcHandlers(
         deps.boardSupervisor.skipCi(input.cardId, services.stampActor),
       ),
 
-    /** Retry CI, Stop CI and "Send back to review anyway":
-        human-only, like Skip CI; no agent tool reaches them. */
+    /** Retry CI, Stop CI and "Send back to review anyway": a human's buttons. Agents restart CI
+        through board_restart_ci (T3O-155); Send back and Skip CI stay human-only. */
     [BOARD_WS_METHODS.retryCi]: (input: BoardCiActionInput) =>
       authorized(
         BOARD_WS_METHODS.retryCi,
