@@ -209,7 +209,7 @@ export const boardRpcHandlers = Effect.fn("boardRpc.handlers")(function* (
       // Optional so board-only harnesses need no source control stack; ws.ts always has one.
       projectTokenStatus: boardProjectTokenStatus(
         threads,
-        Option.getOrElse(yield* Effect.serviceOption(SourceControlDrivers), () => []),
+        Option.getOrElse(yield* Effect.serviceOption(SourceControlDrivers), () => null),
       ),
     }),
     // Worker management, and the worker side's handshake.

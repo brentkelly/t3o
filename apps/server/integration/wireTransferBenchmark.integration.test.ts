@@ -216,6 +216,18 @@ import * as WorkspaceFileSystem from "../src/workspace/WorkspaceFileSystem.ts";
 import * as WorkspaceFolders from "../src/workspace/WorkspaceFolders.ts";
 import * as WorkspacePaths from "../src/workspace/WorkspacePaths.ts";
 import * as Ws from "../src/ws.ts";
+// T3o: Ws.layer now asks for the board services the shell handlers register.
+import { BoardEngine } from "../src/board/BoardEngine.ts";
+import { BoardQueries } from "../src/board/BoardQueries.ts";
+import { BoardThreadTail } from "../src/board/boardThreadTail.ts";
+import { BoardCapacityClient } from "../src/board/capacity/BoardCapacityClient.ts";
+import { SupervisorReactor } from "../src/board/supervisorReactor.ts";
+import { ThreadGateway } from "../src/board/ThreadGateway.ts";
+import { BoardCardMover } from "../src/board/workers/BoardCardMove.ts";
+import { WorkerGatewayHost } from "../src/board/workers/WorkerGatewayHost.ts";
+import { BoardWorkers } from "../src/board/workers/BoardWorkers.ts";
+import { BoardWorkspaces } from "../src/board/workspace/BoardWorkspace.ts";
+import { WorktreeRetirer } from "../src/board/worktreeRetire.ts";
 import {
   diffWebSocketTransferTotals,
   measureHttpGet,
@@ -1410,6 +1422,18 @@ const runModeBenchmark = Effect.fn("wireBench.runModeBenchmark")(function* (
         Layer.mock(LayoutCommandApprovalWrites.LayoutCommandApprovalWrites)({}),
         Layer.mock(WorkspaceFileSystem.WorkspaceFileSystem)({}),
         Layer.mock(WorktreeSetupTracker.WorktreeSetupTracker)({}),
+        // T3o: the board services Ws.layer requires. This harness never calls them.
+        Layer.mock(BoardCardMover)({}),
+        Layer.mock(BoardEngine)({}),
+        Layer.mock(BoardQueries)({}),
+        Layer.mock(BoardThreadTail)({}),
+        Layer.mock(BoardWorkers)({}),
+        Layer.mock(BoardWorkspaces)({ local: {} as never, forBoard: (() => ({})) as never }),
+        Layer.mock(SupervisorReactor)({}),
+        Layer.mock(BoardCapacityClient)({ localBoardId: "env-test" }),
+        Layer.mock(ThreadGateway)({}),
+        Layer.mock(WorkerGatewayHost)({}),
+        Layer.mock(WorktreeRetirer)({}),
         Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
         Layer.mock(VcsProcess.VcsProcess)({
           run: (input) =>
