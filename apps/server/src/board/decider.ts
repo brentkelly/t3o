@@ -4760,6 +4760,15 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
         );
       }
       const written = target.kind === "plan" ? target.childPlan : target.plan;
+      if (
+        command.expectedUpdatedAt !== undefined &&
+        command.expectedUpdatedAt !== written.updatedAt
+      ) {
+        return yield* invariant(
+          command,
+          "The plan changed since you read it; re-read it with board_get_plan and retry.",
+        );
+      }
       const writtenCardId = written.cardId;
       const live = livePlanReviewStep(board, writtenCardId);
       const reviewRound = isBoardPlanReviewRunning(live) ? live?.planReviewRound : undefined;

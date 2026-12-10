@@ -18,6 +18,7 @@ import {
   type BoardReviewCarryRuling,
   parseReviewStepId,
   boardCardEffectivePriority,
+  boardCardLiveChildren,
   boardCardPlans,
   boardCardStepCompletions,
   boardCardStepState,
@@ -56,6 +57,7 @@ import {
   type BoardCardUnarchiveCommand,
   type BoardCardUpdateCommand,
   type BoardCard,
+  type BoardPlan,
   type BoardCardPullRequest,
   type BoardCardPullRequestTarget,
   BoardLabelId,
@@ -1167,21 +1169,33 @@ const planFilesAttacher = Effect.fn("BoardToolkit.planFilesAttacher")(function* 
   return { attach, readCard };
 });
 
-/** The scan a plan write runs, as the result fields it adds. */
+/**
+ * The scan a plan write runs, as the result fields it adds. `holder` is the card whose text is
+ * written when it isn't the caller's (a forwarded edit, T3O-156): new files still attach to the
+ * caller, which the holder inherits, and earlier ones are looked up from the holder down.
+ */
 const scanPlanBodies = Effect.fn("BoardToolkit.scanPlanBodies")(function* (
   deps: BoardToolDeps,
   card: BoardCard,
   bodies: ReadonlyArray<string>,
-  onCardKey?: string,
+  options?: { readonly onCardKey?: string; readonly holder?: BoardCard },
 ) {
   const files = yield* planFilesAttacher(deps, card);
   const board = yield* readBoardState(deps);
+  const holder = options?.holder;
   return yield* scanPlanFiles({
     bodies,
-    onCardKey,
+    onCardKey: options?.onCardKey ?? (holder === undefined ? undefined : card.key),
     attach: (paths) => files.attach(paths, "scan"),
-    readCard: files.readCard,
-    ancestors: boardCardAncestors(board, card),
+    readCard:
+      holder === undefined
+        ? files.readCard
+        : readBoardState(deps).pipe(
+            Effect.map(
+              (latest) => latest.cards.find((candidate) => candidate.id === holder.id) ?? null,
+            ),
+          ),
+    ancestors: boardCardAncestors(board, holder ?? card),
   });
 });
 
@@ -1200,14 +1214,16 @@ const planWriteCommand = (
   body: string,
   commandId: BoardPlanWriteCommand["commandId"],
   createdAt: BoardPlanWriteCommand["createdAt"],
-  expectedTarget?: "plan",
+  forwarded?: { readonly expectedUpdatedAt: BoardPlan["updatedAt"] },
 ): BoardPlanWriteCommand => ({
   type: "board.plan.write",
   commandId,
   cardId: card.id,
   planId,
   body,
-  ...(expectedTarget === undefined ? {} : { expectedTarget }),
+  ...(forwarded === undefined
+    ? {}
+    : { expectedTarget: "plan" as const, expectedUpdatedAt: forwarded.expectedUpdatedAt }),
   createdAt,
 });
 
@@ -1247,9 +1263,15 @@ const forwardedTargetBody = Effect.fn("BoardToolkit.forwardedTargetBody")(functi
 const forwardedNotice = (
   board: BoardState,
   target: ForwardedPlanTarget,
-  briefSynced: boolean | null,
+  briefSynced: boolean | null | "unchanged",
 ) => {
   const key = target.child.key;
+  if (briefSynced === "unchanged") {
+    return {
+      notified: false,
+      notice: `${key}'s text already reads like this; nothing was written and its agent was not messaged.`,
+    };
+  }
   const notified = boardPlanChangeNotifies(board, target.child);
   const state = boardCardStepState(board, target.child.id);
   const parts = [
@@ -1274,6 +1296,14 @@ const forwardedNotice = (
   };
 };
 
+/** T3o: a plan on a split card whose own child is gone; nothing builds from its text (T3O-156). */
+const ownPlanNotice = (board: BoardState, plan: BoardPlan): { readonly notice?: string } =>
+  boardCardLiveChildren(board, plan.cardId).length === 0
+    ? {}
+    : {
+        notice: `Plan '${plan.title}' has no live card made from it (its child was archived or never created), so nothing builds from this text.`,
+      };
+
 /**
  * T3o: write a parent plan's new body onto the child's single plan (T3O-156). The child's
  * brief follows only while it is still the plan's old text; a failed sync never fails the
@@ -1287,6 +1317,13 @@ const writeForwardedPlan = Effect.fn("BoardToolkit.writeForwardedPlan")(function
   body: string,
 ) {
   const previousPlan = yield* forwardedTargetBody(deps, target);
+  if (previousPlan === body) {
+    return {
+      forwardedTo: target.child.key,
+      target: "plan" as const,
+      ...forwardedNotice(board, target, "unchanged"),
+    };
+  }
   const detail = yield* deps.board
     .boardCardDetail(target.child.id)
     .pipe(Effect.mapError(internalError));
@@ -1297,7 +1334,7 @@ const writeForwardedPlan = Effect.fn("BoardToolkit.writeForwardedPlan")(function
     body,
     yield* mintCommandId,
     yield* nowIso,
-    "plan",
+    { expectedUpdatedAt: target.childPlan.updatedAt },
   );
   yield* dispatch(deps, command, undefined, [target.child.id]);
   const briefMatched =
@@ -2449,7 +2486,7 @@ const rawBoardHandlers = {
       deps,
       card,
       input.plans.map((plan) => plan.body),
-      input.plans.length > 1 ? card.key : undefined,
+      input.plans.length > 1 ? { onCardKey: card.key } : undefined,
     );
     const command: BoardPlansProposeCommand = {
       type: "board.plans.propose",
@@ -2512,7 +2549,12 @@ const rawBoardHandlers = {
     return {
       plan,
       body: body ?? "",
-      ...(target?.kind === "refused" ? { forwardedTo: target.child.key } : {}),
+      ...(target?.kind === "refused"
+        ? {
+            forwardedTo: target.child.key,
+            notice: `This is the text approved at the split; ${target.child.key} may have built from a later version. ${target.message}`,
+          }
+        : ownPlanNotice(board, plan)),
     };
   }),
 
@@ -2527,14 +2569,23 @@ const rawBoardHandlers = {
         message: `Plan '${input.planId}' became card ${target.child.key}, which still needs planning, so its brief is the plan. A whole-body write could overwrite edits made to that brief since the split; change it with board_edit_plan instead.`,
       });
     }
-    const files = yield* scanPlanBodies(deps, card, [input.body]);
+    const files = yield* scanPlanBodies(
+      deps,
+      card,
+      [input.body],
+      target.kind === "own" ? undefined : { holder: target.child },
+    );
     const body = files.bodies[0] ?? input.body;
     if (target.kind === "own") {
       yield* dispatch(
         deps,
         planWriteCommand(card, input.planId, body, yield* mintCommandId, yield* nowIso),
       );
-      return { planId: input.planId, ...planFileFields(files) };
+      return {
+        planId: input.planId,
+        ...planFileFields(files),
+        ...ownPlanNotice(board, target.plan),
+      };
     }
     const forwarded = yield* writeForwardedPlan(deps, board, card, target, body);
     return { planId: input.planId, ...planFileFields(files), ...forwarded };
@@ -2565,7 +2616,12 @@ const rawBoardHandlers = {
             : `${edited.message} It is matched against ${target.child.key}'s current text; re-read it with board_get_plan.`,
       });
     }
-    const files = yield* scanPlanBodies(deps, card, [edited.body]);
+    const files = yield* scanPlanBodies(
+      deps,
+      card,
+      [edited.body],
+      target.kind === "own" ? undefined : { holder: target.child },
+    );
     const body = files.bodies[0] ?? edited.body;
     const result: ReturnType<typeof planFileFields> &
       Partial<ReturnType<typeof forwardedNotice>> & {
@@ -2579,7 +2635,7 @@ const rawBoardHandlers = {
         deps,
         planWriteCommand(card, input.planId, body, yield* mintCommandId, yield* nowIso),
       );
-      return result;
+      return { ...result, ...ownPlanNotice(board, target.plan) };
     }
     if (target.kind === "brief") {
       const brief = body.trim();
@@ -2588,6 +2644,14 @@ const rawBoardHandlers = {
           code: "invalid-input",
           message: `These edits would empty ${target.child.key}'s brief, which stands in for its plan; keep some text.`,
         });
+      }
+      if (brief === (current ?? "").trim()) {
+        return {
+          ...result,
+          forwardedTo: target.child.key,
+          target: "brief" as const,
+          ...forwardedNotice(board, target, "unchanged"),
+        };
       }
       const command: BoardCardUpdateCommand = {
         type: "board.card.update",

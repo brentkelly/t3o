@@ -6348,6 +6348,10 @@ export const BoardPlanWriteCommand = Schema.Struct({
       parent plan forwards to its split child's single plan; a mismatch is refused. Absent
       means `own`. */
   expectedTarget: Schema.optional(Schema.Literals(["own", "plan"])),
+  /** T3o: the written plan's `updatedAt` when the caller read its body (T3O-156). A forwarded
+      write sets it, because the child's own agent may write that plan too; a mismatch is
+      refused instead of overwriting the newer text. */
+  expectedUpdatedAt: Schema.optional(IsoDateTime),
   createdAt: IsoDateTime,
 });
 export type BoardPlanWriteCommand = typeof BoardPlanWriteCommand.Type;

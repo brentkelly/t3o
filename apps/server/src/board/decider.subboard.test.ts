@@ -799,6 +799,17 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
       }),
     );
 
+    it.effect("refuses a forwarded write when the child's plan changed since it was read", () =>
+      Effect.gen(function* () {
+        const stale = { ...write("plan"), expectedUpdatedAt: "2025-12-31T00:00:00.000Z" };
+        const failure = yield* decideFail(stale as BoardCommand, planned());
+        assert.include(String(failure), "changed since you read it");
+        const fresh = { ...write("plan"), expectedUpdatedAt: NOW };
+        const events = yield* decideEvents(fresh as BoardCommand, planned());
+        assert.strictEqual(events[0]?.type, "board.plan-written");
+      }),
+    );
+
     it.effect("refuses a forwarded edit once the child has finished building", () =>
       Effect.gen(function* () {
         const failure = yield* decideFail(write("plan"), planned("review"));
