@@ -400,4 +400,46 @@ it.layer(layer)("plan files (T3O-138)", (it) => {
       });
     }),
   );
+
+  it.effect("a forwarded edit keeps the child's footer naming the parent's files (T3O-156)", () =>
+    Effect.gen(function* () {
+      using pad = scratch();
+      const f = yield* fixture("split-forward");
+      const mock = pad.file("mock.html", "<p>split</p>");
+      yield* boardHandlers
+        .board_propose_plans({
+          plans: [
+            { key: "a", title: "A", summary: "s", dependsOn: [], body: `Uses \`${mock}\`.` },
+            { key: "b", title: "B", summary: "s", dependsOn: [], body: "No files." },
+          ],
+          splitRationale: "Two independently reviewable pieces worth their own branch and review.",
+        })
+        .pipe(f.withScope);
+      yield* f.engine.dispatch({
+        type: "board.plans.approve",
+        commandId: CommandId.make("cmd-approve-split-forward"),
+        cardId: f.cardId,
+        createdAt: t0,
+      });
+      const board = (yield* (yield* boardStackSnapshotQuery).getCommandReadModel()).board;
+      const parent = board?.cards.find((card) => card.id === f.cardId);
+      const child = board?.cards.find(
+        (card) => card.parentCardId === f.cardId && card.title === "A",
+      );
+      // The cited file is gone now: the footer must still find it on the parent.
+      NodeFS.rmSync(mock);
+      const result = yield* boardHandlers
+        .board_edit_plan({
+          planId: boardPlanId(f.cardId, "a"),
+          edits: [{ old_text: "Uses", new_text: "Still uses" }],
+        })
+        .pipe(f.withScope);
+      assert.strictEqual(result.forwardedTo, child!.key);
+      assert.isUndefined(result.fileWarnings);
+      const queries = yield* BoardQueries;
+      const childBody = (yield* queries.boardPlanBody(boardPlanId(child!.id, "a"))) ?? "";
+      assert.include(childBody, "Still uses");
+      assert.include(childBody, `\`mock.html\` (on ${parent!.key})`);
+    }),
+  );
 });

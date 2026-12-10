@@ -4464,47 +4464,39 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("board decider", 
     }),
   );
 
-  it.effect(
-    "board_write_plan rejects a missing plan and a locked plan, and writes an unlocked one",
-    () =>
-      Effect.gen(function* () {
-        const planId = boardPlanId(BoardCardId.make("card-1"), "p1");
-        const basePlan: BoardPlan = {
-          planId,
+  it.effect("board_write_plan rejects a missing plan and writes an existing one", () =>
+    Effect.gen(function* () {
+      const planId = boardPlanId(BoardCardId.make("card-1"), "p1");
+      const basePlan: BoardPlan = {
+        planId,
+        cardId: BoardCardId.make("card-1"),
+        title: "P1",
+        summary: "s",
+        dependsOn: [],
+        ordinal: 0,
+        locked: false,
+        createdAt: NOW,
+        updatedAt: NOW,
+      };
+      const write = (): BoardCommand =>
+        ({
+          type: "board.plan.write",
+          commandId: CommandId.make("cmd-write"),
           cardId: BoardCardId.make("card-1"),
-          title: "P1",
-          summary: "s",
-          dependsOn: [],
-          ordinal: 0,
-          locked: false,
+          planId,
+          body: "new body",
           createdAt: NOW,
-          updatedAt: NOW,
-        };
-        const write = (): BoardCommand =>
-          ({
-            type: "board.plan.write",
-            commandId: CommandId.make("cmd-write"),
-            cardId: BoardCardId.make("card-1"),
-            planId,
-            body: "new body",
-            createdAt: NOW,
-          }) as const;
+        }) as const;
 
-        const missing = yield* decideFail(write(), cardReadModel());
-        assert.include(String(missing), "does not exist");
+      const missing = yield* decideFail(write(), cardReadModel());
+      assert.include(String(missing), "does not exist");
 
-        const locked = yield* decideFail(
-          write(),
-          cardReadModel({ plans: [{ ...basePlan, locked: true }] }),
-        );
-        assert.include(String(locked), "locked");
-
-        const ok = yield* decide(write(), cardReadModel({ plans: [basePlan] }));
-        assert.strictEqual(ok.type, "board.plan-written");
-        if (ok.type === "board.plan-written") {
-          assert.strictEqual(ok.payload.body, "new body");
-        }
-      }),
+      const ok = yield* decide(write(), cardReadModel({ plans: [basePlan] }));
+      assert.strictEqual(ok.type, "board.plan-written");
+      if (ok.type === "board.plan-written") {
+        assert.strictEqual(ok.payload.body, "new body");
+      }
+    }),
   );
 
   // ── Per-card base branch ───────────────────────────

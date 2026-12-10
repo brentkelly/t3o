@@ -8,7 +8,9 @@ import {
   BoardCardId,
   boardPlanId,
   BoardStageId,
+  type BoardCard,
   type BoardCardPullRequest,
+  type BoardPlanId,
   type BoardCardPullRequestTarget,
   CommandId,
   EnvironmentId,
@@ -31,6 +33,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import type { McpInvocationScope } from "../../McpInvocationContext.ts";
 import { BoardEngine } from "../../../board/BoardEngine.ts";
 import { BoardQueries } from "../../../board/BoardQueries.ts";
+import { BoardCommandInvariantError } from "../../../board/errors.ts";
 import { ThreadGateway } from "../../../board/ThreadGateway.ts";
 import {
   SupervisorReactor,
@@ -1822,41 +1825,6 @@ it.layer(makeLayer("t3o-board-mcp-test-"))("board mcp toolkit", (it) => {
     }),
   );
 
-  it.effect("board_edit_plan refuses a locked plan before matching its stale body", () =>
-    Effect.gen(function* () {
-      yield* seed();
-      const planId = boardPlanId(cardId, "locked");
-      yield* boardHandlers
-        .board_propose_plans({
-          plans: [{ key: "locked", title: "L", summary: "s", dependsOn: [], body: "old body" }],
-        })
-        .pipe(withScope(linkedThread));
-      // No command locks a plan today, so the read model is doctored to show one.
-      const engine = yield* BoardEngine;
-      const lockedEngine = {
-        ...engine,
-        getReadModel: engine.getReadModel.pipe(
-          Effect.map((model) => ({
-            ...model,
-            board: model.board && {
-              ...model.board,
-              plans: (model.board.plans ?? []).map((plan) =>
-                plan.planId === planId ? { ...plan, locked: true } : plan,
-              ),
-            },
-          })),
-        ),
-      };
-      const failure = yield* Effect.flip(
-        boardHandlers
-          .board_edit_plan({ planId, edits: [{ old_text: "not in the db body", new_text: "x" }] })
-          .pipe(withScope(linkedThread), Effect.provideService(BoardEngine, lockedEngine)),
-      );
-      assert.strictEqual(failure.code, "rejected");
-      assert.include(failure.message, "edit the file instead");
-    }),
-  );
-
   it.effect("board_propose_plans carries the Planned flags and the recommendation (T3O-31)", () =>
     Effect.gen(function* () {
       yield* seed();
@@ -2926,6 +2894,353 @@ it.layer(makeLayer("t3o-board-mcp-test-"))("board mcp toolkit", (it) => {
           .pipe(withScope(childThread)),
       );
       assert.strictEqual(failure.code, "plan-not-found");
+    }),
+  );
+
+  // ── T3O-156: after a split a plan id stands for its child ───────────
+
+  /** A split into a planned child (from "a") and a brief-only child (from "b"). */
+  const seedSplit = Effect.fn("seedSplit")(function* (suffix: string) {
+    const own = yield* seedOwnCard(suffix);
+    const engine = yield* boardStackEngine;
+    yield* boardHandlers
+      .board_propose_plans({
+        plans: [
+          { key: "a", title: "A", summary: "s", dependsOn: [], body: "# A\n\nShip a.\n" },
+          { key: "b", title: "B", summary: "s", dependsOn: [], body: "Brief b.", planned: false },
+        ],
+        splitRationale:
+          "Two independently reviewable pieces, each worth its own branch, build and review.",
+      })
+      .pipe(withScope(own.ownThread));
+    yield* engine.dispatch({
+      type: "board.plans.approve",
+      commandId: CommandId.make(`cmd-approve-${suffix}`),
+      cardId: own.ownCard,
+      createdAt: t0,
+    });
+    const board = (yield* (yield* boardStackSnapshotQuery).getCommandReadModel()).board!;
+    const childOf = (key: string) =>
+      board.cards.find((card) => card.sourcePlanId === boardPlanId(own.ownCard, key))!;
+    const linkThread = Effect.fn("linkThread")(function* (child: BoardCard) {
+      const threadId = ThreadId.make(`thread-${suffix}-${child.id}`);
+      yield* engine.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`cmd-thread-${suffix}-${child.id}`),
+        threadId,
+        projectId: own.ownProject,
+        title: "Child thread",
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5-codex" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdAt: t0,
+      });
+      yield* engine.dispatch({
+        type: "board.card.link-thread",
+        commandId: CommandId.make(`cmd-link-${suffix}-${child.id}`),
+        cardId: child.id,
+        threadId,
+        role: "planning",
+        createdAt: t0,
+      });
+      return threadId;
+    });
+    const parentKey = board.cards.find((card) => card.id === own.ownCard)!.key;
+    return { ...own, parentKey, planned: childOf("a"), briefOnly: childOf("b"), linkThread };
+  });
+
+  const planBody = Effect.fn("planBody")(function* (planId: BoardPlanId) {
+    return yield* (yield* BoardQueries).boardPlanBody(planId);
+  });
+  const briefOf = Effect.fn("briefOf")(function* (card: BoardCardId) {
+    return (yield* (yield* BoardQueries).boardCardDetail(card))?.brief ?? null;
+  });
+
+  it.effect("board_edit_plan on a split plan edits the child's plan and its matching brief", () =>
+    Effect.gen(function* () {
+      const split = yield* seedSplit("forward-plan");
+      const parentPlan = boardPlanId(split.ownCard, "a");
+      const childPlan = boardPlanId(split.planned.id, "a");
+      const edited = yield* boardHandlers
+        .board_edit_plan({
+          planId: parentPlan,
+          edits: [{ old_text: "Ship a.", new_text: "Ship a now." }],
+        })
+        .pipe(withScope(split.ownThread));
+      assert.strictEqual(edited.forwardedTo, split.planned.key);
+      assert.strictEqual(edited.target, "plan");
+      assert.strictEqual(edited.briefSynced, true);
+      assert.strictEqual(edited.notified, false);
+      assert.include(edited.notice, `The change is on card ${split.planned.key}`);
+      assert.include(edited.notice, "has no agent running");
+      assert.strictEqual(yield* planBody(childPlan), "# A\n\nShip a now.\n");
+      // The parent keeps the plan as approved.
+      assert.strictEqual(yield* planBody(parentPlan), "# A\n\nShip a.\n");
+      assert.strictEqual(yield* briefOf(split.planned.id), "# A\n\nShip a now.");
+      // Reads under the parent id return the child's text, so a follow-up edit matches.
+      const read = yield* boardHandlers
+        .board_get_plan({ planId: parentPlan })
+        .pipe(withScope(split.ownThread));
+      assert.strictEqual(read.plan.planId, parentPlan);
+      assert.strictEqual(read.body, "# A\n\nShip a now.\n");
+      assert.strictEqual(read.forwardedTo, split.planned.key);
+      // The child's activity row names the parent as its source.
+      const rows = (yield* (yield* BoardQueries).boardCardActivity(split.planned.id)).filter(
+        (row) => row.kind === "plan-written",
+      );
+      assert.strictEqual(rows.length, 1);
+      assert.strictEqual(rows[0]?.actor.sourceCardKey, split.parentKey);
+    }),
+  );
+
+  it.effect("a forwarded edit matches the child's own text and leaves a diverged brief", () =>
+    Effect.gen(function* () {
+      const split = yield* seedSplit("forward-diverged");
+      const parentPlan = boardPlanId(split.ownCard, "a");
+      const childThread = yield* split.linkThread(split.planned);
+      yield* boardHandlers
+        .board_edit_plan({
+          planId: boardPlanId(split.planned.id, "a"),
+          edits: [{ old_text: "Ship a.", new_text: "Ship a, child's way." }],
+        })
+        .pipe(withScope(childThread));
+      const stale = yield* Effect.flip(
+        boardHandlers
+          .board_edit_plan({ planId: parentPlan, edits: [{ old_text: "Ship a.", new_text: "x" }] })
+          .pipe(withScope(split.ownThread)),
+      );
+      assert.strictEqual(stale.code, "invalid-input");
+      assert.include(stale.message, `matched against ${split.planned.key}'s current text`);
+      const edited = yield* boardHandlers
+        .board_edit_plan({
+          planId: parentPlan,
+          edits: [{ old_text: "child's way.", new_text: "child's way, and fast." }],
+        })
+        .pipe(withScope(split.ownThread));
+      assert.strictEqual(edited.briefSynced, false);
+      assert.include(edited.notice, "brief was left as it is");
+      assert.strictEqual(
+        yield* planBody(boardPlanId(split.planned.id, "a")),
+        "# A\n\nShip a, child's way, and fast.\n",
+      );
+      assert.strictEqual(yield* briefOf(split.planned.id), "# A\n\nShip a.\n");
+    }),
+  );
+
+  it.effect(
+    "a brief-only child's brief is the plan: edits land on it, whole writes are refused",
+    () =>
+      Effect.gen(function* () {
+        const split = yield* seedSplit("forward-brief");
+        const parentPlan = boardPlanId(split.ownCard, "b");
+        const read = yield* boardHandlers
+          .board_get_plan({ planId: parentPlan })
+          .pipe(withScope(split.ownThread));
+        assert.strictEqual(read.target, "brief");
+        assert.strictEqual(read.body, "Brief b.");
+        const edited = yield* boardHandlers
+          .board_edit_plan({
+            planId: parentPlan,
+            edits: [{ old_text: "b.", new_text: "b, revised." }],
+          })
+          .pipe(withScope(split.ownThread));
+        assert.strictEqual(edited.target, "brief");
+        assert.strictEqual(yield* briefOf(split.briefOnly.id), "Brief b, revised.");
+        const written = yield* Effect.flip(
+          boardHandlers
+            .board_write_plan({ planId: parentPlan, body: "Whole new brief" })
+            .pipe(withScope(split.ownThread)),
+        );
+        assert.strictEqual(written.code, "rejected");
+        assert.include(written.message, "board_edit_plan");
+        // A split child's context no longer shows the parent's approved body.
+        const childThread = yield* split.linkThread(split.briefOnly);
+        const context = yield* boardHandlers.board_get_card_context().pipe(withScope(childThread));
+        assert.strictEqual(context.sourcePlan?.plan.planId, parentPlan);
+        assert.isNull(context.sourcePlan?.body);
+      }),
+  );
+
+  it.effect("a brief-only child that planned one plan of its own takes the edit on that plan", () =>
+    Effect.gen(function* () {
+      const split = yield* seedSplit("forward-replanned");
+      const childThread = yield* split.linkThread(split.briefOnly);
+      yield* boardHandlers
+        .board_propose_plans({
+          plans: [{ key: "own", title: "Own", summary: "s", dependsOn: [], body: "Own plan." }],
+        })
+        .pipe(withScope(childThread));
+      const edited = yield* boardHandlers
+        .board_edit_plan({
+          planId: boardPlanId(split.ownCard, "b"),
+          edits: [{ old_text: "Own plan.", new_text: "Own plan, amended." }],
+        })
+        .pipe(withScope(split.ownThread));
+      assert.strictEqual(edited.target, "plan");
+      assert.strictEqual(edited.briefSynced, false);
+      assert.include(edited.notice, "brief was left as it is");
+      assert.strictEqual(
+        yield* planBody(boardPlanId(split.briefOnly.id, "own")),
+        "Own plan, amended.",
+      );
+      assert.strictEqual(yield* briefOf(split.briefOnly.id), "Brief b.");
+    }),
+  );
+
+  /** The board as the handler reads it, doctored; the decider still sees the real one. */
+  const doctoredEngine = Effect.fn("doctoredEngine")(function* (
+    doctor: (board: NonNullable<BoardReadModel["board"]>) => NonNullable<BoardReadModel["board"]>,
+  ) {
+    const engine = yield* BoardEngine;
+    return {
+      ...engine,
+      getReadModel: engine.getReadModel.pipe(
+        Effect.map((model) => ({ ...model, board: model.board && doctor(model.board) })),
+      ),
+    };
+  });
+
+  it.effect("a forwarded write read before the child's own edit is refused, not lost", () =>
+    Effect.gen(function* () {
+      const split = yield* seedSplit("forward-stale");
+      const childPlan = boardPlanId(split.planned.id, "a");
+      // The handler read the child's plan before its last write landed.
+      const stale = yield* doctoredEngine((board) => ({
+        ...board,
+        plans: (board.plans ?? []).map((plan) =>
+          plan.planId === childPlan ? { ...plan, updatedAt: "2000-01-01T00:00:00.000Z" } : plan,
+        ),
+      }));
+      const failure = yield* Effect.flip(
+        boardHandlers
+          .board_write_plan({
+            planId: boardPlanId(split.ownCard, "a"),
+            body: "# A\n\nOverwrite.\n",
+          })
+          .pipe(withScope(split.ownThread), Effect.provideService(BoardEngine, stale)),
+      );
+      assert.include(failure.message, "changed since you read it");
+      assert.strictEqual(yield* planBody(childPlan), "# A\n\nShip a.\n");
+    }),
+  );
+
+  it.effect("a forwarded edit that changes nothing writes nothing and messages no one", () =>
+    Effect.gen(function* () {
+      const split = yield* seedSplit("forward-noop");
+      for (const key of ["a", "b"]) {
+        const edited = yield* boardHandlers
+          .board_edit_plan({ planId: boardPlanId(split.ownCard, key), edits: [] })
+          .pipe(withScope(split.ownThread));
+        assert.strictEqual(edited.notified, false);
+        assert.include(edited.notice, "nothing was written");
+      }
+      const rows = (yield* (yield* BoardQueries).boardCardActivity(split.planned.id)).filter(
+        (row) => row.kind === "plan-written",
+      );
+      assert.strictEqual(rows.length, 0);
+    }),
+  );
+
+  it.effect("a split plan with no live child, or a finished one, says so", () =>
+    Effect.gen(function* () {
+      const split = yield* seedSplit("forward-notices");
+      const engine = yield* boardStackEngine;
+      yield* engine.dispatch({
+        type: "board.card.archive",
+        commandId: CommandId.make("cmd-archive-forward-notices"),
+        cardId: split.briefOnly.id,
+        createdAt: t0,
+      });
+      const edited = yield* boardHandlers
+        .board_edit_plan({
+          planId: boardPlanId(split.ownCard, "b"),
+          edits: [{ old_text: "Brief b.", new_text: "Brief b, late." }],
+        })
+        .pipe(withScope(split.ownThread));
+      assert.include(edited.notice, "nothing builds from this text");
+      const reviewing = yield* doctoredEngine((board) => ({
+        ...board,
+        cards: board.cards.map((card) =>
+          card.id === split.planned.id ? { ...card, stage: BoardStageId.make("review") } : card,
+        ),
+      }));
+      const read = yield* boardHandlers
+        .board_get_plan({ planId: boardPlanId(split.ownCard, "a") })
+        .pipe(withScope(split.ownThread), Effect.provideService(BoardEngine, reviewing));
+      assert.strictEqual(read.forwardedTo, split.planned.key);
+      const readNotice = "notice" in read ? read.notice : undefined;
+      assert.include(readNotice, "approved at the split");
+      assert.include(readNotice, "has finished building");
+    }),
+  );
+
+  it.effect("a forwarded edit's notice calls only a parked child agent parked", () =>
+    Effect.gen(function* () {
+      const split = yield* seedSplit("forward-queued");
+      const cases = [
+        { status: "queued", threadId: null, expected: "has not started yet" },
+        { status: "running", threadId: null, expected: "has not started yet" },
+        { status: "stalled", threadId: ThreadId.make("thread-stalled"), expected: "is parked" },
+      ] as const;
+      for (const [index, entry] of cases.entries()) {
+        const doctored = yield* doctoredEngine((board) => {
+          const template = (board.stepStates ?? [])[0]!;
+          const childState = {
+            ...template,
+            cardId: split.planned.id,
+            status: entry.status,
+            threadId: entry.threadId,
+          };
+          return {
+            ...board,
+            stepStates: [
+              ...(board.stepStates ?? []).filter((state) => state.cardId !== split.planned.id),
+              childState,
+            ],
+          };
+        });
+        const edited = yield* boardHandlers
+          .board_edit_plan({
+            planId: boardPlanId(split.ownCard, "a"),
+            edits: [{ old_text: "Ship a", new_text: `Ship a${index}` }],
+          })
+          .pipe(withScope(split.ownThread), Effect.provideService(BoardEngine, doctored));
+        assert.strictEqual(edited.notified, false);
+        assert.include(edited.notice, entry.expected);
+        if (entry.expected !== "is parked") assert.notInclude(edited.notice, "parked");
+      }
+    }),
+  );
+
+  it.effect("a refused brief sync still reports the plan edit as made", () =>
+    Effect.gen(function* () {
+      const split = yield* seedSplit("forward-sync-refused");
+      const engine = yield* BoardEngine;
+      const refusing = {
+        ...engine,
+        dispatch: (command: Parameters<typeof engine.dispatch>[0]) =>
+          command.type === "board.card.update"
+            ? Effect.fail(
+                new BoardCommandInvariantError({
+                  commandType: command.type,
+                  detail: "The brief changed since you read it.",
+                }),
+              )
+            : engine.dispatch(command),
+      };
+      const edited = yield* boardHandlers
+        .board_edit_plan({
+          planId: boardPlanId(split.ownCard, "a"),
+          edits: [{ old_text: "Ship a.", new_text: "Ship a now." }],
+        })
+        .pipe(withScope(split.ownThread), Effect.provideService(BoardEngine, refusing));
+      assert.strictEqual(edited.briefSynced, false);
+      assert.strictEqual(
+        yield* planBody(boardPlanId(split.planned.id, "a")),
+        "# A\n\nShip a now.\n",
+      );
     }),
   );
 

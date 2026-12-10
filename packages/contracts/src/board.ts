@@ -3059,8 +3059,7 @@ export const BoardPlan = Schema.Struct({
   dependsOn: Schema.Array(BoardPlanId),
   /** Position within the card's ordered plan set. */
   ordinal: NonNegativeInt,
-  /** True once materialised to `.plans/` at Building entry; a locked
-      plan rejects `board_write_plan`, pointing the agent at the file. */
+  /** Unused: nothing sets it true. Kept only because the column exists. */
   locked: Schema.Boolean,
   /** True when the body is a full implementation plan, so the split child lands ready
       to build; false when it is a brief that still needs planning. Absent means
@@ -5766,6 +5765,9 @@ export const BoardCardUpdateCommand = Schema.Struct({
   gateBlock: Schema.optional(Schema.NullOr(BoardCardGateBlock)),
   /** T3o: the supervisor's per-stay merge fix counts (T3O-116). Absent leaves it; null clears it. */
   mergeStay: Schema.optional(Schema.NullOr(BoardCardMergeStay)),
+  /** T3o: the parent card whose plan edit was forwarded to this split child's brief
+      (T3O-156). The decider requires the parent plan to still resolve to this brief. */
+  forwardedFromCardId: Schema.optional(BoardCardId),
   createdAt: IsoDateTime,
 });
 export type BoardCardUpdateCommand = typeof BoardCardUpdateCommand.Type;
@@ -6342,6 +6344,14 @@ export const BoardPlanWriteCommand = Schema.Struct({
   cardId: BoardCardId,
   planId: BoardPlanId,
   body: Schema.String,
+  /** T3o: the target the caller resolved before writing (T3O-156). `plan` means the
+      parent plan forwards to its split child's single plan; a mismatch is refused. Absent
+      means `own`. */
+  expectedTarget: Schema.optional(Schema.Literals(["own", "plan"])),
+  /** T3o: the written plan's `updatedAt` when the caller read its body (T3O-156). A forwarded
+      write sets it, because the child's own agent may write that plan too; a mismatch is
+      refused instead of overwriting the newer text. */
+  expectedUpdatedAt: Schema.optional(IsoDateTime),
   createdAt: IsoDateTime,
 });
 export type BoardPlanWriteCommand = typeof BoardPlanWriteCommand.Type;
@@ -7293,6 +7303,9 @@ export type BoardCardReorderedPayload = typeof BoardCardReorderedPayload.Type;
 
 export const BoardCardUpdatedPayload = Schema.Struct({
   cardId: BoardCardId,
+  /** T3o: set when a parent card's plan edit was forwarded to this split child's brief
+      (T3O-156); the supervisor steers the child's running agent on it. */
+  forwardedFromCardId: Schema.optional(BoardCardId),
   /** Set when this update turned a leaf into a group, so the
       supervisor abandons the leaf's live planning step. */
   becameGroup: Schema.optional(Schema.Boolean),
@@ -7520,6 +7533,9 @@ export const BoardPlanWrittenPayload = Schema.Struct({
   body: Schema.String,
   /** The post-write plan metadata (only `updatedAt` moves). */
   plan: BoardPlan,
+  /** T3o: set when a parent card's plan edit was forwarded to this split child
+      (T3O-156); the supervisor steers the child's running agent on it. */
+  forwardedFromCardId: Schema.optional(BoardCardId),
 });
 export type BoardPlanWrittenPayload = typeof BoardPlanWrittenPayload.Type;
 

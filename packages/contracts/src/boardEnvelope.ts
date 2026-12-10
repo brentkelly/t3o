@@ -436,6 +436,17 @@ export const BOARD_PLAN_REVIEW_LATE_START_LEAD =
 export const BOARD_PLAN_REVIEW_STOP_INSTRUCTION =
   "Stop the plan review now: summarise what the reviews found so far, patch any plan changes in place with board_edit_plan (re-propose with board_propose_plans only if titles, summaries or the set of plans changed; if you only edited bodies, do not re-propose), and finish as normal.";
 
+/** T3o: steered into a split child's running agent when its parent's plan edit was forwarded
+    onto its plan (T3O-156). */
+export function boardForwardedPlanInstruction(parentKey: string, planId: string): string {
+  return `Your card's plan was just updated from its parent card ${parentKey}. Re-read it now with board_get_plan('${planId}') before continuing; where it conflicts with work already done, follow the updated plan and adjust.`;
+}
+
+/** T3o: the same, when the forwarded edit landed on a brief-only child's brief (T3O-156). */
+export function boardForwardedBriefInstruction(parentKey: string): string {
+  return `Your card's brief was just updated from its parent card ${parentKey}. Re-read it now with board_get_card_context before continuing; where it conflicts with work already done, follow the updated brief.`;
+}
+
 /** A review phase's system preamble: the round header, plus — for any
     phase past the very first review — the pointer to the prior phases'
     payloads. */

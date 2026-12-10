@@ -6,6 +6,7 @@
  */
 import {
   BOARD_SEED_STAGE_IDS,
+  BOARD_SEED_STAGES,
   BoardCardId,
   BoardStageId,
   boardPlanId,
@@ -20,11 +21,12 @@ import {
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
-import { assert, expect, it } from "@effect/vitest";
+import { assert, describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
 import { boardDecidedEvents, type BoardCommand } from "./decider.ts";
 import { decideBoardCommandOnModel } from "./decisionContext.testkit.ts";
+import { boardPlanChangeNotifies, resolveBoardPlanTarget } from "./planWriteTarget.ts";
 import type { BoardOrchestrationReadModel } from "./decisionContext.testkit.ts";
 
 const NOW = "2026-01-01T00:00:00.000Z";
@@ -720,7 +722,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
 
     // ── The plan freeze and the parent lockdown ──────────────────────────
 
-    it.effect("freezes plans while children exist: propose and write are refused", () =>
+    it.effect("freezes the plan set while children exist: re-proposing is refused", () =>
       Effect.gen(function* () {
         const readModel = makeReadModel(
           makeBoard({ extraCards: [makeChild("card-child", "ready")] }),
@@ -737,18 +739,110 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
           readModel,
         );
         assert.include(String(proposeFailure), "plans are frozen");
-        const writeFailure = yield* decideFail(
-          {
-            type: "board.plan.write",
-            commandId: CommandId.make("cmd-write"),
-            cardId: parentId,
-            planId: boardPlanId(parentId, "p1"),
-            body: "rewritten",
-            createdAt: NOW,
-          },
-          readModel,
+      }),
+    );
+
+    // ── T3O-156: a split plan's edits forward to its child ──────────────
+
+    const childId = BoardCardId.make("card-child");
+    const childCopy = (): BoardPlan => ({
+      ...makePlan({ cardId: childId, key: "p1", ordinal: 0 }),
+      planId: boardPlanId(childId, "p1"),
+    });
+    const write = (expectedTarget?: "plan"): BoardCommand => ({
+      type: "board.plan.write",
+      commandId: CommandId.make("cmd-write"),
+      cardId: parentId,
+      planId: boardPlanId(parentId, "p1"),
+      body: "rewritten",
+      ...(expectedTarget === undefined ? {} : { expectedTarget }),
+      createdAt: NOW,
+    });
+    const planned = (stage = "ready", extra?: Partial<BoardState>) =>
+      makeReadModel({
+        ...makeBoard({
+          extraCards: [makeChild("card-child", stage)],
+          plans: [
+            makePlan({ cardId: parentId, key: "p1", ordinal: 0 }),
+            makePlan({ cardId: parentId, key: "p2", ordinal: 1 }),
+            childCopy(),
+          ],
+        }),
+        ...extra,
+      });
+
+    it.effect("writes a forwarded edit onto the child's plan and leaves the parent's", () =>
+      Effect.gen(function* () {
+        const events = yield* decideEvents(write("plan"), planned());
+        assert.strictEqual(events.length, 1);
+        const written = events[0]!;
+        assert.ok(written.type === "board.plan-written");
+        assert.strictEqual(written.payload.cardId, childId);
+        assert.strictEqual(written.payload.planId, boardPlanId(childId, "p1"));
+        assert.strictEqual(written.payload.plan.cardId, childId);
+        assert.strictEqual(written.payload.forwardedFromCardId, parentId);
+        assert.strictEqual(written.payload.body, "rewritten");
+      }),
+    );
+
+    it.effect("refuses a write whose resolved target changed since it was read", () =>
+      Effect.gen(function* () {
+        // Read as own, but the plan is now a planned child.
+        const failure = yield* decideFail(write(), planned());
+        assert.include(String(failure), "target changed");
+        // Read as a plan, but the child is brief-only.
+        const briefOnly = yield* decideFail(
+          write("plan"),
+          makeReadModel(makeBoard({ extraCards: [makeChild("card-child", "ready")] })),
         );
-        assert.include(String(writeFailure), "plans are frozen");
+        assert.include(String(briefOnly), "target changed");
+      }),
+    );
+
+    it.effect("refuses a forwarded write when the child's plan changed since it was read", () =>
+      Effect.gen(function* () {
+        const stale = { ...write("plan"), expectedUpdatedAt: "2025-12-31T00:00:00.000Z" };
+        const failure = yield* decideFail(stale as BoardCommand, planned());
+        assert.include(String(failure), "changed since you read it");
+        const fresh = { ...write("plan"), expectedUpdatedAt: NOW };
+        const events = yield* decideEvents(fresh as BoardCommand, planned());
+        assert.strictEqual(events[0]?.type, "board.plan-written");
+      }),
+    );
+
+    it.effect("refuses a forwarded edit once the child has finished building", () =>
+      Effect.gen(function* () {
+        const failure = yield* decideFail(write("plan"), planned("review"));
+        assert.include(String(failure), "has finished building");
+      }),
+    );
+
+    const forwardedBrief = (): BoardCommand => ({
+      type: "board.card.update",
+      commandId: CommandId.make("cmd-brief"),
+      cardId: childId,
+      brief: "New brief",
+      forwardedFromCardId: parentId,
+      createdAt: NOW,
+    });
+
+    it.effect("marks a forwarded brief edit on a brief-only child", () =>
+      Effect.gen(function* () {
+        const events = yield* decideEvents(
+          forwardedBrief(),
+          makeReadModel(makeBoard({ extraCards: [makeChild("card-child", "ready")] })),
+        );
+        const updated = events.find((event) => event.type === "board.card-updated");
+        assert.ok(updated?.type === "board.card-updated");
+        assert.strictEqual(updated.payload.forwardedFromCardId, parentId);
+        assert.strictEqual(updated.payload.brief, "New brief");
+      }),
+    );
+
+    it.effect("refuses a forwarded brief edit once the child holds a plan", () =>
+      Effect.gen(function* () {
+        const failure = yield* decideFail(forwardedBrief(), planned());
+        assert.include(String(failure), "target changed");
       }),
     );
 
@@ -1345,3 +1439,121 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
     );
   },
 );
+
+describe("resolveBoardPlanTarget (T3O-156)", () => {
+  const p1 = boardPlanId(parentId, "p1");
+  const p2 = boardPlanId(parentId, "p2");
+  const childId = BoardCardId.make("card-child");
+  const parentPlans = [
+    makePlan({ cardId: parentId, key: "p1", ordinal: 0 }),
+    makePlan({ cardId: parentId, key: "p2", ordinal: 1 }),
+  ];
+  const copy = makePlan({ cardId: childId, key: "p1", ordinal: 0 });
+  const board = (input: {
+    readonly stage?: string;
+    readonly child?: Partial<Parameters<typeof makeCard>[0]> | null;
+    readonly childPlans?: ReadonlyArray<BoardPlan>;
+    readonly extraCards?: ReadonlyArray<BoardCard>;
+    readonly step?: Partial<NonNullable<BoardState["stepStates"]>[number]> & {
+      readonly stepId: string;
+    };
+    readonly stages?: BoardState["stages"];
+  }): BoardState => ({
+    ...makeBoard({
+      extraCards: [
+        ...(input.child === null
+          ? []
+          : [makeChild("card-child", input.stage ?? "ready", input.child)]),
+        ...(input.extraCards ?? []),
+      ],
+      plans: [...parentPlans, ...(input.childPlans ?? [copy])],
+      ...(input.stages === undefined ? {} : { stages: input.stages }),
+    }),
+    ...(input.step === undefined
+      ? {}
+      : { stepStates: [liveStep({ cardId: childId, ...input.step })] }),
+  });
+  const kind = (state: BoardState, planId = p1) =>
+    resolveBoardPlanTarget(state, parentId, planId)?.kind ?? null;
+
+  it("resolves an unsplit plan to itself", () => {
+    expect(kind(board({ child: null }))).toBe("own");
+  });
+
+  it("resolves a planned child in Ready, or building, to its plan", () => {
+    const target = resolveBoardPlanTarget(board({}), parentId, p1);
+    expect(target?.kind).toBe("plan");
+    expect(target?.kind === "plan" ? target.childPlan.planId : null).toBe(copy.planId);
+    expect(
+      kind(board({ stage: "building", step: { stepId: "building", status: "running" } })),
+    ).toBe("plan");
+  });
+
+  it("refuses once the build step succeeded, but not on a leftover planning step", () => {
+    expect(
+      kind(board({ stage: "building", step: { stepId: "building", status: "succeeded" } })),
+    ).toBe("refused");
+    expect(
+      kind(board({ stage: "building", step: { stepId: "planning", status: "succeeded" } })),
+    ).toBe("plan");
+  });
+
+  it("refuses once the child is past the build stage", () => {
+    for (const stage of ["review", "merge", "done"]) {
+      expect(kind(board({ stage }))).toBe("refused");
+    }
+  });
+
+  it("treats an archived child as gone", () => {
+    expect(kind(board({ child: { archivedAt: NOW } }))).toBe("own");
+  });
+
+  it("resolves a brief-only child with no plans to its brief", () => {
+    expect(kind(board({ childPlans: [] }))).toBe("brief");
+  });
+
+  it("resolves to the child's single plan whatever its id", () => {
+    const own = { ...makePlan({ cardId: childId, key: "self", ordinal: 0 }) };
+    const target = resolveBoardPlanTarget(board({ childPlans: [own] }), parentId, p1);
+    expect(target?.kind === "plan" ? target.childPlan.planId : null).toBe(own.planId);
+  });
+
+  it("refuses a child that split again or holds several plans", () => {
+    const grandchild = makeCard({ id: "card-grand", stage: "ready", parentCardId: childId });
+    expect(kind(board({ extraCards: [grandchild] }))).toBe("refused");
+    const several = [
+      makePlan({ cardId: childId, key: "a", ordinal: 0 }),
+      makePlan({ cardId: childId, key: "b", ordinal: 1 }),
+    ];
+    expect(kind(board({ childPlans: several }))).toBe("refused");
+  });
+
+  it("leaves sibling plans alone", () => {
+    expect(kind(board({}), p2)).toBe("own");
+  });
+
+  it("allows the edit when the stage order has no build-role stage", () => {
+    const stages = BOARD_SEED_STAGES.filter((stage) => stage.stageId !== "building");
+    expect(kind(board({ stage: "review", stages }))).toBe("plan");
+  });
+
+  it("notifies only a running plan or build step", () => {
+    const child = (state: BoardState) => state.cards.find((card) => card.id === childId)!;
+    const threadId = "thread-child" as never;
+    const running = board({
+      stage: "building",
+      step: { stepId: "building", status: "running", threadId },
+    });
+    expect(boardPlanChangeNotifies(running, child(running))).toBe(true);
+    const parked = board({
+      stage: "building",
+      step: { stepId: "building", status: "awaiting-input", threadId },
+    });
+    expect(boardPlanChangeNotifies(parked, child(parked))).toBe(false);
+    const threadless = board({
+      stage: "building",
+      step: { stepId: "building", status: "running" },
+    });
+    expect(boardPlanChangeNotifies(threadless, child(threadless))).toBe(false);
+  });
+});
