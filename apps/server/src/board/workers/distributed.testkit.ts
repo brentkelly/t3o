@@ -95,6 +95,7 @@ export const makeInProcessWorker = (
     /** Runs before each call the worker's thread engine takes. */
     readonly onThreadCall?: FakeThreadGatewayOptions["onCall"];
     readonly subagentAwaitingApproval?: FakeThreadGatewayOptions["subagentAwaitingApproval"];
+    readonly personInCurrentRun?: FakeThreadGatewayOptions["personInCurrentRun"];
     readonly refuseDelete?: FakeThreadGatewayOptions["refuseDelete"];
     /** More checkouts on the worker, beside the board's own repository. */
     readonly extraProjects?: ReadonlyArray<{
@@ -114,6 +115,9 @@ export const makeInProcessWorker = (
       ...(options.subagentAwaitingApproval === undefined
         ? {}
         : { subagentAwaitingApproval: options.subagentAwaitingApproval }),
+      ...(options.personInCurrentRun === undefined
+        ? {}
+        : { personInCurrentRun: options.personInCurrentRun }),
       ...(options.refuseDelete === undefined ? {} : { refuseDelete: options.refuseDelete }),
       projects: [
         {

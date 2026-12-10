@@ -672,8 +672,9 @@ const makeThreadGatewayV2 = Effect.gen(function* () {
   const firstCommandIdOf = (threadId: ThreadId, eventType: string, recordId: string) =>
     sql<{ readonly commandId: string | null }>`
       SELECT command_id AS "commandId"
-      FROM orchestration_v2_events
-      WHERE thread_id = ${threadId}
+      FROM orchestration_events
+      WHERE aggregate_kind = 'thread'
+        AND stream_id = ${threadId}
         AND event_type = ${eventType}
         AND json_extract(payload_json, '$.id') = ${recordId}
       ORDER BY sequence

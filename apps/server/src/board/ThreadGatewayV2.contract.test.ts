@@ -1199,6 +1199,113 @@ it.layer(makeBoardStackTestLayer("t3o-thread-gateway-contract-"))(
       }),
     );
 
+    // T3o (T3O-155): what lets an agent give a person's CI restart fresh fix attempts.
+    it.effect(
+      "a person took part in a run they started, steered or answered, never the board's",
+      () =>
+        Effect.gen(function* () {
+          const threads = yield* LocalThreadGateway;
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          const engine = yield* boardStackEngine;
+          const runOf = (threadId: ThreadId) =>
+            Effect.map(projections.getThreadRecords(threadId, ["runs"]), ({ runs }) =>
+              runs.at(-1)!,
+            );
+          const userMessage = (
+            threadId: ThreadId,
+            runId: RunId,
+            id: string,
+            author: { createdBy: "user" | "agent"; creationSource: "web" | "mcp" | "server" },
+            commandId?: CommandId,
+          ) =>
+            Effect.flatMap(EventSink.EventSinkV2, (sink) =>
+              sink.write({
+                ...(commandId === undefined ? {} : { commandId }),
+                events: [
+                  {
+                    type: "message.updated",
+                    id: EventId.make(`evt-presence-${id}`),
+                    threadId,
+                    runId,
+                    occurredAt: at("2026-01-01T00:00:01.000Z"),
+                    payload: {
+                      id: MessageId.make(id),
+                      threadId,
+                      runId,
+                      nodeId: null,
+                      role: "user",
+                      text: "More.",
+                      attachments: [],
+                      streaming: false,
+                      createdAt: at("2026-01-01T00:00:01.000Z"),
+                      updatedAt: at("2026-01-01T00:00:01.000Z"),
+                      ...author,
+                    },
+                  } as unknown as OrchestrationV2DomainEvent,
+                ],
+              }),
+            ).pipe(Effect.orDie);
+          const turns = CodexProviderCapabilitiesV2.turns;
+
+          // Nothing in flight.
+          const idle = yield* createIdleThread("presence-idle");
+          assert.strictEqual(yield* threads.personInCurrentRun(idle), "no");
+
+          // The board's run, with only agents' and the board's own words in it.
+          const board = yield* spawn("presence-board");
+          const boardRun = yield* runOf(board);
+          yield* runningTurn(board, boardRun, "presence-board", turns);
+          assert.strictEqual(yield* threads.personInCurrentRun(board), "no");
+          yield* userMessage(board, boardRun.id, "msg-presence-agent", {
+            createdBy: "agent",
+            creationSource: "mcp",
+          });
+          yield* userMessage(
+            board,
+            boardRun.id,
+            "async-answer:presence-board",
+            { createdBy: "user", creationSource: "server" },
+            boardCommandId("answer"),
+          );
+          assert.strictEqual(yield* threads.personInCurrentRun(board), "no");
+          // A person's answer to the agent's question.
+          yield* userMessage(
+            board,
+            boardRun.id,
+            "async-answer:presence-person",
+            { createdBy: "user", creationSource: "server" },
+            CommandId.make("5b0c2b1e-3c1f-4d6a-9e8b-7a6f5e4d3c2b"),
+          );
+          assert.strictEqual(yield* threads.personInCurrentRun(board), "yes");
+
+          // A person's steer into the board's run.
+          const steered = yield* spawn("presence-steered");
+          const steeredRun = yield* runOf(steered);
+          yield* runningTurn(steered, steeredRun, "presence-steered", turns);
+          yield* userMessage(steered, steeredRun.id, "msg-presence-steer", {
+            createdBy: "user",
+            creationSource: "web",
+          });
+          assert.strictEqual(yield* threads.personInCurrentRun(steered), "yes");
+
+          // A run a person started.
+          const human = yield* createIdleThread("presence-human");
+          yield* engine.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("9d1e2f3a-4b5c-4d6e-8f7a-1b2c3d4e5f6a"),
+            threadId: human,
+            messageId: MessageId.make("msg-presence-human"),
+            text: "Restart CI.",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* runningTurn(human, yield* runOf(human), "presence-human", turns);
+          assert.strictEqual(yield* threads.personInCurrentRun(human), "yes");
+        }),
+    );
+
     // The timeout sweep's life sign moves with the agent's output, here
     // a todo list rewritten deep in a turn that writes no prose.
     it.effect("the last signal moves with the thread's activity", () =>

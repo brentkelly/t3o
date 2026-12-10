@@ -502,6 +502,32 @@ describe("the remote thread gateway", () => {
     ),
   );
 
+  it.effect(
+    "asks the worker whether a person took part in a run, and reads silence as unknown",
+    () =>
+      inCentral(
+        Effect.gen(function* () {
+          const asked = ThreadId.make("thread-asked");
+          const alone = ThreadId.make("thread-alone");
+          const { router, kit, worker, connections } = yield* setup(
+            new Map<string, BoardWorkerId>([
+              [asked, WORKER_ID],
+              [alone, WORKER_ID],
+            ]),
+            { personInCurrentRun: (threadId) => (threadId === asked ? "yes" : "no") },
+          );
+          assert.strictEqual(yield* router.personInCurrentRun(asked), "yes");
+          assert.strictEqual(yield* router.personInCurrentRun(alone), "no");
+
+          // T3O-155: a worker that can't answer never turns away a person who asked.
+          worker.mode = "unreachable";
+          yield* kit.fake.drop(worker);
+          yield* waitOffline(connections);
+          assert.strictEqual(yield* router.personInCurrentRun(alone), "unknown");
+        }),
+      ),
+  );
+
   it.effect("routes each thread to the worker its link names", () =>
     inCentral(
       Effect.gen(function* () {
