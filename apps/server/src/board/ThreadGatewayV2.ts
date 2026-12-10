@@ -220,6 +220,10 @@ const PERSON_ANSWER_PREFIXES = ["async-answer:", "approval-feedback:"] as const;
 const isHumanCommandId = (commandId: CommandId | null): boolean =>
   commandId !== null && !SERVER_COMMAND_PREFIXES.some((prefix) => commandId.startsWith(prefix));
 
+/** Narrower than `isHumanCommandId`: an MCP tool call (`mcp:`) is another agent, never a person. */
+const isPersonCommandId = (commandId: CommandId | null): boolean =>
+  isHumanCommandId(commandId) && !commandId?.startsWith("mcp:");
+
 /**
  * Who asked for a run. `board` is a board-minted command, `limit-resume` is v2's usage-limit
  * recovery, `human` is a message a person sent from a client, and anything else is `engine`:
@@ -1229,9 +1233,8 @@ const makeThreadGatewayV2 = Effect.gen(function* () {
           (yield* projections.getThreadRecords(threadId, ["messages"], {
             messageIds: [run.userMessageId],
           })).messages[0];
-        // A scheduled task's run reads as a person's message, but nobody is there.
-        if (opening?.scheduledTaskId !== undefined) return "no" as const;
-        if (opening !== undefined) {
+        // A scheduled task's opening reads as a person's message, but nobody is there.
+        if (opening !== undefined && opening.scheduledTaskId === undefined) {
           const commandId = yield* firstCommandIdOf(threadId, "run.created", runId);
           if (runOrigin(commandId, run, opening) === "human") return "yes" as const;
         }
@@ -1244,7 +1247,7 @@ const makeThreadGatewayV2 = Effect.gen(function* () {
           // server's: its command tells it apart from the board's own answers.
           if (PERSON_ANSWER_PREFIXES.some((prefix) => message.id.startsWith(prefix))) {
             const commandId = yield* firstCommandIdOf(threadId, "message.updated", message.id);
-            if (isHumanCommandId(commandId)) return "yes" as const;
+            if (isPersonCommandId(commandId)) return "yes" as const;
           }
         }
         return "no" as const;

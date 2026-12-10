@@ -1268,6 +1268,14 @@ it.layer(makeBoardStackTestLayer("t3o-thread-gateway-contract-"))(
             { createdBy: "user", creationSource: "server" },
             boardCommandId("answer"),
           );
+          // Another agent answering through t3_pending_request is not a person.
+          yield* userMessage(
+            board,
+            boardRun.id,
+            "async-answer:presence-agent",
+            { createdBy: "user", creationSource: "server" },
+            CommandId.make("mcp:7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f"),
+          );
           assert.strictEqual(yield* threads.personInCurrentRun(board), "no");
           // A person's answer to the agent's question.
           yield* userMessage(
@@ -1321,6 +1329,17 @@ it.layer(makeBoardStackTestLayer("t3o-thread-gateway-contract-"))(
           });
           yield* runningTurn(scheduled, yield* runOf(scheduled), "presence-scheduled", turns);
           assert.strictEqual(yield* threads.personInCurrentRun(scheduled), "no");
+          // A person who steers the scheduled run is there.
+          yield* userMessage(
+            scheduled,
+            (yield* runOf(scheduled)).id,
+            "msg-presence-scheduled-steer",
+            {
+              createdBy: "user",
+              creationSource: "web",
+            },
+          );
+          assert.strictEqual(yield* threads.personInCurrentRun(scheduled), "yes");
         }),
     );
 
