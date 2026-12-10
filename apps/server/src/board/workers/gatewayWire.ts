@@ -59,6 +59,7 @@ import {
   ThreadCommandRefusedError,
   ThreadReadError,
   type BoardAssistantMessage,
+  type BoardRunPresence,
   type BoardProject,
   type BoardProjectDetail,
   type BoardThreadRecord,
@@ -104,6 +105,7 @@ export interface WorkerGatewayRpcOf<E> {
   readonly lastSignalAt: (threadId: ThreadId) => Effect.Effect<string | null, E>;
   readonly pendingTurnStartAt: (threadId: ThreadId) => Effect.Effect<string | null, E>;
   readonly subagentAwaitingApproval: (threadId: ThreadId) => Effect.Effect<boolean, E>;
+  readonly personInCurrentRun: (threadId: ThreadId) => Effect.Effect<BoardRunPresence, E>;
   readonly projects: Effect.Effect<ReadonlyArray<BoardProject>, E>;
   readonly project: (projectId: ProjectId) => Effect.Effect<BoardProjectDetail | null, E>;
   readonly subscribeSignals: (

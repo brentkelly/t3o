@@ -16,6 +16,7 @@ import {
   ThreadCommandRefusedError,
   ThreadGateway,
   type BoardAssistantMessage,
+  type BoardRunPresence,
   type BoardProjectDetail,
   type BoardSessionStatus,
   type BoardThreadRecord,
@@ -161,6 +162,7 @@ export interface FakeThreadGatewayOptions {
   readonly lastSignalAt?: (threadId: ThreadId) => string | null;
   readonly pendingTurnStartAt?: (threadId: ThreadId) => string | null;
   readonly subagentAwaitingApproval?: (threadId: ThreadId) => boolean;
+  readonly personInCurrentRun?: (threadId: ThreadId) => BoardRunPresence;
   /** Refuse a delete when this answers true. As the engine's receipt does, a refused command id
       stays refused on every later dispatch. */
   readonly refuseDelete?: (threadId: ThreadId) => boolean;
@@ -453,6 +455,8 @@ export const makeFakeThreadGateway = (options: FakeThreadGatewayOptions = {}) =>
         Effect.succeed(options.pendingTurnStartAt?.(threadId) ?? null),
       subagentAwaitingApproval: (threadId) =>
         Effect.succeed(options.subagentAwaitingApproval?.(threadId) ?? false),
+      personInCurrentRun: (threadId) =>
+        Effect.succeed(options.personInCurrentRun?.(threadId) ?? "no"),
 
       projects: () => Effect.succeed(projects),
       project: (projectId) =>
@@ -543,6 +547,7 @@ export const inertThreadGateway = (
   lastSignalAt: () => Effect.succeed(null),
   pendingTurnStartAt: () => Effect.succeed(null),
   subagentAwaitingApproval: () => Effect.succeed(false),
+  personInCurrentRun: () => Effect.succeed("no"),
   projects: () => Effect.succeed([]),
   project: () => Effect.succeed(null),
   observe: Stream.never,

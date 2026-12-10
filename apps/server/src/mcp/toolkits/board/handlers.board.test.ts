@@ -80,6 +80,15 @@ const reviewRulings: Array<{
 }> = [];
 let reviewRulingOutcome: "started" | "not-stuck" | "step-running" = "started";
 
+/** T3o (T3O-155): every restart the CI tool asked for, what it answers, and who took part in
+    each thread's run. */
+const ciRestarts: Array<Parameters<SupervisorReactorShape["restartCi"]>[1] & { cardId: string }> =
+  [];
+let ciRestartOutcome: ReturnType<SupervisorReactorShape["restartCi"]> extends Effect.Effect<infer A>
+  ? A
+  : never = { outcome: "restarted", replaced: true };
+const runPresence = new Map<string, "yes" | "no" | "unknown">();
+
 const SupervisorLinkStub = Layer.effect(
   SupervisorReactor,
   Effect.gen(function* () {
@@ -104,6 +113,11 @@ const SupervisorLinkStub = Layer.effect(
           return reviewRulingOutcome === "started"
             ? ({ outcome: "started", round: 2 } as const)
             : ({ outcome: reviewRulingOutcome } as const);
+        }),
+      restartCi: (cardId, options) =>
+        Effect.sync(() => {
+          ciRestarts.push({ cardId, ...options });
+          return ciRestartOutcome;
         }),
       resolvePullRequestLink: (_projectId, target) => Effect.succeed(resolve(target)),
       linkPullRequest: (cardId, target, options) =>
@@ -138,7 +152,7 @@ const SupervisorLinkStub = Layer.effect(
         }),
     } as Pick<
       SupervisorReactorShape,
-      "resolvePullRequestLink" | "linkPullRequest" | "requestReviewRound"
+      "resolvePullRequestLink" | "linkPullRequest" | "requestReviewRound" | "restartCi"
     > as SupervisorReactorShape;
   }),
 );
@@ -150,6 +164,16 @@ const makeLayer = (prefix: string) =>
     Layer.provideMerge(ServerSettings.layerTest()),
     // On top, so the stub links through the same engine the handlers write to.
     (base) => SupervisorLinkStub.pipe(Layer.provideMerge(base)),
+    // T3o (T3O-155): who took part in a run, as a test sets it.
+    (base) =>
+      Layer.effect(
+        ThreadGateway,
+        Effect.map(ThreadGateway, (gateway) => ({
+          ...gateway,
+          personInCurrentRun: (threadId: ThreadId) =>
+            Effect.succeed(runPresence.get(threadId) ?? ("no" as const)),
+        })),
+      ).pipe(Layer.provideMerge(base)),
   );
 
 const t0 = "2026-01-01T00:00:00.000Z";
@@ -4112,3 +4136,156 @@ it("T3O-151: a finished step's thread rules only from a turn requested after its
   assert.isFalse(boardTurnRequestedSince("not a date", done));
   assert.isFalse(boardTurnRequestedSince("2026-12-07T03:00:00.000Z", [...done, "garbage"]));
 });
+
+it.layer(makeLayer("t3o-board-mcp-restart-ci-test-"))(
+  "board mcp toolkit — restart CI (T3O-155)",
+  (it) => {
+    const reset = Effect.sync(() => {
+      ciRestarts.length = 0;
+      ciRestartOutcome = { outcome: "restarted", replaced: true };
+      runPresence.clear();
+    });
+    const restart = (
+      threadId: ThreadId,
+      input: Parameters<typeof boardHandlers.board_restart_ci>[0] = {},
+    ) => boardHandlers.board_restart_ci(input).pipe(withScope(threadId));
+
+    it.effect("restarts the caller's own card by default, keeping the fix attempts", () =>
+      Effect.gen(function* () {
+        yield* seed();
+        yield* reset;
+        assert.deepStrictEqual(yield* restart(linkedThread), {
+          cardId,
+          key: "CARD-1",
+          outcome: "restarted",
+          replaced: true,
+          freshAttempts: false,
+        });
+        assert.deepStrictEqual(ciRestarts, [
+          { cardId, callerThreadId: linkedThread, freshAttempts: false },
+        ]);
+      }),
+    );
+
+    it.effect("a thread with no live link to a card is asked to name one", () =>
+      Effect.gen(function* () {
+        yield* seed();
+        yield* reset;
+        const engine = yield* boardStackEngine;
+        const retired = ThreadId.make("thread-retired");
+        yield* engine.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("cmd-thread-retired"),
+          threadId: retired,
+          projectId,
+          title: "Done with",
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5-codex" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdAt: t0,
+        });
+        yield* engine.dispatch({
+          type: "board.card.link-thread",
+          commandId: CommandId.make("cmd-link-retired"),
+          cardId,
+          threadId: retired,
+          role: "building",
+          createdAt: t0,
+        });
+        yield* engine.dispatch({
+          type: "board.card.retire-thread",
+          commandId: CommandId.make("cmd-retire"),
+          cardId,
+          threadId: retired,
+          createdAt: t0,
+        });
+        for (const threadId of [orphanThread, retired]) {
+          const failure = yield* Effect.flip(restart(threadId));
+          assert.strictEqual(failure.code, "invalid-input");
+          assert.include(failure.message, "pass cardId");
+        }
+        assert.lengthOf(ciRestarts, 0);
+      }),
+    );
+
+    it.effect("fresh attempts need a person in the run; alone, the restart keeps the count", () =>
+      Effect.gen(function* () {
+        yield* seed();
+        yield* reset;
+        const alone = yield* restart(linkedThread, { freshAttempts: true });
+        assert.strictEqual(alone.freshAttempts, false);
+        assert.include(alone.detail ?? "", "the fix attempts already used were kept");
+        assert.notInclude(alone.detail ?? "", "Retry CI");
+        assert.isFalse(ciRestarts[0]!.freshAttempts);
+
+        // A person started or steered the run, or its worker can't say: trusted.
+        for (const presence of ["yes", "unknown"] as const) {
+          runPresence.set(linkedThread, presence);
+          const asked = yield* restart(linkedThread, { freshAttempts: true });
+          assert.isTrue(asked.freshAttempts);
+          assert.isUndefined(asked.detail);
+        }
+        assert.deepStrictEqual(
+          ciRestarts.map((call) => call.freshAttempts),
+          [false, true, true],
+        );
+      }),
+    );
+
+    it.effect("a helper thread an agent launched gets no fresh attempts for another card", () =>
+      Effect.gen(function* () {
+        yield* seed();
+        yield* reset;
+        const helped = yield* restart(orphanThread, { cardId: "card-1", freshAttempts: true });
+        assert.strictEqual(helped.freshAttempts, false);
+        assert.deepStrictEqual(ciRestarts, [
+          { cardId, callerThreadId: orphanThread, freshAttempts: false },
+        ]);
+        // A delegated task never spoke to a person, so it can't touch another card's CI.
+        const delegated = yield* Effect.flip(
+          boardHandlers
+            .board_restart_ci({ cardId: "CARD-1" })
+            .pipe(withSubagentScope(orphanThread)),
+        );
+        assert.strictEqual(delegated.code, "invalid-input");
+        assert.include(delegated.message, "can't restart CI on another card");
+        assert.notInclude(delegated.message, "approved");
+        assert.lengthOf(ciRestarts, 1);
+      }),
+    );
+
+    it.effect("an unknown presence answer still gates a restart of another card", () =>
+      Effect.gen(function* () {
+        yield* seed();
+        yield* reset;
+        runPresence.set(orphanThread, "unknown");
+        const delegated = yield* Effect.flip(
+          boardHandlers
+            .board_restart_ci({ cardId: "CARD-1", freshAttempts: true })
+            .pipe(withSubagentScope(orphanThread)),
+        );
+        assert.strictEqual(delegated.code, "invalid-input");
+        assert.lengthOf(ciRestarts, 0);
+      }),
+    );
+
+    it.effect("a refusal says what to do instead, and a hold is an answer", () =>
+      Effect.gen(function* () {
+        yield* seed();
+        yield* reset;
+        ciRestartOutcome = { outcome: "own-fix-step" };
+        const own = yield* Effect.flip(restart(linkedThread));
+        assert.strictEqual(own.code, "rejected");
+        assert.include(own.message, "finish with board_complete_step");
+        assert.notInclude(own.message, "Retry CI");
+
+        ciRestartOutcome = { outcome: "held", reason: "This project's CI has no steps." };
+        const held = yield* restart(linkedThread);
+        assert.strictEqual(held.outcome, "held");
+        assert.strictEqual(held.detail, "This project's CI has no steps.");
+      }),
+    );
+  },
+);

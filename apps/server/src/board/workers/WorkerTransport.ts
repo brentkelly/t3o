@@ -365,6 +365,7 @@ const makeLiveGatewayRpc = (
     lastSignalAt: (threadId) => call({ _tag: "lastSignalAt", threadId }),
     pendingTurnStartAt: (threadId) => call({ _tag: "pendingTurnStartAt", threadId }),
     subagentAwaitingApproval: (threadId) => call({ _tag: "subagentAwaitingApproval", threadId }),
+    personInCurrentRun: (threadId) => call({ _tag: "personInCurrentRun", threadId }),
     projects: call({ _tag: "projects" }),
     project: (projectId) => call({ _tag: "project", projectId }),
     todoLogHead: call({ _tag: "todoLogHead" }),

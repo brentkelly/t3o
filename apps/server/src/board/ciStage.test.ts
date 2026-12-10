@@ -16,6 +16,8 @@ import {
   resolveT3oProjectFile,
   withBoardProjectConfigVersion,
   boardCiAgentStepId,
+  boardCardStepState,
+  ThreadId,
   type BoardCiStep,
   type BoardCard,
   type BoardCiPassStep,
@@ -3399,5 +3401,336 @@ it.effect("T3O-130: a step skip is refused outside a running pass, and for the l
         assert.strictEqual(cardStage(yield* h.board, subject.id), merge);
       }),
     ).pipe(Effect.provideService(BoardCiRunner, gated.runner));
+  }),
+);
+
+// T3o (T3O-155): an agent's restart, through the board_restart_ci tool.
+const otherThread = ThreadId.make("thread-helper");
+const plainRestart = { callerThreadId: otherThread, freshAttempts: false };
+
+it.effect("an agent's restart replaces a running pass in the same entry, with no hold", () =>
+  Effect.gen(function* () {
+    const { runner } = yield* scriptedRunner(["hang", "hang"]);
+    const subject = card("restart-running", review);
+    yield* withGovernor({ board: boardWith([subject]), settings }, (h) =>
+      Effect.gen(function* () {
+        yield* enterCi(h, subject, 1);
+        yield* h.reactor.drain;
+        const before = (yield* live(h, subject.id)).ci!;
+        assert.deepStrictEqual(yield* h.reactor.restartCi(subject.id, plainRestart), {
+          outcome: "restarted",
+          replaced: true,
+        });
+        const after = (yield* live(h, subject.id)).ci!;
+        assert.notStrictEqual(after.runId, before.runId);
+        assert.strictEqual(after.entry, before.entry);
+        assert.strictEqual(after.fixAttempts, before.fixAttempts);
+        assert.strictEqual(after.phase, "queued");
+        const settled = ciRecords(yield* h.decided).flatMap((record) => record.payload.settled);
+        assert.isTrue(
+          settled.some((entry) => entry.runId === before.runId && entry.outcome === "interrupted"),
+        );
+        const commands = yield* h.commands;
+        assert.isFalse(
+          commands.some(
+            (command) =>
+              (command.type === "board.card.record-note" && command.kind === "card-ci-held") ||
+              (command.type === "board.card.record-ci" &&
+                command.action.kind === "finish-pass" &&
+                command.action.runId === before.runId),
+          ),
+        );
+      }),
+    ).pipe(Effect.provideService(BoardCiRunner, runner));
+  }),
+);
+
+it.effect(
+  "a restart with fresh attempts abandons another thread's fix step and starts a new entry",
+  () =>
+    Effect.gen(function* () {
+      const { runner } = yield* scriptedRunner([
+        { result: "failed", failedIndex: 1, exitCode: 1 },
+        "hang",
+      ]);
+      const subject = { ...card("restart-fresh", review), ciRoundTrips: 2 };
+      yield* withGovernor({ board: boardWith([subject]), settings }, (h) =>
+        Effect.gen(function* () {
+          yield* enterCiAndRun(h, subject, 1);
+          const fixing = (yield* live(h, subject.id)).ci!;
+          assert.strictEqual(fixing.phase, "fixing");
+          assert.strictEqual(fixing.fixAttempts, 1);
+          const fixThread = boardCardStepState(yield* h.board, subject.id)!.threadId!;
+          assert.deepStrictEqual(
+            yield* h.reactor.restartCi(subject.id, {
+              callerThreadId: otherThread,
+              freshAttempts: true,
+            }),
+            { outcome: "restarted", replaced: true },
+          );
+          yield* h.reactor.drain;
+          assert.strictEqual(stepStatus(yield* h.board, subject.id), "abandoned");
+          assert.isTrue(
+            (yield* h.commands).some(
+              (command) => command.type === "thread.interrupt" && command.threadId === fixThread,
+            ),
+          );
+          const fresh = (yield* live(h, subject.id)).ci!;
+          assert.strictEqual(fresh.entry, fixing.entry + 1);
+          assert.strictEqual(fresh.fixAttempts, 0);
+          assert.strictEqual(fresh.roundTrips ?? 0, 0);
+        }),
+      ).pipe(Effect.provideService(BoardCiRunner, runner));
+    }),
+);
+
+it.effect("a plain restart of a card out of fix attempts stops again with no fix agent", () =>
+  Effect.gen(function* () {
+    const { runner, calls } = yield* scriptedRunner([
+      { result: "failed", failedIndex: 1 },
+      { result: "failed", failedIndex: 1 },
+    ]);
+    const subject = card("restart-capped", review);
+    const board = boardWith([subject], ciConfig({ maxFixAttempts: 0 }));
+    yield* withGovernor({ board, settings }, (h) =>
+      Effect.gen(function* () {
+        yield* enterCiAndRun(h, subject, 1);
+        const stopped = (yield* live(h, subject.id)).ci!;
+        assert.strictEqual(stopped.phase, "stopped");
+        assert.deepStrictEqual(yield* h.reactor.restartCi(subject.id, plainRestart), {
+          outcome: "restarted",
+          replaced: false,
+        });
+        yield* h.reactor.drainCi;
+        assert.strictEqual(yield* calls, 2);
+        const again = (yield* live(h, subject.id)).ci!;
+        assert.strictEqual(again.phase, "stopped");
+        assert.strictEqual(again.entry, stopped.entry);
+        const spawned = (yield* h.commands).filter((command) => command.type === "thread.spawn");
+        assert.lengthOf(spawned, 0);
+      }),
+    ).pipe(Effect.provideService(BoardCiRunner, runner));
+  }),
+);
+
+it.effect("the card's own CI fix step can't restart its CI, and nothing changes", () =>
+  Effect.gen(function* () {
+    const { runner } = yield* scriptedRunner([{ result: "failed", failedIndex: 1, exitCode: 1 }]);
+    const subject = card("restart-own-fix", review);
+    yield* withGovernor({ board: boardWith([subject]), settings }, (h) =>
+      Effect.gen(function* () {
+        yield* enterCiAndRun(h, subject, 1);
+        const before = (yield* live(h, subject.id)).ci!;
+        const fixThread = boardCardStepState(yield* h.board, subject.id)!.threadId!;
+        for (const freshAttempts of [false, true]) {
+          assert.deepStrictEqual(
+            yield* h.reactor.restartCi(subject.id, { callerThreadId: fixThread, freshAttempts }),
+            { outcome: "own-fix-step" },
+          );
+        }
+        const after = (yield* live(h, subject.id)).ci!;
+        assert.strictEqual(after.runId, before.runId);
+        assert.strictEqual(after.phase, "fixing");
+        assert.notStrictEqual(stepStatus(yield* h.board, subject.id), "abandoned");
+      }),
+    ).pipe(Effect.provideService(BoardCiRunner, runner));
+  }),
+);
+
+it.effect("a restart that can't start a pass reports the hold's reason", () =>
+  Effect.gen(function* () {
+    const { runner } = yield* scriptedRunner(["hang"]);
+    const subject = card("restart-held", review);
+    yield* withGovernor({ board: boardWith([subject]), settings }, (h) =>
+      Effect.gen(function* () {
+        yield* enterCi(h, subject, 1);
+        yield* h.reactor.drain;
+        const noSteps = withBoardProjectConfigVersion({
+          ...ciConfig(),
+          ci: { ...ciConfig().ci, steps: [] },
+        });
+        yield* Ref.update(h.model, (model) => ({
+          ...model,
+          board: { ...model.board!, projectStageConfigs: { [projectId]: noSteps } },
+        }));
+        assert.deepStrictEqual(yield* h.reactor.restartCi(subject.id, plainRestart), {
+          outcome: "held",
+          reason: "This project's CI has no steps.",
+        });
+      }),
+    ).pipe(Effect.provideService(BoardCiRunner, runner));
+  }),
+);
+
+it.effect("a restart that abandons a fix agent and can't start a pass holds the old one", () =>
+  Effect.gen(function* () {
+    const { runner } = yield* scriptedRunner([{ result: "failed", failedIndex: 1, exitCode: 1 }]);
+    const subject = card("restart-start-lost", review);
+    let refuseStart = false;
+    yield* withGovernor(
+      {
+        board: boardWith([subject]),
+        settings,
+        failCommand: (command) =>
+          refuseStart &&
+          command.type === "board.card.record-ci" &&
+          command.action.kind === "start-pass",
+      },
+      (h) =>
+        Effect.gen(function* () {
+          yield* enterCiAndRun(h, subject, 1);
+          const fixing = (yield* live(h, subject.id)).ci!;
+          assert.strictEqual(fixing.phase, "fixing");
+          refuseStart = true;
+          assert.deepStrictEqual(yield* h.reactor.restartCi(subject.id, plainRestart), {
+            outcome: "held",
+            reason: "CI couldn't start a new pass.",
+          });
+          assert.strictEqual(stepStatus(yield* h.board, subject.id), "abandoned");
+          const after = (yield* live(h, subject.id)).ci!;
+          assert.strictEqual(after.runId, fixing.runId);
+          assert.strictEqual(after.phase, "held");
+        }),
+    ).pipe(Effect.provideService(BoardCiRunner, runner));
+  }),
+);
+
+it.effect("a restart of a settled pass that can't start reports the bare cause", () =>
+  Effect.gen(function* () {
+    const { runner } = yield* scriptedRunner([{ result: "failed", failedIndex: 1 }]);
+    const subject = card("restart-held-settled", review);
+    const board = boardWith([subject], ciConfig({ maxFixAttempts: 0 }));
+    yield* withGovernor({ board, settings }, (h) =>
+      Effect.gen(function* () {
+        yield* enterCiAndRun(h, subject, 1);
+        assert.strictEqual((yield* live(h, subject.id)).ci!.phase, "stopped");
+        yield* Ref.update(h.model, (model) => ({
+          ...model,
+          board: {
+            ...model.board!,
+            projectStageConfigs: {
+              [projectId]: withBoardProjectConfigVersion({ ...ciConfig(), ci: { steps: [] } }),
+            },
+          },
+        }));
+        assert.deepStrictEqual(yield* h.reactor.restartCi(subject.id, plainRestart), {
+          outcome: "held",
+          reason: "This project's CI has no steps.",
+        });
+      }),
+    ).pipe(Effect.provideService(BoardCiRunner, runner));
+  }),
+);
+
+it.effect("the card's own CI agent step can't restart the pass it is judging", () =>
+  Effect.gen(function* () {
+    const { runner } = yield* scriptedRunner([{ result: "passed", failedIndex: null }]);
+    const subject = card("restart-own-agent", review);
+    const agentStep: BoardCiStep = {
+      kind: "agent",
+      id: "audit",
+      name: "Migration review",
+      parallel: false,
+      prompt: "Check every migration is reversible.",
+      model: null,
+      timeoutMinutes: 20,
+    };
+    const board = boardWith([subject], mixedConfig([SCRIPT_A, agentStep]));
+    yield* withGovernor({ board, settings }, (h) =>
+      Effect.gen(function* () {
+        yield* enterCiAndRun(h, subject, 1);
+        const before = (yield* live(h, subject.id)).ci!;
+        const agentThread = boardCardStepState(yield* h.board, subject.id)!.threadId!;
+        for (const freshAttempts of [false, true]) {
+          assert.deepStrictEqual(
+            yield* h.reactor.restartCi(subject.id, { callerThreadId: agentThread, freshAttempts }),
+            { outcome: "own-agent-step" },
+          );
+        }
+        assert.strictEqual((yield* live(h, subject.id)).ci!.runId, before.runId);
+        assert.notStrictEqual(stepStatus(yield* h.board, subject.id), "abandoned");
+      }),
+    ).pipe(Effect.provideService(BoardCiRunner, runner));
+  }),
+);
+
+it.effect("a restart is refused once CI passed", () =>
+  Effect.gen(function* () {
+    const { runner } = yield* scriptedRunner(["hang"]);
+    const subject = card("restart-passed", review);
+    yield* withGovernor({ board: boardWith([subject]), settings }, (h) =>
+      Effect.gen(function* () {
+        yield* enterCi(h, subject, 1);
+        yield* h.reactor.drain;
+        const current = yield* live(h, subject.id);
+        yield* setCard(h, subject.id, { ...current, ci: { ...current.ci!, phase: "passed" } });
+        assert.deepStrictEqual(yield* h.reactor.restartCi(subject.id, plainRestart), {
+          outcome: "passed",
+        });
+      }),
+    ).pipe(Effect.provideService(BoardCiRunner, runner));
+  }),
+);
+
+it.effect("a restart with no room on the card's worker reports waiting for room", () =>
+  Effect.gen(function* () {
+    const { runner, calls } = yield* scriptedRunner([]);
+    const subject = card("restart-no-room", review, {
+      worktree: { ...readyWorktree("restart-no-room"), path: null, status: "reclaimed" },
+    });
+    const capacity = yield* makeFakeCapacity(roomForCards(1));
+    capacity.external.set(BOARD_LOCAL_WORKER_ID, { cpuCores: 3, ramGiB: 0, diskGB: 0 });
+    yield* withGovernor({ board: boardWith([subject]), settings, capacity }, (h) =>
+      Effect.gen(function* () {
+        yield* enterCiAndRun(h, subject, 1);
+        assert.deepStrictEqual(yield* h.reactor.restartCi(subject.id, plainRestart), {
+          outcome: "waiting-for-room",
+        });
+        assert.strictEqual(yield* calls, 0);
+      }),
+    ).pipe(Effect.provideService(BoardCiRunner, runner));
+  }),
+);
+
+it.effect("a restart is refused on a card that left CI", () =>
+  Effect.gen(function* () {
+    const { runner } = yield* scriptedRunner([]);
+    const subject = card("restart-not-in-ci", review);
+    yield* withGovernor({ board: boardWith([subject]), settings }, (h) =>
+      Effect.gen(function* () {
+        yield* h.reactor.drain;
+        assert.deepStrictEqual(yield* h.reactor.restartCi(subject.id, plainRestart), {
+          outcome: "not-in-ci",
+        });
+      }),
+    ).pipe(Effect.provideService(BoardCiRunner, runner));
+  }),
+);
+
+it.effect("a restart on a forge-checks project looks the pull request up again first", () =>
+  Effect.gen(function* () {
+    const runner = yield* passesScript;
+    const subject = card("restart-forge", review);
+    let opened = false;
+    yield* withGovernor(
+      {
+        ...forgeCi(subject),
+        pullRequestOf: () => (opened ? foundPr : null),
+        mergeStateOf: () => mergeStateWith({ passed: 1, pending: 1, failed: 0 }),
+      },
+      (h) =>
+        Effect.gen(function* () {
+          yield* enterCiAndRun(h, subject, 1);
+          assert.strictEqual((yield* live(h, subject.id)).ci?.stopReason, noOpenPr);
+          opened = true;
+          const lookups = (yield* h.pullRequestLookups).length;
+          assert.deepStrictEqual(yield* h.reactor.restartCi(subject.id, plainRestart), {
+            outcome: "restarted",
+            replaced: false,
+          });
+          assert.isAbove((yield* h.pullRequestLookups).length, lookups);
+          assert.strictEqual((yield* live(h, subject.id)).pullRequest?.number, foundPr.number);
+        }),
+    ).pipe(Effect.provideService(BoardCiRunner, runner));
   }),
 );

@@ -191,6 +191,7 @@ const supervisorStub: SupervisorReactorShape = {
         : ({ outcome: "retried" } as const);
     }),
   ciSendBack: () => Effect.succeed({ outcome: "not-in-ci" } as const),
+  restartCi: () => Effect.succeed({ outcome: "not-in-ci" } as const),
   skipCiStep: (input) =>
     Effect.sync(() => {
       supervisorCalls.skipStep.push(`${String(input.cardId)}:${input.stepIndex}:${input.skip}`);

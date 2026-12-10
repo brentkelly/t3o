@@ -985,17 +985,15 @@ const refuseUnattendedApproval = Effect.fn("BoardToolkit.refuseUnattendedApprova
   message: string,
   /** The card the approval is for; a schedule run may approve only on its own cards. */
   card?: BoardCard,
+  /** A delegated task's refusal, for a tool that takes no `approved`. */
+  subagentMessage = "A delegated task cannot pass approved: true, because it never spoke to the human. Report the change back to the thread that delegated you instead.",
 ) {
   const schedule = yield* scheduleCaller(deps.scope.thread.threadId);
   if (schedule !== null && (card === undefined || !schedule.cards.has(card.id))) {
     return yield* new BoardToolError({ code: "invalid-input", message });
   }
   if (deps.scope.thread.subagent === true) {
-    return yield* new BoardToolError({
-      code: "invalid-input",
-      message:
-        "A delegated task cannot pass approved: true, because it never spoke to the human. Report the change back to the thread that delegated you instead.",
-    });
+    return yield* new BoardToolError({ code: "invalid-input", message: subagentMessage });
   }
   const board = yield* readBoardState(deps);
   const own = resolveBoardCardForThread(board, deps.scope.thread.threadId);
@@ -2609,7 +2607,116 @@ const rawBoardHandlers = {
       autoMerge: view(resolved.autoMerge),
     };
   }),
+
+  // T3o (T3O-155): an agent restarts CI, so a person never has to press Retry CI for it.
+  board_restart_ci: Effect.fn("BoardToolkit.board_restart_ci")(function* (input) {
+    const deps = yield* boardToolDeps;
+    const board = yield* readBoardState(deps);
+    const caller = deps.scope.thread.threadId;
+    const own = resolveBoardCardForThread(board, caller);
+    const card = input.cardId === undefined ? own : yield* findCardByKeyOrId(board, input.cardId);
+    if (card === null) {
+      return yield* new BoardToolError({
+        code: "invalid-input",
+        message: "This thread isn't linked to a card; pass cardId.",
+      });
+    }
+    // Fresh attempts lift the cap that brings a person in, so only a person may ask for them.
+    // When nobody took part in this run the restart still happens, keeping the count.
+    const presence =
+      input.freshAttempts === true ? yield* personAskedForRestart(deps, board) : ("no" as const);
+    const freshAttempts = presence !== "no";
+    // Only a confirmed person lifts the gate on another card: an unknown answer is trusted for
+    // fresh attempts, never to touch a card the caller doesn't work.
+    if (presence !== "yes" && own?.id !== card.id) {
+      yield* refuseUnattendedApproval(
+        deps,
+        "This run is unattended, so it can't restart CI on another card. Mention it in your summary for a human to do.",
+        card,
+        "A delegated task can't restart CI on another card, because it never spoke to the human. Report it back to the thread that delegated you instead.",
+      );
+    }
+    const supervisor = yield* SupervisorReactor;
+    const result = yield* supervisor.restartCi(card.id, { callerThreadId: caller, freshAttempts });
+    const kept =
+      input.freshAttempts === true && !freshAttempts
+        ? " No person asked for this restart in this run, so the fix attempts already used were kept."
+        : "";
+    const forgeChecks =
+      boardProjectStageConfig(board, card.projectId)?.ci.steps.some(
+        (step) => step.kind === "forge-checks",
+      ) === true
+        ? " CI checks the head you pushed to the pull request."
+        : "";
+    const answer = (
+      outcome: "restarted" | "held" | "waiting-for-room",
+      replaced: boolean,
+      detail: string,
+    ) => {
+      const text = `${detail}${kept}${outcome === "restarted" ? forgeChecks : ""}`.trim();
+      return {
+        cardId: card.id,
+        key: card.key,
+        outcome,
+        replaced,
+        freshAttempts,
+        ...(text === "" ? {} : { detail: text }),
+      };
+    };
+    switch (result.outcome) {
+      case "restarted":
+        return answer("restarted", result.replaced, "");
+      case "held":
+        return answer("held", false, result.reason);
+      case "waiting-for-room":
+        return answer(
+          "waiting-for-room",
+          false,
+          "CI is waiting for room on the card's worker and starts when there is room.",
+        );
+      default:
+        return yield* new BoardToolError({
+          code: result.outcome === "failed" ? "internal" : "rejected",
+          message: RESTART_CI_REFUSALS[result.outcome].replace("{key}", card.key),
+        });
+    }
+  }),
 } satisfies Parameters<typeof BoardToolkit.toLayer>[0];
+
+/** Why `board_restart_ci` was refused; each names what to do instead (T3O-155). */
+const RESTART_CI_REFUSALS = {
+  "unknown-card": "'{key}' no longer exists or is archived, so it has no CI to restart.",
+  "not-in-ci":
+    "'{key}' isn't in the CI stage, so there is no CI to restart. It runs CI when it next enters the stage.",
+  "left-ci": "'{key}' left the CI stage while it was restarting; call board_get_card to see where.",
+  "ci-off": "CI is switched off for '{key}''s project, so there is nothing to run.",
+  passed: "CI already passed for '{key}', so there is nothing to restart.",
+  "own-agent-step":
+    "You are '{key}''s CI agent step: report your verdict with board_complete_step. You can't restart the pass you are judging.",
+  "own-fix-step":
+    "You are '{key}''s CI fix step: finish with board_complete_step, which re-runs CI. If the person asked for fresh fix attempts, then call board_restart_ci with freshAttempts: true.",
+  failed: "Restarting CI for '{key}' failed on the server; try again.",
+} as const;
+
+/**
+ * Whether a person asked for this restart: one took part in the caller's in-flight run, or the
+ * caller runs a step with a human in the loop. `unknown` is an answer the thread's worker
+ * can't give; the caller trusts it for fresh attempts, so a person who asked is never turned away.
+ */
+const personAskedForRestart = Effect.fn("BoardToolkit.personAskedForRestart")(function* (
+  deps: BoardToolDeps,
+  board: BoardState,
+) {
+  const caller = deps.scope.thread.threadId;
+  const humanInLoop = (board.stepStates ?? []).some(
+    (state) =>
+      state.threadId === caller && state.humanInLoop && !isBoardTerminalStepStatus(state.status),
+  );
+  if (humanInLoop) return "yes" as const;
+  return yield* deps.threads
+    .personInCurrentRun(caller)
+    .pipe(Effect.orElseSucceed(() => "unknown" as const));
+});
 
 /** The schedule a caller thread runs for, with the cards its runs created; null for any
     other thread, and on a server without schedules. */
@@ -2977,5 +3084,8 @@ export const BoardToolkitHandlersLive = McpToolAccess.toLayer(BoardToolkit, {
   ),
   board_set_automation: McpToolAccess.writesWithCapability(
     relayable("board_set_automation", boardHandlers.board_set_automation),
+  ),
+  board_restart_ci: McpToolAccess.writesWithCapability(
+    relayable("board_restart_ci", boardHandlers.board_restart_ci),
   ),
 });

@@ -537,6 +537,30 @@ type WorktreeOutcome =
   // T3o: the card's worker has no room for it now, or isn't ready for it (T3O-86).
   | { readonly kind: "held"; readonly hold: CapacityHold };
 
+/** T3o (T3O-155): `restartCi`'s input. `callerThreadId` is refused when it runs the card's live
+    CI step; `freshAttempts` starts a new CI entry, as a human's Retry CI does. */
+export interface BoardCiRestartOptions {
+  readonly callerThreadId: ThreadId;
+  readonly freshAttempts: boolean;
+}
+
+/** What an agent's CI restart did. `held` carries the reason no new pass started. */
+export type BoardCiRestartResult =
+  | { readonly outcome: "restarted"; readonly replaced: boolean }
+  | { readonly outcome: "held"; readonly reason: string }
+  | {
+      readonly outcome:
+        | "waiting-for-room"
+        | "left-ci"
+        | "ci-off"
+        | "unknown-card"
+        | "not-in-ci"
+        | "passed"
+        | "own-agent-step"
+        | "own-fix-step"
+        | "failed";
+    };
+
 export interface SupervisorReactorShape {
   /** Reconcile persisted step state, then subscribe to board and thread
       events. Must run in a scope so worker fibers finalize on shutdown. */
@@ -674,6 +698,11 @@ export interface SupervisorReactorShape {
     action?: "retry" | "stop",
   ) => Effect.Effect<BoardCiActionResult>;
   readonly ciSendBack: (cardId: BoardCardId) => Effect.Effect<BoardCiActionResult>;
+  /** T3o (T3O-155): an agent's restart of a card's CI, replacing any pass in flight. */
+  readonly restartCi: (
+    cardId: BoardCardId,
+    options: BoardCiRestartOptions,
+  ) => Effect.Effect<BoardCiRestartResult>;
 }
 
 /** T3o: the step id a ruling on a stuck round is logged under: its re-adjudication when one
@@ -4950,14 +4979,14 @@ const make = Effect.gen(function* () {
     });
   });
 
-  /** Start a pass at the first step (entry, a fix, or a restart). */
+  /** Start a pass at the first step (entry, a fix, or a restart). Returns the bare cause when
+      it held the card instead, with no hint at the human's buttons (T3O-155). */
   const startCiPass: (
     cardId: BoardCardId,
     options: CiPassStartOptions,
-  ) => Effect.Effect<void, ThreadReadError> = Effect.fn("board-supervisor-startCiPass")(function* (
-    cardId: BoardCardId,
-    options: CiPassStartOptions,
-  ) {
+  ) => Effect.Effect<string | undefined, ThreadReadError> = Effect.fn(
+    "board-supervisor-startCiPass",
+  )(function* (cardId: BoardCardId, options: CiPassStartOptions) {
     const board = yield* readBoard;
     const card = board.cards.find((candidate) => candidate.id === cardId);
     if (card === undefined || card.archivedAt !== null) return;
@@ -4975,33 +5004,38 @@ const make = Effect.gen(function* () {
     // A Retry or recovery can land here with a live pass: hold that pass with
     // the real reason, or the sweep later holds it as one that stopped silently.
     const holdBeforeStart = (held: BoardCard, why: string, action?: string) =>
-      held.ci !== null && isCiPassLive(held, held.ci.runId)
+      (held.ci !== null && isCiPassLive(held, held.ci.runId)
         ? holdCiPass(held, held.ci.runId, why).pipe(Effect.asVoid)
-        : holdInCi(held, action === undefined ? why : `${why} ${action}`);
+        : holdInCi(held, action === undefined ? why : `${why} ${action}`)
+      ).pipe(Effect.as(why));
     const steps = projectConfig.ci.steps;
     if (steps.length === 0) {
       // Emptying the step list doesn't turn CI off; the card waits.
-      yield* holdBeforeStart(card, "This project's CI has no steps.", "Add one, or skip CI.");
-      return;
+      return yield* holdBeforeStart(
+        card,
+        "This project's CI has no steps.",
+        "Add one, or skip CI.",
+      );
     }
     // T3o: CI creates its worktree through the placement gate, then runs where it landed (T3O-87).
     const worktree = yield* ensureWorktree(card, CI_CLAIM);
     if (worktree.kind === "held") {
-      yield* waitForRoomInCi(card, worktree.hold, startCiPass(cardId, options));
+      yield* waitForRoomInCi(card, worktree.hold, startCiPass(cardId, options).pipe(Effect.asVoid));
       return;
     }
     ciWaitingForRoom.delete(card.id);
     if (worktree.kind !== "ready") {
-      yield* holdBeforeStart(card, "CI is waiting for the card's worktree, which is not ready.");
-      return;
+      return yield* holdBeforeStart(
+        card,
+        "CI is waiting for the card's worktree, which is not ready.",
+      );
     }
     if ((yield* ciRunnerFor(cardId)) === null) {
-      yield* holdBeforeStart(
+      return yield* holdBeforeStart(
         card,
         "CI can't reach the card's worker.",
         "Restart the stage, or Skip CI.",
       );
-      return;
     }
     const passes = yield* boardQueries
       .boardCardCiPasses(card.id)
@@ -6873,6 +6907,86 @@ const make = Effect.gen(function* () {
       return { outcome: "running" } as const;
     }
     return { card };
+  });
+
+  /**
+   * T3o (T3O-155): an agent's restart of CI from the top, in any phase but passed. A pass in
+   * flight is replaced, not held: `startCiPass` cancels it and the new pass settles it as
+   * interrupted. The fix-attempt count is kept unless `freshAttempts`, which the MCP handler
+   * grants only when a person asked.
+   */
+  const restartCi = Effect.fn("board-supervisor-restartCi")(function* (
+    cardId: BoardCardId,
+    options: BoardCiRestartOptions,
+  ) {
+    const check = Effect.fn("board-supervisor-restartCi.check")(function* () {
+      const board = yield* readBoard;
+      const card = board.cards.find((candidate) => candidate.id === cardId);
+      if (card === undefined || card.archivedAt !== null) {
+        return { outcome: "unknown-card" } as const;
+      }
+      if (card.stage !== BOARD_SEED_STAGE_IDS.ci) return { outcome: "not-in-ci" } as const;
+      if (!isBoardCiSwitchedOn(board, card.projectId)) return { outcome: "ci-off" } as const;
+      if (card.ci?.phase === "passed") return { outcome: "passed" } as const;
+      const state = boardCardStepState(board, card.id);
+      const live =
+        state !== null &&
+        !isBoardTerminalStepStatus(state.status) &&
+        (parseBoardCiFixStepId(state.stepId) !== null ||
+          (card.ci !== null && parseBoardCiAgentStepId(state.stepId)?.runId === card.ci.runId))
+          ? state
+          : null;
+      if (live !== null && live.threadId === options.callerThreadId) {
+        return parseBoardCiFixStepId(live.stepId) !== null
+          ? ({ outcome: "own-fix-step" } as const)
+          : ({ outcome: "own-agent-step" } as const);
+      }
+      return { outcome: "ready", card, live, board } as const;
+    });
+    const before = yield* check();
+    if (before.outcome !== "ready") return before;
+    if (
+      boardProjectStageConfig(before.board, before.card.projectId)?.ci.steps.some(
+        (step) => step.kind === "forge-checks",
+      ) === true
+    ) {
+      yield* lookUpCardPullRequest(before.card);
+    }
+    const ready = yield* check();
+    if (ready.outcome !== "ready") return ready;
+    const { card, live } = ready;
+    const replaced = card.ci !== null && !isBoardCiPassSettledPhase(card.ci.phase);
+    if (live !== null) yield* abandonCiStepThread(card, live);
+    forgeSteps.delete(String(card.id));
+    const heldCause = yield* startCiPass(card.id, {
+      fixThreadId: null,
+      fresh: options.freshAttempts,
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("board supervisor: restart CI couldn't start a pass", {
+          cardId: card.id,
+          error,
+        }).pipe(Effect.as(undefined)),
+      ),
+    );
+    if (live !== null) yield* schedule();
+    const board = yield* readBoard;
+    const after = board.cards.find((candidate) => candidate.id === card.id);
+    if (after === undefined || after.archivedAt !== null || after.stage !== card.stage) {
+      return { outcome: "left-ci" } as const;
+    }
+    if (!isBoardCiSwitchedOn(board, after.projectId)) return { outcome: "ci-off" } as const;
+    if (ciWaitingForRoom.has(after.id)) return { outcome: "waiting-for-room" } as const;
+    if (after.ci !== null && after.ci.runId !== card.ci?.runId) {
+      return { outcome: "restarted", replaced } as const;
+    }
+    // The bare cause: the agent relays it, and must never point the person at Retry CI.
+    const reason = heldCause ?? "CI couldn't start a new pass.";
+    // The old pass lost its fiber and any fix agent; left live, nothing would ever resume it.
+    if (after.ci !== null && isCiPassLive(after, after.ci.runId)) {
+      yield* holdCiPass(after, after.ci.runId, reason);
+    }
+    return { outcome: "held", reason } as const;
   });
 
   /**
@@ -15203,6 +15317,15 @@ const make = Effect.gen(function* () {
       action === "stop"
         ? answerCiAction("stop", cardId, stopCi(cardId))
         : answerCiAction("retry", cardId, retryCi(cardId)),
+    restartCi: (cardId, options) =>
+      restartCi(cardId, options).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("board supervisor: restart CI failed", {
+            cardId,
+            cause: Cause.pretty(cause),
+          }).pipe(Effect.as({ outcome: "failed" } as const)),
+        ),
+      ),
     ciSendBack: (cardId) =>
       ciSendBack(cardId).pipe(
         Effect.catchCause((cause) =>
