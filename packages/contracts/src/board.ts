@@ -8326,6 +8326,13 @@ export const BoardCardShell = Schema.Struct({
       card aggregate: the snapshot and `card-usage` are authoritative, card-carrying
       deltas omit the key and the client keeps its last value. */
   usage: Schema.optionalKey(BoardCardUsageSummary),
+  /** T3o: when the card entered its current stage (T3O-158), for the inbox's wait. Card-
+      aggregate data: every card-carrying delta carries it. Key-optional for the byte budget. */
+  stageEnteredAt: Schema.optionalKey(IsoDateTime),
+  /** T3o: when the live step parked on a human or settled (T3O-158). Step-derived: the
+      snapshot and `card-stalled` are authoritative (an absent key there clears it), and the
+      client keeps it across card-carrying deltas. Read through `boardInboxWaitingSince`. */
+  parkedAt: Schema.optionalKey(IsoDateTime),
 });
 export type BoardCardShell = typeof BoardCardShell.Type;
 

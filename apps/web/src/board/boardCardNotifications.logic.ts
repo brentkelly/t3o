@@ -6,8 +6,7 @@
 import {
   BOARD_ATTENTION_SETTLE_MS,
   boardCardAttention,
-  isBoardCardCiActive,
-  isBoardCardWorking,
+  boardCardReadyForMerge,
 } from "@t3tools/contracts";
 import type {
   BoardCardAttentionReason,
@@ -209,31 +208,8 @@ function boardCardNotificationVerdict(
   return verdict(null);
 }
 
-/**
- * A card at the merge-role stage with a pull request, nothing running and auto-merge off: a
- * human merges it. Only meaningful once the card face shows no notice of its own.
- */
-export function boardCardReadyForMerge(input: {
-  readonly card: BoardCardShell;
-  readonly atMergeStage: boolean;
-  readonly autoMergeArmed: boolean;
-  readonly isGroup: boolean;
-  /** The card's thread is still inside `BOARD_ATTENTION_SETTLE_MS`. */
-  readonly settling: boolean;
-}): boolean {
-  const { card } = input;
-  return (
-    input.atMergeStage &&
-    card.hasPr &&
-    !input.autoMergeArmed &&
-    !input.isGroup &&
-    !isBoardCardWorking(card) &&
-    !card.stepRunning &&
-    !card.queued &&
-    !isBoardCardCiActive(card) &&
-    !input.settling
-  );
-}
+// T3o: moved to contracts so the inbox classifier shares it (T3O-158).
+export { boardCardReadyForMerge } from "@t3tools/contracts";
 
 const CATEGORY_SETTING: Record<
   BoardCardNotificationCategory,

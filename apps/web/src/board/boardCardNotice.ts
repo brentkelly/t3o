@@ -4,7 +4,6 @@
  * auto-merge hold, no PR at merge, the attention chip, the dependency gate, a
  * kept worktree. Not a tone ranking.
  */
-import { BOARD_ATTENTION_SETTLE_MS } from "@t3tools/contracts";
 import type {
   BoardCardAttentionReason,
   BoardCardAttentionTone,
@@ -121,34 +120,8 @@ export function boardCardNotice(input: {
   return null;
 }
 
-/**
- * Whether a card is parked at the merge-role stage with no pull request. Uses
- * the attention settle grace, since a card is briefly PR-less while the lookup
- * runs; no idle timestamp fails open. No branch condition: the pane explains.
- */
-export function boardCardNoPullRequest(input: {
-  /** The card is in the stage carrying the `merge` role. */
-  readonly atMergeStage: boolean;
-  /** `BoardCardShell.hasPr`: true whatever the pull request's state, so a card
-      whose PR is already merged never wears this. */
-  readonly hasPr: boolean;
-  /** When the card's active thread last finished a turn, joined from the thread
-      shells the board already holds (`deriveBoardThreadIdleSince`). */
-  readonly threadIdleSince?: string | null | undefined;
-  /** Epoch millis to measure the grace against, passed in for the same reason
-      `boardCardAttention` takes it: so thirty cards share one clock. */
-  readonly now?: number | undefined;
-}): boolean {
-  // A Done card needs no guard of its own: it is not at the merge stage, which
-  // is what `atMergeStage` already says.
-  if (!input.atMergeStage || input.hasPr) return false;
-  const idleSince = input.threadIdleSince == null ? Number.NaN : Date.parse(input.threadIdleSince);
-  const settling =
-    input.now !== undefined &&
-    Number.isFinite(idleSince) &&
-    input.now - idleSince < BOARD_ATTENTION_SETTLE_MS;
-  return !settling;
-}
+// T3o: moved to contracts so the inbox classifier shares it (T3O-158).
+export { boardCardNoPullRequest } from "@t3tools/contracts";
 
 const GATE_LABELS: Readonly<Record<BoardGate, string>> = {
   plan: "Auto-plan",
