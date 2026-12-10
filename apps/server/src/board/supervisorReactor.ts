@@ -51,6 +51,8 @@ import {
   boardAutoPlanOffInstruction,
   BOARD_PLAN_REVIEW_LATE_START_LEAD,
   BOARD_PLAN_REVIEW_STOP_INSTRUCTION,
+  boardForwardedBriefInstruction,
+  boardForwardedPlanInstruction,
   isBoardCardAutoPlanPending,
   boardCardStepThisStay,
   BOARD_AUTO_ANSWER_LIMIT,
@@ -163,6 +165,7 @@ import {
   type BoardCard,
   type BoardWorkspaceIntegrationBranch,
   type BoardCardId,
+  type BoardPlanId,
   type BoardCheckCardWorktreeResult,
   type BoardCardPullRequest,
   type BoardCardPullRequestTarget,
@@ -232,6 +235,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { BoardSetupScriptRunner } from "./ports/BoardSetupScriptRunner.ts";
 import * as ServerConfig from "../config.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
+import { boardPlanChangeNotifies } from "./planWriteTarget.ts";
 import { boardFallbackModelSelection } from "./boardFallbackModel.ts";
 import { forkParked, ServerActivation } from "../serverActivation.ts";
 import { BoardCapacityClient } from "./capacity/BoardCapacityClient.ts";
@@ -12897,10 +12901,43 @@ const make = Effect.gen(function* () {
   // Mid-run human-in-the-loop toggle: retune the run row, and send a stance turn when the step
   // has a live thread (a queued or pending step only needs the frozen stance updated). Only an
   // explicit toggle differing from the frozen stance reacts, so unrelated edits never flip a run.
+  /**
+   * T3o: steer a split child's running plan or build agent onto its parent's forwarded plan
+   * edit (T3O-156). A parked step is not messaged; the editing agent's notice says so.
+   */
+  const notifyForwardedPlanChange = Effect.fn("board-supervisor-notifyForwardedPlanChange")(
+    function* (childId: BoardCardId, parentId: BoardCardId, planId: BoardPlanId | null) {
+      const board = yield* readBoard;
+      const child = board.cards.find((card) => card.id === childId);
+      if (child === undefined || child.archivedAt !== null) return;
+      if (!boardPlanChangeNotifies(board, child)) return;
+      const state = boardCardStepState(board, child.id);
+      if (state === null || state.threadId === null) return;
+      const parentKey = board.cards.find((card) => card.id === parentId)?.key ?? parentId;
+      yield* sendTurn({
+        threadId: state.threadId,
+        text:
+          planId === null
+            ? boardForwardedBriefInstruction(parentKey)
+            : boardForwardedPlanInstruction(parentKey, planId),
+        runtimeMode: state.runtimeMode,
+        delivery: "steer",
+      });
+    },
+  );
+
   const handleCardUpdated = Effect.fn("board-supervisor-handleCardUpdated")(function* (
     event: Extract<BoardEvent, { type: "board.card-updated" }>,
   ) {
     yield* applyCardUpdate(event);
+    // T3o: a parent's plan edit forwarded onto this brief-only child (T3O-156).
+    if (event.payload.forwardedFromCardId !== undefined) {
+      yield* notifyForwardedPlanChange(
+        event.payload.cardId,
+        event.payload.forwardedFromCardId,
+        null,
+      );
+    }
     // T3o: a plan review policy change (rounds, unattended) reaches an idle planning thread
     // now, a busy one at its turn end (T3O-104).
     yield* steerPlanReviewPolicy(event.payload.cardId, { idleOnly: true });
@@ -14458,6 +14495,14 @@ const make = Effect.gen(function* () {
           : handleCardUpdated(event);
       case "board.card-step-completed":
         return handleStepCompleted(event);
+      case "board.plan-written":
+        return event.payload.forwardedFromCardId === undefined
+          ? Effect.void
+          : notifyForwardedPlanChange(
+              event.payload.cardId,
+              event.payload.forwardedFromCardId,
+              event.payload.planId,
+            );
       case "board.plan-review-stopped":
         return handlePlanReviewStopped(event);
       case "board.plan-review-started":
@@ -15138,7 +15183,10 @@ const make = Effect.gen(function* () {
           event.type !== "board.plan-review-rounds-changed" &&
           event.type !== "board.plan-review-started" &&
           // T3o: a split approved after review, or undone, changes the review policy (T3O-105).
-          event.type !== "board.split-approval-changed"
+          event.type !== "board.split-approval-changed" &&
+          // T3o: only a parent's forwarded plan edit; ordinary planning edits are frequent
+          // and must not wake the supervisor (T3O-156).
+          !(event.type === "board.plan-written" && event.payload.forwardedFromCardId !== undefined)
         ) {
           return Effect.void;
         }
