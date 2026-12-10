@@ -246,9 +246,9 @@ const BoardCardContext = Schema.Struct({
   ancestors: Schema.Array(BoardCardContextAncestor).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
-  /** The plan this card was cut from, with its full body; null for a card
-      that was not cut from a plan. `body` is null when it is the brief word for
-      word, which it is unless the brief was edited since. */
+  /** The plan this card was cut from; null for a card that was not cut from a plan.
+      `body` is always null: the card's own plan or brief is current, and edits made to the
+      parent plan after the split land there (T3O-156). */
   sourcePlan: Schema.NullOr(
     Schema.Struct({ plan: BoardPlan, body: Schema.NullOr(Schema.String) }),
   ).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
@@ -806,13 +806,30 @@ const BoardProposePlansTool = Tool.make("board_propose_plans", {
   dependencies,
 }).annotate(Tool.Title, "Propose board plans");
 
+/** T3o: set when a call on a split parent's plan was forwarded to the child cut from it (T3O-156). */
+const forwardedPlanFields = {
+  /** The key of the child card the plan id now stands for. */
+  forwardedTo: Schema.optional(Schema.String),
+  target: Schema.optional(Schema.Literals(["plan", "brief"])),
+  /** Whether the child's running agent was sent the change. */
+  notified: Schema.optional(Schema.Boolean),
+  /** Plan target only: whether the child's brief, still the old plan text, was updated too. */
+  briefSynced: Schema.optional(Schema.Boolean),
+  /** Where the change landed and who still needs telling; relay it to the user. */
+  notice: Schema.optional(Schema.String),
+};
+
 const BoardGetPlanTool = Tool.make("board_get_plan", {
   description:
-    "Read one plan of your card, or of a group your card sits in, with its metadata and full markdown body, by plan id (from board_get_card_context or board_propose_plans). Your card is resolved from your thread; a plan belonging to any other card is not returned.",
+    "Read one plan of your card, or of a group your card sits in, with its metadata and full markdown body, by plan id (from board_get_card_context or board_propose_plans). After a split, a plan id reads the current text of the child card made from it (its plan, or its brief while it still needs planning), with forwardedTo naming that card; edit by the same id. Your card is resolved from your thread; a plan belonging to any other card is not returned.",
   parameters: Schema.Struct({
     planId: BoardPlan.fields.planId,
   }),
-  success: Schema.Struct({ plan: BoardPlan, body: Schema.String }),
+  success: Schema.Struct({
+    plan: BoardPlan,
+    body: Schema.String,
+    ...forwardedPlanFields,
+  }),
   failure: BoardToolFailure,
   dependencies,
 })
@@ -822,12 +839,16 @@ const BoardGetPlanTool = Tool.make("board_get_plan", {
 
 const BoardWritePlanTool = Tool.make("board_write_plan", {
   description:
-    "Replace the whole body of one of your card's plans. Prefer board_edit_plan to change part of it. Rejected once the plan is locked. Locking happens when the plan is materialised to a file at build time, after which the file is the single source of truth and you edit it directly instead. Files the plan cites by absolute path in your scratchpad or temp dir are attached to the card automatically and listed in a generated Attached files footer (the footer cannot be edited); read fileWarnings in the result for cited files the builder will NOT get, and act on each. Your card is resolved from your thread.",
+    "Replace the whole body of one of your card's plans. Prefer board_edit_plan to change part of it. After a split, a plan id stands for the child card made from it: reads and edits go to that card's plan (or its brief, while it still needs planning), the change is sent to its running agent, and the result's notice says where the change landed. Refused once that card has finished building, has split again, or is mid-way through proposing its own split. Re-proposing the plans stays refused after a split. A whole-body write cannot replace a child's brief; use board_edit_plan for that. Files the plan cites by absolute path in your scratchpad or temp dir are attached to the card automatically and listed in a generated Attached files footer (the footer cannot be edited); read fileWarnings in the result for cited files the builder will NOT get, and act on each. Your card is resolved from your thread.",
   parameters: Schema.Struct({
     planId: BoardPlan.fields.planId,
     body: Schema.String,
   }),
-  success: Schema.Struct({ planId: BoardPlan.fields.planId, ...planFileResultFields }),
+  success: Schema.Struct({
+    planId: BoardPlan.fields.planId,
+    ...planFileResultFields,
+    ...forwardedPlanFields,
+  }),
   failure: BoardToolFailure,
   dependencies,
 }).annotate(Tool.Title, "Write board plan");
@@ -843,7 +864,7 @@ const BoardEditPlanTool = Tool.make("board_edit_plan", {
   // One flat edit struct, not a union: the JSON codec drops undeclared keys, so
   // a union would silently misread an edit that mixes both kinds.
   description:
-    'Patch one of your card\'s plans without resending it. This is the normal way to revise a plan you have proposed: prefer it over board_write_plan, and do not re-propose just because a body changed. Each edit sets exactly one of old_text or section. A text edit, { old_text, new_text, replace_all? }: old_text must appear exactly once unless replace_all is set (best for small fixes). A section edit, { section, new_text }: section is a markdown heading line exactly as written (e.g. "## Rollout"), and everything from that heading up to the next heading of the same or higher level is replaced by new_text. Unlike board_update_card\'s briefSection, new_text INCLUDES the heading line, so it must start with a heading line; you can rename the section or delete it with "", and a heading that isn\'t there is an error, not an append. Section edits are best for rewriting a large block; a top-level "# Title" section spans the whole plan. To add a section, use a text edit that puts it in front of the following heading line. Edits apply in order and all-or-nothing, and a failure names the edit and why. Returns the new body\'s length. Rejected once the plan is locked; edit the .plans/ file instead. Files the plan cites by absolute path in your scratchpad or temp dir are attached to the card automatically and listed in a generated Attached files footer (the footer cannot be edited); read fileWarnings in the result for cited files the builder will NOT get, and act on each. Pass edits: [] to only rescan and re-attach the cited files, for example after a fileWarnings retry. Your card is resolved from your thread.',
+    "Patch one of your card's plans without resending it. This is the normal way to revise a plan you have proposed: prefer it over board_write_plan, and do not re-propose just because a body changed. Each edit sets exactly one of old_text or section. A text edit, { old_text, new_text, replace_all? }: old_text must appear exactly once unless replace_all is set (best for small fixes). A section edit, { section, new_text }: section is a markdown heading line exactly as written (e.g. \"## Rollout\"), and everything from that heading up to the next heading of the same or higher level is replaced by new_text. Unlike board_update_card's briefSection, new_text INCLUDES the heading line, so it must start with a heading line; you can rename the section or delete it with \"\", and a heading that isn't there is an error, not an append. Section edits are best for rewriting a large block; a top-level \"# Title\" section spans the whole plan. To add a section, use a text edit that puts it in front of the following heading line. Edits apply in order and all-or-nothing, and a failure names the edit and why. Returns the new body's length. After a split, a plan id stands for the child card made from it: reads and edits go to that card's plan (or its brief, while it still needs planning), the change is sent to its running agent, and the result's notice says where the change landed. Refused once that card has finished building, has split again, or is mid-way through proposing its own split. Re-proposing the plans stays refused after a split. Put all of one change's edits in ONE call, because each forwarded call messages that agent. Files the plan cites by absolute path in your scratchpad or temp dir are attached to the card automatically and listed in a generated Attached files footer (the footer cannot be edited); read fileWarnings in the result for cited files the builder will NOT get, and act on each. Pass edits: [] to only rescan and re-attach the cited files, for example after a fileWarnings retry. Your card is resolved from your thread.",
   parameters: Schema.Struct({
     planId: BoardPlan.fields.planId,
     /** T3o: empty rescans the plan's cited files and re-attaches them (T3O-138). */
@@ -853,6 +874,7 @@ const BoardEditPlanTool = Tool.make("board_edit_plan", {
     planId: BoardPlan.fields.planId,
     length: Schema.Number,
     ...planFileResultFields,
+    ...forwardedPlanFields,
   }),
   failure: BoardToolFailure,
   dependencies,
@@ -860,7 +882,7 @@ const BoardEditPlanTool = Tool.make("board_edit_plan", {
 
 const BoardAttachFilesTool = Tool.make("board_attach_files", {
   description:
-    "Attach files to your own card so every later agent on it (builders and reviewers, on any machine) can read them from board_get_card_context attachments. Use it for a file a brief or plan relies on that lives outside the repository, such as a mock-up, capture or data file in your scratchpad. paths are absolute paths (or ~/ paths) on the machine you run on, 1 to 20 per call. Only your own regular files and directories under the temp folders (os.tmpdir(), $TMPDIR, /tmp, /var/tmp) or the chat attachments folder can be shared; anything else is refused, so copy it into your scratchpad first and attach the copy. A directory is attached as one <dirname>.tar.gz (at most 200 files); each item is limited to 20 MiB, and a card holds at most 20 attachments. Attaching a path again is a no-op when the file is unchanged and replaces the earlier copy when it changed. Plan tools already attach the temp files a plan cites, so call this for briefs, for a locked plan, or to retry. Returns attached (each name and sourcePath) and refused (each path, reason and what to do). Your card is resolved from your thread.",
+    "Attach files to your own card so every later agent on it (builders and reviewers, on any machine) can read them from board_get_card_context attachments. Use it for a file a brief or plan relies on that lives outside the repository, such as a mock-up, capture or data file in your scratchpad. paths are absolute paths (or ~/ paths) on the machine you run on, 1 to 20 per call. Only your own regular files and directories under the temp folders (os.tmpdir(), $TMPDIR, /tmp, /var/tmp) or the chat attachments folder can be shared; anything else is refused, so copy it into your scratchpad first and attach the copy. A directory is attached as one <dirname>.tar.gz (at most 200 files); each item is limited to 20 MiB, and a card holds at most 20 attachments. Attaching a path again is a no-op when the file is unchanged and replaces the earlier copy when it changed. Plan tools already attach the temp files a plan cites, so call this for briefs or to retry. Returns attached (each name and sourcePath) and refused (each path, reason and what to do). Your card is resolved from your thread.",
   parameters: Schema.Struct({
     paths: Schema.Array(Schema.String).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
   }),

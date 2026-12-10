@@ -161,6 +161,7 @@ import { boardChildLabels } from "./childLabels.ts";
 import { decideBoardCiRecord } from "./ci/ciRecord.ts";
 import { isKeptStepThread } from "./planningThreadKeep.ts";
 import { boardCompletionReopened } from "./planReview.ts";
+import { resolveBoardPlanTarget } from "./planWriteTarget.ts";
 import { projectBoardEvent, type BoardReadModel } from "./projector.ts";
 
 export type { BoardCommand };
@@ -538,15 +539,9 @@ export function boardPlansProposalProblem(
   },
 ): string | null {
   // An approved split freezes the plans while any child is LIVE; a fully archived
-  // round may re-plan. Distinct from `locked` (the file handover, below).
+  // round may re-plan. Editing one plan still forwards to its child (T3O-156).
   if (boardCardChildren(board, card.id).some((child) => child.archivedAt === null)) {
     return `Card '${card.id}' has materialised child cards; the plans are frozen. Work happens on the child cards now.`;
-  }
-  // A locked plan means the card's plans are materialised to .plans/ at
-  // Building entry; re-proposing over them would silently drop the
-  // handover, so it is refused as a whole (edit the files).
-  if (boardCardPlans(board, card.id).some((plan) => plan.locked)) {
-    return `Card '${card.id}' has locked (materialised) plans; edit the .plans/ files instead of re-proposing.`;
   }
   // Validate the proposal is self-consistent BEFORE writing anything:
   // unique keys, every dependency references a plan in the proposal, and
@@ -3016,6 +3011,21 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
           `'${card.key}' is a group and has no priority; set it on its cards.`,
         );
       }
+      // T3o: a parent's plan edit forwarded to this brief-only child must still land on
+      // its brief (T3O-156); a child that got planned meanwhile takes the plan path.
+      if (command.forwardedFromCardId !== undefined) {
+        const sourcePlanId = card.sourcePlanId;
+        const target =
+          card.parentCardId === command.forwardedFromCardId && sourcePlanId !== null
+            ? resolveBoardPlanTarget(board, command.forwardedFromCardId, sourcePlanId)
+            : null;
+        if (target === null || target.kind !== "brief" || target.child.id !== card.id) {
+          return yield* invariant(
+            command,
+            "The plan's target changed; re-read it with board_get_plan and retry.",
+          );
+        }
+      }
       const nextLabels = yield* resolveCardUpdateLabels({ board, card, command });
       // An unchanged reference re-sent is no new claim, even beside an older duplicate.
       if (
@@ -3235,6 +3245,9 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
               })()),
           ...(edits.edit === undefined ? {} : { edit: edits.edit }),
           ...(gateStateOnly ? { gateStateOnly: true as const } : {}),
+          ...(command.forwardedFromCardId === undefined
+            ? {}
+            : { forwardedFromCardId: command.forwardedFromCardId }),
         },
       };
       const stopped: ReadonlyArray<PlannedBoardEvent> =
@@ -4731,50 +4744,43 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
 
     case "board.plan.write": {
       yield* requireActiveBoardCard({ board, command });
-      // Frozen after approval, exactly as re-proposal is — and,
-      // like it, only by LIVE children.
-      if (boardCardChildren(board, command.cardId).some((child) => child.archivedAt === null)) {
-        return yield* invariant(
-          command,
-          `Card '${command.cardId}' has materialised child cards; the plans are frozen. Work happens on the child cards now.`,
-        );
-      }
-      const plan = boardCardPlans(board, command.cardId).find(
-        (candidate) => candidate.planId === command.planId,
-      );
-      if (plan === undefined) {
+      // T3o: after a split the parent plan id aliases its live child (T3O-156).
+      const target = resolveBoardPlanTarget(board, command.cardId, command.planId);
+      if (target === null) {
         return yield* invariant(
           command,
           `Plan '${command.planId}' does not exist on card '${command.cardId}'.`,
         );
       }
-      // One source of truth at any moment: a locked plan lives
-      // in .plans/, so the write is refused with a pointer to the file.
-      if (plan.locked) {
+      if (target.kind === "refused") return yield* invariant(command, target.message);
+      if (target.kind !== (command.expectedTarget ?? "own")) {
         return yield* invariant(
           command,
-          `Plan '${command.planId}' is locked (materialised to .plans/); edit the file instead.`,
+          "The plan's target changed; re-read it with board_get_plan and retry.",
         );
       }
-      const live = livePlanReviewStep(board, command.cardId);
+      const written = target.kind === "plan" ? target.childPlan : target.plan;
+      const writtenCardId = written.cardId;
+      const live = livePlanReviewStep(board, writtenCardId);
       const reviewRound = isBoardPlanReviewRunning(live) ? live?.planReviewRound : undefined;
       const nextPlan: BoardPlan = {
-        ...plan,
+        ...written,
         ...(reviewRound === undefined ? {} : { revisedInRound: reviewRound }),
         updatedAt: command.createdAt,
       };
       return {
         ...(yield* makeBoardEventBase({
-          cardId: command.cardId,
+          cardId: writtenCardId,
           occurredAt: command.createdAt,
           commandId: command.commandId,
         })),
         type: "board.plan-written",
         payload: {
-          cardId: command.cardId,
-          planId: command.planId,
+          cardId: writtenCardId,
+          planId: written.planId,
           body: command.body,
           plan: nextPlan,
+          ...(target.kind === "plan" ? { forwardedFromCardId: command.cardId } : {}),
         },
       };
     }
