@@ -122,6 +122,9 @@ export class ServerConfig extends Context.Service<
   ) => layerTest(cwd, baseDirOrPrefix);
 }
 
+export const sampleRoutineSpans = (config: ServerConfig["Service"]) =>
+  config.traceTimingEnabled && LogLevel.isGreaterThanOrEqualTo(config.traceMinLevel, "Info");
+
 export const make = (config: ServerConfig["Service"]) => {
   // T3o: point the gitenv module at this config's state dir (t3o-34). Partial test configs have none.
   if (config.stateDir !== undefined) initGitenv(config.stateDir);

@@ -222,15 +222,16 @@ and run the normal checks for whatever the merge touched. Two things the root sc
 
 - `vp run -r typecheck` stops early on this box (mobile is OOM-killed at the default concurrency
   and `t3`/desktop never run). Typecheck **per package**: `pnpm run typecheck` in every
-  `packages/*` with a `typecheck` script (33 on `v0.1.14`: contracts, shared, client-runtime,
+  `packages/*` with a `typecheck` script (34 on `v0.1.15`, 33 on `v0.1.14`: contracts, shared, client-runtime,
   every `source-control-*`, `provider-*`, `issue-tracker-*` and `secret-provider-*`, the two
-  `effect-*` clients, `ssh`, `tailscale`), then `apps/mobile` alone; `apps/server` (since `v0.1.13`), `apps/web` and `apps/desktop` have
+  `effect-*` clients, `ssh`, `tailscale`, and `audio-cpp`), then `apps/mobile` alone; `apps/server` (since `v0.1.13`), `apps/web` and `apps/desktop` have
   no script, so run `vp run --filter t3 typecheck`, `vp run --filter @t3tools/web typecheck`
   and `vp run --filter @t3tools/desktop typecheck`. (Since `v0.1.8` every one is
   `effect-tsgo tsrs --noEmit`, with Effect's rules as errors. Filter its output for `error TS` —
   the diagnostics it prints as `suggestion` are not failures.)
-- `knip:check:exports` (new in `v0.1.8`, and in the pre-commit hook) needs more heap than the
-  default on a tree this size: `NODE_OPTIONS=--max-old-space-size=16384`.
+- `knip:check` (`node scripts/knip-check.ts`; the `v0.1.8` export check lives in that script, and
+  there is no `knip:check:exports` script) needs more heap than the default on a tree this size:
+  `NODE_OPTIONS=--max-old-space-size=16384`.
 - A sync that touches a forge driver can stop counting a CLI login. Check that each deployed
   server still recognises its forges (Check again on a card) before calling the sync done.
 - A whole-tree `vp lint` does not report the repo's own JS-plugin rules (`t3code/*`) for
@@ -353,6 +354,7 @@ settles it is a few merges done by hand. `t3o-02` is the first place that gets w
 | 2026-11-22 | 2,567 commits, 4,500 files to tag `v0.1.11` (`59651c176`); card `T3O-133`                                                                               | **58 files**, no graft needed (`v0.1.9` was still an ancestor). Needed thought: `Sqlite.ts`/`nodeSqliteClient.ts` (upstream's writer worker and owner-locked CLI migrations), `serviceProtocol.ts` (upstream reached protocol 4), `storageCleanup.ts` (detached-worktree removal), `appInit.tsx` (upstream's window title against the board's tab identity), the settings nav rewrite, and upstream's new `pull_request_merge` tool.                                                                                                                                                                                                                                                                                       | Upstream's code with seams re-seated (see decisions). After the merge: 20 server and 26 web type errors from moved upstream APIs (intake sender, settings search, clipboard targets, the interruptible upload cycle, a new merge method, MCP registration rules), all fixed in board files; 5 new lint findings, fixed; 3 upstream tests moved to the fork's backup names and desktop id; the budget re-measured (+82 bytes, as before).                                                                                                                                                                                                                                                                                                                                                                                     | One session. Verification: per-package typechecks (contracts, shared, client-runtime, source-control-core, source-control-github, server, web, desktop, mobile), both lint passes (only the 56 findings `t3o` already had), knip, `i18n:check`, the board project (2,731 tests), and targeted server, web, package, desktop and script tests.                                                                                                                                                                                                                                                                                              |
 | 2026-11-26 | 1,493 commits to tag `v0.1.13` (`bc0f04da9`), covering 0.1.12 and 0.1.13; card `T3O-144`                                                                | **36 files** (34 content, 2 modify/delete: `docs/operations/development.md`, `docs/internals/server-updates.md`), no graft. Needed thought: `AGENTS.md` (rewritten upstream), `ws.ts` worktree removal around task folders, `GitManager.ts` (`askedForge` inside upstream's new lookup memo), `Sidebar.tsx` (the `T3O-78` Settled notice re-seated into the rewritten list), `McpHttpServer.ts` (milestone events). The rest keep-both or registries; `routeTree.gen.ts` regenerated; `pnpm-lock.yaml` unchanged.                                                                                                                                                                                                          | Upstream's code with seams re-seated (see decisions). After the merge: 3 type errors (the board RPCs pushing `ws.ts`'s handler group past the instantiation limit, fixed with a third group; the settings nav reading upstream's `settingsNavGroups()`). No new lint or knip findings. Markers: 507 across 180 upstream-owned files, from 504 across 179.                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | One session. Verification: 10 package typechecks (contracts, shared, client-runtime, source-control-github, source-control-core, provider-acp, server, web, desktop, mobile), both lint passes (only `BoardUsagePopovers.tsx`'s 54 findings `t3o` already had), knip, i18n; 2,831 board / 857 resolved-conflict server / 82 web board and conflict / 73 fork desktop tests (one `DesktopLinuxUrlHandler` failure `t3o` already had), the changed `.github/scripts` and `dev-runner` tests, and one real-client pass on a fresh database (both migration lineages ran; Board full-bleed; Workflows route opens).                            |
 | 2026-12-07 | 2,681 commits, 4,198 files outside `.repos/` and tests to tag `v0.1.14` (`c0eed7328`); card `T3O-152`                                                   | **60 files** (58 content, 2 modify/delete: `DesktopPreReadyFileSystem.test.ts`, `appearanceFonts.browser.test.ts`), no graft. 41 were tests: upstream's cull (#49319, ~21k tests) deleted blocks holding fork tests or fork expectations. Needed thought: `ClaudeAdapterV2.ts` (upstream #44311 does what `T3O-90` did), `ClaudeDriver.ts` (the `T3O-140` fallback behind upstream's new usage-access gate), `Sidebar.tsx` (the `T3O-78` card filter fed into upstream's shared `deriveThreadListShelves`), `ScheduledTaskService.ts` (the lazy `threadRun` around upstream's workspace-strategy launch), `CodexAdapterV2.ts`, `McpHttpServer.ts`. `routeTree.gen.ts` regenerated (no change); `pnpm-lock.yaml` unchanged. | Upstream's code with seams re-seated (see decisions). After the merge: 21 type errors (the thread status helper moved to `client-runtime/state/thread-status`, per-environment search scopes, lazy runtime-mode labels, the layout's dropped `pathname`, test imports the cull removed); 4 lint findings from the resolution; one real fix (a card worktree's skipped settle script now leaves upstream's new durable queue); test expectations for upstream's snooze, rename and ledger changes. No knip or i18n findings. Markers: 508 across 181 upstream-owned files, from 513 across 184.                                                                                                                                                                                                                               | One session. Verification: 33 package typechecks plus server, web, desktop and mobile; both lint passes (only `BoardUsagePopovers.tsx`'s 54 findings `t3o` already had); knip; i18n; 2,891 board / 1,523 resolved-conflict server / 283 web / 369 package / 35 desktop / 68 script tests (no `.github/scripts` test touches fork code); the boot-time sequence twice against a `VACUUM INTO` copy of a worker's real `statev2.sqlite` (upstream 119 → 130, board steady at 87, 1,151 threads, second boot ran nothing; the worker holds no cards); one real-client pass on a fresh database (Board full-bleed, Threads, Settings → Board). |
+| 2026-12-10 | 523 commits, 3,136 files outside `.repos/` to tag `v0.1.15` (`4a68c84103`); card `T3O-26`                                                               | **14 files**, no graft (`v0.1.14` was still an ancestor). Needed thought: `serviceLauncher.ts` (per-database backup names beside the crash scenario), `orchestrationV2.ts` (the board filter inside the compact page), `SourceControlProviderRegistry.ts` (`refreshRemotes` on `makeRegistry`), `check-changed.ts` (the `--no-tests` cache beside compact/format), `protocol.ts` (take upstream `preferProcessExit`), `agentContextBudget.json` (remeasured). The rest keep-both. `pnpm-lock.yaml` unchanged.                                                                                                                                                                                                              | Upstream's code with seams re-seated (see decisions). After the merge: the board client failed typecheck because `subscribeDynamic` was private; project tokens still used the removed driver list; the wire benchmark did not provide the board services `Ws.layer` now requires. Markers: 506 across 179 tag-shared files, from 503 across 179.                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | One session. Verification: 34 package typechecks plus server, web, desktop and mobile (no `error TS`; Effect `suggestion`s ignored); both lint passes still report only `BoardUsagePopovers.tsx`'s 54 errors, and that file is unchanged from trunk; knip clean; i18n clean; 211 conflict tests; desktop 647 passed and 5 skipped, with one libsecret suite failing because `pkg-config` is not installed; 2,262 mobile tests; both `.github/scripts` tests; two boots of a `VACUUM INTO` copy of this machine's live home (upstream ledger 76 → 133, board 61 → 87, 1,161 threads and 260 cards, second boot unchanged).                  |
 
 Notes from the first run: the merge was executed against a scratch branch carrying the full `t3o-02`
 seam set (a merge against bare `t3o` would not have exercised the seams). Every other seamed file —
@@ -990,6 +992,45 @@ Parity again: nothing new upstream offers is adopted.
   `workflow_call`-only). The repository also moved to `brentkelly/t3o`; `gh` follows the redirect.
 - **Budget.** `agentContextBudget.json` re-measured (+82 bytes over upstream, as before).
 
+### Decisions recorded on the `v0.1.15` sync (`T3O-26`)
+
+- **No graft.** `v0.1.14` was still an ancestor of `origin/t3o` (`4b35df7263`). The second parent of
+  the merge is the tag `v0.1.15` (`4a68c84103`). Local `main` was created at that tag and was not
+  pushed. 523 commits, 3,136 files outside `.repos/`. **14 content conflicts**, 108 files changed on
+  both sides. `.plans` stayed (`git checkout --ours`). `pnpm-lock.yaml` already matched pnpm
+  12.26.0, so install did not rewrite it. Root `package.json` kept the t3o scripts and took Node
+  `26.14.0`, pnpm `12.26.0`, and knip `6.53.0`.
+- **ACP exit race.** Upstream's `preferProcessExit` is what `T3O-133` did. `protocol.ts` takes that
+  and drops the fork's `processExitOr`. The `T3o:` marker on that file went with it.
+- **Re-pair.** The paired environment's label is the server's name (`"Paired environment"` in the
+  test). The `T3O-84` proxied base-path test stays.
+- **Older settled page.** The page is upstream's compact shell (`compactShell`, `compactIds`,
+  `idTable`). `excludeBoardCardThreads` and `boardCardThreadIds` sit inside that struct, and the
+  client sends the compact flags with the filter.
+- **Launcher backups.** Protocol stays 4. Backup files stay named after the database
+  (`state.sqlite`, `boards.sqlite`), including the new crash scenario. Upstream's single file named
+  `database` was not taken. Sidecars are still read beside the resolved path.
+- **`check-changed`.** Upstream's `compact` / `format` / `inputSnapshot` stay. `--no-tests` still
+  hashes and caches separately (`check-changed-no-tests.json`), so a pass without tests cannot
+  answer for a full one.
+- **Source control drivers.** Upstream builds a driver on first `get`. `SourceControlDriverEntry`
+  is gone. Project token status loads the GitHub driver through `get` (a null service still
+  answers empty). `refreshRemotes` invalidates both caches on the new `makeRegistry`.
+- **`subscribeDynamic`.** The board streams already called it. It is now exported from
+  `client-runtime`'s RPC client. That cleared the unknown-type cascade in the board client, web,
+  and mobile.
+- **Wire benchmark.** `Ws.layer` requires the board services, so the harness mocks them. It never
+  calls them.
+- **Budget.** Re-measured `mcpToolListJsonBytes` 63325, which is upstream's 63243 plus the same 82
+  bytes, and under trunk's previous 63626.
+- **Migrations.** Upstream adds 131–133. The board ledger still tops out at 087.
+- **Workflows.** From `v0.1.14` to `v0.1.15` only `ci.yml`, `mobile-nitro-cd.yml`, and
+  `thread-transfer-report.yml` change, all modifications. They stay disabled. No new workflow file.
+  `agent-context-budget.yml` also differs from trunk; it was not enabled.
+- **Markers.** `git grep T3o:` in `*.ts` / `*.tsx` / `*.md` / `*.css` files the tag also has: **506
+  markers across 179 files**, from 503 across 179 on `t3o` just before. `T3o (` comments (no colon)
+  were re-seated by hand where a conflict touched them; they are not in that count.
+
 ### Unmarked edits (debt)
 
 Upstream-owned files the fork changes **without** a `T3o` marker, measured after the `v0.0.45`
@@ -1107,6 +1148,12 @@ deleted (`DesktopClerk`, `DesktopPreReadyPlatform`, `McpHttpServer`, `GitHubPull
 `build-desktop-artifact`, `appearanceFonts`, the settings nav composition test) and the `T3O-90`
 ledger seam upstream now covers. New: fork expectations in upstream's new tests (the AppImage
 handler path, the ledger's cache split, the board merge guard's `SqlClient`).
+
+After the `v0.1.15` sync (`T3O-26`): **506 markers across 179 files the tag also has**
+(`git grep T3o:` on `*.ts`, `*.tsx`, `*.md`, `*.css`), from 503 across 179 on `t3o` just before.
+`protocol.ts` lost its marker because upstream's `preferProcessExit` replaced the fork helper.
+The wire-benchmark harness gained one. `T3o (` comments were re-seated by hand and are not in
+this count.
 
 For reference, the `v0.0.38` sync stood at 121 markers across 44 files. Counts recorded then that
 differ from their rows in the table below:

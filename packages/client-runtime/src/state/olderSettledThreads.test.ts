@@ -389,6 +389,8 @@ describe("createOlderSettledThreadAtoms", () => {
         expect(requests.at(-1)).toEqual({
           before: { settledAt: before },
           limit: 25,
+          compactShell: true,
+          compactIds: true,
           excludeBoardCardThreads: true,
         });
         const unfiltered = atoms.pagesAtom({ environmentId, projectIds: null }, 1);
@@ -521,10 +523,12 @@ describe("createOlderSettledThreadAtoms", () => {
       expect(done.status).toBe("ready");
       // The second page continues from the first page's last row.
       expect(requests).toEqual([
-        { before: { settledAt: before }, limit: 25 },
+        { before: { settledAt: before }, limit: 25, compactShell: true, compactIds: true },
         {
           before: { settledAt: DateTime.formatIso(full[24]!.settledAt!), threadId: full[24]!.id },
           limit: 25,
+          compactShell: true,
+          compactIds: true,
         },
       ]);
 

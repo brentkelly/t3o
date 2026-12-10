@@ -1,6 +1,6 @@
 import { createFileRoute, redirect, useLocation, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 
@@ -12,6 +12,7 @@ import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
 
 const decodeEnvironmentId = Schema.decodeOption(EnvironmentId);
+const decodeProviderInstanceId = Schema.decodeUnknownOption(ProviderInstanceId);
 
 export const Route = createFileRoute("/welcome")({
   beforeLoad: ({ context }) => {
@@ -20,6 +21,10 @@ export const Route = createFileRoute("/welcome")({
       throw redirect({ to: "/pair", replace: true });
     }
   },
+  // `setup` names an agent to start setting up, as a chat banner's Set up button asks.
+  validateSearch: (raw: Record<string, unknown>): { setup?: ProviderInstanceId | undefined } => ({
+    setup: Option.getOrUndefined(decodeProviderInstanceId(raw.setup)),
+  }),
   component: WelcomeRouteView,
 });
 
@@ -28,10 +33,12 @@ function WelcomeRouteView() {
   // T3o: the onboarding exit depends on how this client is signed in.
   const { authGateState } = Route.useRouteContext();
   const hash = useLocation({ select: (location) => location.hash });
+  const { setup: setupInstanceId } = Route.useSearch();
   const reviewProjects = hash.startsWith("projects:");
+  const resumeAgents = hash.startsWith("agents:");
   // Sign-in and project import shortcuts carry the computer they were opened for.
   const resumeEnvironmentId =
-    hash.startsWith("agents:") || reviewProjects
+    resumeAgents || reviewProjects
       ? Option.getOrUndefined(decodeEnvironmentId(hash.slice(hash.indexOf(":") + 1)))
       : undefined;
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -46,6 +53,8 @@ function WelcomeRouteView() {
   const environmentId =
     (resumeKnown ? resumeEnvironmentId : undefined) ??
     (reviewProjects ? null : primaryEnvironmentId);
+  // A Set up asked for one computer never starts on another.
+  const setupForEnvironment = resumeAgents && !resumeKnown ? undefined : setupInstanceId;
   // The root can remount this pending outlet after navigation; do not reopen setup.
   const isWelcomeRoute = useLocation({ select: (location) => location.pathname === "/welcome" });
   const [dismissed, setDismissed] = useState(false);
@@ -57,6 +66,7 @@ function WelcomeRouteView() {
       key={environmentId}
       environmentId={environmentId}
       reviewProjects={reviewProjects}
+      setupInstanceId={setupForEnvironment}
       onDone={async (projectRef) => {
         setDismissed(true);
         // T3o: the wizard runs after the cold-start redirect has been spent, so its exit is the one

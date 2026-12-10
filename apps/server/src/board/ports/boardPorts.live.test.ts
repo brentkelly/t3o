@@ -95,7 +95,7 @@ describe("board port adapters", () => {
     ]);
     const upstream = Layer.mergeAll(
       Layer.mock(SourceControlProviderRegistry)({
-        resolveLink: () => undefined,
+        resolveLink: () => Effect.undefined,
         resolveHandle: ({ cwd }) => {
           const remoteUrl = contexts.get(cwd);
           return Effect.succeed({
