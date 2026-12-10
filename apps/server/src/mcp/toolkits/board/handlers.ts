@@ -2567,7 +2567,13 @@ const rawBoardHandlers = {
     }
     const files = yield* scanPlanBodies(deps, card, [edited.body]);
     const body = files.bodies[0] ?? edited.body;
-    const result = { planId: input.planId, length: body.length, ...planFileFields(files) };
+    const result: ReturnType<typeof planFileFields> &
+      Partial<ReturnType<typeof forwardedNotice>> & {
+        readonly planId: typeof input.planId;
+        readonly length: number;
+        readonly forwardedTo?: string;
+        readonly target?: "plan" | "brief";
+      } = { planId: input.planId, length: body.length, ...planFileFields(files) };
     if (target.kind === "own") {
       yield* dispatch(
         deps,
