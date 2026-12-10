@@ -389,6 +389,8 @@ describe("createOlderSettledThreadAtoms", () => {
         expect(requests.at(-1)).toEqual({
           before: { settledAt: before },
           limit: 25,
+          compactShell: true,
+          compactIds: true,
           excludeBoardCardThreads: true,
         });
         const unfiltered = atoms.pagesAtom({ environmentId, projectIds: null }, 1);
