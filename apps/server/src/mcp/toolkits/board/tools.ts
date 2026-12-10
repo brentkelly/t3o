@@ -922,6 +922,29 @@ const BoardSetAutomationTool = Tool.make("board_set_automation", {
   dependencies,
 }).annotate(Tool.Title, "Set a board card's automation");
 
+/** T3o (T3O-155): an agent's restart of a card's CI. */
+const BoardRestartCiTool = Tool.make("board_restart_ci", {
+  description:
+    "Re-run the board's CI for a card from the top, replacing any pass that is queued, running or being fixed. cardId defaults to your own card. Call it only once your edits are finished: a failing re-run can start a CI fix agent in the same worktree. Commit your fix to the card's branch first, and push it when the project's CI checks the pull request on the forge. When a person asked you to restart or rerun CI, pass freshAttempts: true; it starts with fresh fix attempts, like their Retry CI button. When you restart on your own initiative, leave it out and the fix attempts already used are kept. When a person asks you to rerun CI, do it; never tell them you can't. Refused when the card isn't in CI, has passed, or has CI switched off. A CI agent step reports its verdict with board_complete_step instead, and a CI fix step finishes with board_complete_step, which re-runs CI. Skipping CI and sending a card back stay with humans. This restarts the board's CI; ci_rerun only re-runs a forge's checks.",
+  parameters: Schema.Struct({
+    /** Card key or id; your own card when omitted. */
+    cardId: Schema.optional(TrimmedNonEmptyString),
+    freshAttempts: Schema.optional(Schema.Boolean),
+  }),
+  success: Schema.Struct({
+    cardId: BoardCardId,
+    key: TrimmedNonEmptyString,
+    outcome: Schema.Literals(["restarted", "held", "waiting-for-room"]),
+    /** A pass was still going, and the new one replaced it. */
+    replaced: Schema.Boolean,
+    /** Whether the new pass started with fresh fix attempts. */
+    freshAttempts: Schema.Boolean,
+    detail: Schema.optional(Schema.String),
+  }),
+  failure: BoardToolFailure,
+  dependencies,
+}).annotate(Tool.Title, "Restart a board card's CI");
+
 /**
  * Every board tool acts for the calling thread's card, so an MCP client that is not a thread (an app
  * connected over OAuth) is not shown them; handlers still refuse such a caller. Upstream's own
@@ -958,4 +981,5 @@ export const BoardToolkit = Toolkit.make(
   BoardAttachFilesTool.annotate(McpSchema.EnabledWhen, shownToThreads),
   BoardRecordDecisionsTool.annotate(McpSchema.EnabledWhen, shownToThreads),
   BoardSetAutomationTool.annotate(McpSchema.EnabledWhen, shownToThreads),
+  BoardRestartCiTool.annotate(McpSchema.EnabledWhen, shownToThreads),
 );
