@@ -32,6 +32,8 @@ import {
   resolveBoardCardMergeStrategy,
   resolveBoardStageExecution,
   isBoardTerminalStepStatus,
+  isBoardParkedStepStatus,
+  type BoardCardStepState,
   isBoardPlanReviewRunning,
   boardPlanId,
   BoardCardId,
@@ -1259,6 +1261,20 @@ const forwardedTargetBody = Effect.fn("BoardToolkit.forwardedTargetBody")(functi
   return (yield* deps.board.boardCardDetail(target.child.id))?.brief ?? "";
 }, Effect.mapError(internalError));
 
+/** Why a forwarded change's child agent was not messaged, by what its step is doing. */
+const unnotifiedChildNotice = (key: string, state: BoardCardStepState | null): string => {
+  if (state === null || isBoardTerminalStepStatus(state.status)) {
+    return `${key} has no agent running; its next run reads the updated text.`;
+  }
+  if (isBoardParkedStepStatus(state.status)) {
+    return `${key}'s agent is parked and was not messaged; if it resumes in its current thread it will not see this change unless told. Tell the user, or post the change in its thread.`;
+  }
+  if (state.threadId === null) {
+    return `${key}'s agent has not started yet; it reads the updated text when it does.`;
+  }
+  return `${key}'s agent is not planning or building, so it was not messaged; post the change in its thread if its current work needs it.`;
+};
+
 /** The result fields that tell the editing agent where a forwarded change landed. */
 const forwardedNotice = (
   board: BoardState,
@@ -1282,13 +1298,7 @@ const forwardedNotice = (
       `${key}'s brief was left as it is; if it also needs the change, update it with board_update_card.`,
     );
   }
-  if (!notified) {
-    parts.push(
-      state !== null && !isBoardTerminalStepStatus(state.status)
-        ? `${key}'s agent is parked and was not messaged; if it resumes in its current thread it will not see this change unless told. Tell the user, or post the change in its thread.`
-        : `${key} has no agent running; its next run reads the updated text.`,
-    );
-  }
+  if (!notified) parts.push(unnotifiedChildNotice(key, state));
   return {
     notified,
     ...(briefSynced === null ? {} : { briefSynced }),

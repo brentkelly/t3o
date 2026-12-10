@@ -3170,8 +3170,47 @@ it.layer(makeLayer("t3o-board-mcp-test-"))("board mcp toolkit", (it) => {
         .board_get_plan({ planId: boardPlanId(split.ownCard, "a") })
         .pipe(withScope(split.ownThread), Effect.provideService(BoardEngine, reviewing));
       assert.strictEqual(read.forwardedTo, split.planned.key);
-      assert.include(read.notice, "approved at the split");
-      assert.include(read.notice, "has finished building");
+      const readNotice = "notice" in read ? read.notice : undefined;
+      assert.include(readNotice, "approved at the split");
+      assert.include(readNotice, "has finished building");
+    }),
+  );
+
+  it.effect("a forwarded edit's notice calls only a parked child agent parked", () =>
+    Effect.gen(function* () {
+      const split = yield* seedSplit("forward-queued");
+      const cases = [
+        { status: "queued", threadId: null, expected: "has not started yet" },
+        { status: "running", threadId: null, expected: "has not started yet" },
+        { status: "stalled", threadId: ThreadId.make("thread-stalled"), expected: "is parked" },
+      ] as const;
+      for (const [index, entry] of cases.entries()) {
+        const doctored = yield* doctoredEngine((board) => {
+          const template = (board.stepStates ?? [])[0]!;
+          const childState = {
+            ...template,
+            cardId: split.planned.id,
+            status: entry.status,
+            threadId: entry.threadId,
+          };
+          return {
+            ...board,
+            stepStates: [
+              ...(board.stepStates ?? []).filter((state) => state.cardId !== split.planned.id),
+              childState,
+            ],
+          };
+        });
+        const edited = yield* boardHandlers
+          .board_edit_plan({
+            planId: boardPlanId(split.ownCard, "a"),
+            edits: [{ old_text: "Ship a", new_text: `Ship a${index}` }],
+          })
+          .pipe(withScope(split.ownThread), Effect.provideService(BoardEngine, doctored));
+        assert.strictEqual(edited.notified, false);
+        assert.include(edited.notice, entry.expected);
+        if (entry.expected !== "is parked") assert.notInclude(edited.notice, "parked");
+      }
     }),
   );
 
