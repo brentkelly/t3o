@@ -3,6 +3,7 @@
  * feed's cursor in a real board database so a resume reads what was persisted.
  */
 import {
+  BOARD_WORKER_PRESENCE_PROTOCOL,
   BoardCardId,
   CommandId,
   ProjectId,
@@ -526,6 +527,28 @@ describe("the remote thread gateway", () => {
           assert.strictEqual(yield* router.personInCurrentRun(alone), "unknown");
         }),
       ),
+  );
+
+  it.effect("never asks a worker below the presence protocol, and reads unknown", () =>
+    inCentral(
+      Effect.gen(function* () {
+        const asked = ThreadId.make("thread-asked-old");
+        let calls = 0;
+        const { router } = yield* setup(
+          new Map<string, BoardWorkerId>([[asked, WORKER_ID]]),
+          {
+            personInCurrentRun: () => {
+              calls += 1;
+              return "yes";
+            },
+          },
+          undefined,
+          BOARD_WORKER_PRESENCE_PROTOCOL - 1,
+        );
+        assert.strictEqual(yield* router.personInCurrentRun(asked), "unknown");
+        assert.strictEqual(calls, 0);
+      }),
+    ),
   );
 
   it.effect("routes each thread to the worker its link names", () =>

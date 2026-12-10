@@ -5,6 +5,7 @@
  * `unknown`: a thread the board cannot see is not a thread that is gone.
  */
 import {
+  BOARD_WORKER_PRESENCE_PROTOCOL,
   boardRepositoryGroupingKey,
   resolveBoardWorkerCheckout,
   type BoardWorkerCheckout,
@@ -370,9 +371,16 @@ export const makeRemoteThreadGateway = (
         rpc.gateway.subagentAwaitingApproval(threadId),
       ).pipe(Effect.orElseSucceed(() => false)),
     // T3o (T3O-155): a worker older than this call, or one that can't answer, can't say.
+    // An older worker can't answer, so it is never asked.
     personInCurrentRun: (threadId) =>
-      read("personInCurrentRun", (rpc) => rpc.gateway.personInCurrentRun(threadId)).pipe(
-        Effect.orElseSucceed(() => "unknown" as const),
+      connections.current.pipe(
+        Effect.flatMap((runtime) =>
+          (runtime.get(workerId)?.status.protocolVersion ?? 0) < BOARD_WORKER_PRESENCE_PROTOCOL
+            ? Effect.succeed("unknown" as const)
+            : read("personInCurrentRun", (rpc) => rpc.gateway.personInCurrentRun(threadId)).pipe(
+                Effect.orElseSucceed(() => "unknown" as const),
+              ),
+        ),
       ),
   };
 };

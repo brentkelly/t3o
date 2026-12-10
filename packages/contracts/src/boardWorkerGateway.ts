@@ -564,7 +564,7 @@ export const BoardGatewayCall = Schema.Union([
   Schema.TaggedStruct("pruneScheduleRuns", { input: BoardGatewayPruneScheduleRunsInput }),
   // T3o: re-probe provider accounts (T3O-140). Below protocol 7 the board never sends it.
   Schema.TaggedStruct("refreshAccounts", {}),
-  // T3o (T3O-155): who took part in a run. An older worker refuses the tag: the board reads `unknown`.
+  // T3o (T3O-155): who took part in a run. Below protocol 8 the board never sends it.
   Schema.TaggedStruct("personInCurrentRun", { threadId: ThreadId }),
 ]);
 export type BoardGatewayCall = typeof BoardGatewayCall.Type;

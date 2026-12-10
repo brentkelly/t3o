@@ -35,10 +35,14 @@ import { ProviderInstanceId } from "./providerInstance.ts";
 /**
  * Bump when the central server relies on a `boardWorker.*` call an older worker lacks. 2:
  * `closePullRequest`. 3: `usage-recorded` signals. 4: worker-owned capacity (T3O-86). 5: holds
- * and `pushCardBranch` (T3O-87). 6: `launchScheduleRun`
- * and `pruneScheduleRuns` (T3O-118). 7: `refreshAccounts` (T3O-140).
+ * and `pushCardBranch` (T3O-87). 6: `launchScheduleRun` and `pruneScheduleRuns` (T3O-118).
+ * 7: `refreshAccounts` (T3O-140). 8: `personInCurrentRun` (T3O-155).
  */
-export const BOARD_WORKER_PROTOCOL_VERSION = 7;
+export const BOARD_WORKER_PROTOCOL_VERSION = 8;
+
+/** The first protocol whose workers say whether a person took part in a run; an older one is
+    never asked, and the board reads `unknown`. */
+export const BOARD_WORKER_PRESENCE_PROTOCOL = 8;
 
 /** The first protocol whose workers re-probe their provider accounts on request. */
 export const BOARD_WORKER_ACCOUNTS_PROTOCOL = 7;
