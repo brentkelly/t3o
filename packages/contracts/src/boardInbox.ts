@@ -15,6 +15,15 @@ import {
   isBoardCardWorking,
   type BoardCardId,
   type BoardCardPriority,
+  type BoardInboxAcknowledgeCommand,
+  type BoardInboxAcknowledgement,
+  type BoardInboxSnooze,
+  type BoardInboxSnoozeCommand,
+  type BoardInboxState,
+  type BoardInboxUnacknowledgeCommand,
+  type BoardInboxUnsnoozeCommand,
+  type BoardState,
+  type BoardStageId,
   type BoardCardShell,
   type BoardCardStepStalledReason,
   type BoardStageDefinition,
@@ -107,13 +116,73 @@ export interface BoardInboxThreadItem {
 
 export type BoardInboxItem = BoardInboxCardItem | BoardInboxThreadItem;
 
-/** A card snooze held by the board: `{ itemKey, cardId, stageId, until, count }`. */
-export interface BoardInboxCardSnooze {
-  readonly itemKey: string;
-  readonly cardId: string;
-  readonly stageId: string;
-  readonly until: string;
-  readonly count: number;
+/** A card snooze as the clock pass reads it (`BoardInboxSnooze`). */
+export type BoardInboxCardSnooze = Pick<BoardInboxSnooze, "itemKey" | "until" | "count">;
+
+// ── Inbox state ───────────────────────────────────────────────────────────
+
+/** A card item key's parts, or null for a thread key or anything malformed. */
+export function parseBoardInboxCardItemKey(itemKey: string): {
+  readonly cardId: BoardCardId;
+  readonly type: BoardInboxItemType;
+  readonly stageId: BoardStageId;
+} | null {
+  const parts = itemKey.split(":");
+  if (parts.length !== 4 || parts[0] !== "card") return null;
+  const [, cardId, type, stageId] = parts as [string, string, string, string];
+  if (cardId === "" || stageId === "") return null;
+  if (!(BOARD_INBOX_ITEM_TYPES as ReadonlyArray<string>).includes(type)) return null;
+  return {
+    cardId: cardId as BoardCardId,
+    type: type as BoardInboxItemType,
+    stageId: stageId as BoardStageId,
+  };
+}
+
+export const EMPTY_BOARD_INBOX_STATE: BoardInboxState = { snoozes: [], acknowledged: [] };
+
+const byItemKey = (a: { readonly itemKey: string }, b: { readonly itemKey: string }) =>
+  a.itemKey < b.itemKey ? -1 : a.itemKey > b.itemKey ? 1 : 0;
+
+/** Canonical order, so the fold, the projection and the client agree byte for byte. */
+export function normalizeBoardInboxState(state: BoardInboxState): BoardInboxState {
+  return {
+    // Spread-then-sort: Hermes (mobile) has no `Array#toSorted`.
+    snoozes: [...state.snoozes].sort(byItemKey),
+    acknowledged: [...state.acknowledged].sort(byItemKey),
+  };
+}
+
+const KEEP_STAGE = Symbol("keep");
+
+/** One card's entries pruned: a null stage (archived, deleted) drops them all. Returns the
+    same object when nothing changed. */
+export function pruneBoardInboxForCard(
+  state: BoardInboxState,
+  cardId: BoardCardId,
+  liveStage: string | null,
+): BoardInboxState {
+  return pruneBoardInboxState(state, (id) => (id === cardId ? liveStage : KEEP_STAGE));
+}
+
+/**
+ * Drops entries whose card left its stage, was archived or is gone. A snooze survives its
+ * item flickering within a stage; a stage change ends it. Returns the same object when
+ * nothing changed.
+ */
+export function pruneBoardInboxState(
+  state: BoardInboxState,
+  liveStageOf: (cardId: BoardCardId) => string | null | typeof KEEP_STAGE,
+): BoardInboxState {
+  const keep = (entry: { readonly cardId: BoardCardId; readonly stageId: string }) => {
+    const stage = liveStageOf(entry.cardId);
+    return stage === KEEP_STAGE || stage === entry.stageId;
+  };
+  if (state.snoozes.every(keep) && state.acknowledged.every(keep)) return state;
+  return {
+    snoozes: state.snoozes.filter(keep),
+    acknowledged: state.acknowledged.filter(keep),
+  };
 }
 
 // ── Card items ──────────────────────────────────────────────────────────────
@@ -644,4 +713,108 @@ export function boardInboxClockPass<T extends BoardInboxItem>(
     needsYou.push(item);
   }
   return { needsYou, snoozed, returnCounts, nextBoundary };
+}
+
+// ── Commands ───────────────────────────────────────────────────────────────
+
+export type BoardInboxCommand =
+  | BoardInboxSnoozeCommand
+  | BoardInboxUnsnoozeCommand
+  | BoardInboxAcknowledgeCommand
+  | BoardInboxUnacknowledgeCommand;
+
+/**
+ * The inbox state a snooze or acknowledgement leaves, and the card it is recorded against,
+ * or why it is refused. Pure, so the decider stays a thin wrapper. A snooze counts how many
+ * times its item has been snoozed; acknowledging skips keys whose card moved on, so
+ * Acknowledge all survives a race with one card.
+ */
+export function decideBoardInboxCommand(
+  board: Pick<BoardState, "cards" | "inbox">,
+  command: BoardInboxCommand,
+): { readonly state: BoardInboxState; readonly cardId: BoardCardId } | { readonly error: string } {
+  const inbox = board.inbox ?? EMPTY_BOARD_INBOX_STATE;
+  const liveCardAt = (key: string) => {
+    const parsed = parseBoardInboxCardItemKey(key);
+    if (parsed === null) return null;
+    const card = board.cards.find((entry) => entry.id === parsed.cardId);
+    if (card === undefined || card.archivedAt !== null || card.stage !== parsed.stageId) {
+      return null;
+    }
+    return parsed;
+  };
+  switch (command.type) {
+    case "board.inbox.snooze": {
+      const parsed = liveCardAt(command.itemKey);
+      if (parsed === null) {
+        return { error: `'${command.itemKey}' is not a live card item; nothing to snooze.` };
+      }
+      if (Date.parse(command.until) <= Date.parse(command.createdAt)) {
+        return { error: "A snooze must end in the future." };
+      }
+      const previous = inbox.snoozes.find((entry) => entry.itemKey === command.itemKey);
+      const snooze: BoardInboxSnooze = {
+        itemKey: command.itemKey,
+        cardId: parsed.cardId,
+        stageId: parsed.stageId,
+        until: command.until,
+        count: (previous?.count ?? 0) + 1,
+      };
+      return {
+        cardId: parsed.cardId,
+        state: normalizeBoardInboxState({
+          snoozes: [...inbox.snoozes.filter((entry) => entry.itemKey !== snooze.itemKey), snooze],
+          acknowledged: inbox.acknowledged,
+        }),
+      };
+    }
+    case "board.inbox.unsnooze": {
+      const previous = inbox.snoozes.find((entry) => entry.itemKey === command.itemKey);
+      if (previous === undefined) {
+        return { error: `'${command.itemKey}' is not snoozed.` };
+      }
+      return {
+        cardId: previous.cardId,
+        state: {
+          snoozes: inbox.snoozes.filter((entry) => entry !== previous),
+          acknowledged: inbox.acknowledged,
+        },
+      };
+    }
+    case "board.inbox.acknowledge": {
+      const known = new Set(inbox.acknowledged.map((entry) => entry.itemKey));
+      const added: Array<BoardInboxAcknowledgement> = [];
+      for (const itemKey of new Set(command.itemKeys)) {
+        const parsed = liveCardAt(itemKey);
+        if (parsed === null || parsed.type !== "info" || known.has(itemKey)) continue;
+        added.push({ itemKey, cardId: parsed.cardId, stageId: parsed.stageId });
+      }
+      const first = added[0];
+      if (first === undefined) {
+        return { error: "None of these items is a live card Info item to acknowledge." };
+      }
+      return {
+        cardId: first.cardId,
+        state: normalizeBoardInboxState({
+          snoozes: inbox.snoozes,
+          acknowledged: [...inbox.acknowledged, ...added],
+        }),
+      };
+    }
+    case "board.inbox.unacknowledge": {
+      const keys = new Set(command.itemKeys);
+      const removed = inbox.acknowledged.filter((entry) => keys.has(entry.itemKey));
+      const first = removed[0];
+      if (first === undefined) {
+        return { error: "None of these items is acknowledged." };
+      }
+      return {
+        cardId: first.cardId,
+        state: {
+          snoozes: inbox.snoozes,
+          acknowledged: inbox.acknowledged.filter((entry) => !keys.has(entry.itemKey)),
+        },
+      };
+    }
+  }
 }

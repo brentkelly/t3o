@@ -231,6 +231,7 @@ describe("boardCardInboxWorking", () => {
 });
 
 const utc = (iso: string) => DateTime.makeUnsafe(iso);
+const isoAt = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 
 const thread = (overrides: Partial<BoardInboxThreadShell> = {}): BoardInboxThreadShell => ({
   id: ThreadId.make("thread-a"),
@@ -428,7 +429,7 @@ describe("boardInboxClockPass", () => {
   it("hides settling and snoozed items and reports the next boundary", () => {
     const settling = boardCardInboxItem(
       shell({ cardId: BoardCardId.make("settling"), held: true }),
-      ctx({ threadIdleSince: new Date(now - 1_000).toISOString() }),
+      ctx({ threadIdleSince: isoAt(now - 1_000) }),
     );
     const snoozed = boardCardInboxItem(
       shell({ cardId: BoardCardId.make("snoozed"), held: true }),
@@ -441,16 +442,12 @@ describe("boardInboxClockPass", () => {
       cardSnoozes: [
         {
           itemKey: snoozed?.key as string,
-          cardId: "snoozed",
-          stageId: "building",
-          until: new Date(now + 60_000).toISOString(),
+          until: isoAt(now + 60_000),
           count: 1,
         },
         {
           itemKey: back?.key as string,
-          cardId: "back",
-          stageId: "building",
-          until: new Date(now - 60_000).toISOString(),
+          until: isoAt(now - 60_000),
           count: 2,
         },
       ],

@@ -2725,6 +2725,24 @@ export function isBoardParkedStepStatus(status: BoardStepStatus): boolean {
   return (BOARD_PARKED_STEP_STATUSES as ReadonlyArray<string>).includes(status);
 }
 
+/**
+ * T3o: the step's park stamp after a transition (T3O-158). A park or settle that follows
+ * another keeps the first stamp, so a re-park never resets the inbox's wait; a step back at
+ * work drops it.
+ */
+export function withBoardStepParkStamp(
+  current: Pick<BoardCardStepState, "status" | "parkedAt">,
+  next: BoardCardStepState,
+  at: string,
+): BoardCardStepState {
+  const waits = (status: BoardStepStatus) =>
+    isBoardParkedStepStatus(status) || isBoardTerminalStepStatus(status);
+  const { parkedAt: _dropped, ...working } = next;
+  if (!waits(next.status)) return working;
+  const kept = waits(current.status) ? current.parkedAt : undefined;
+  return { ...working, parkedAt: kept ?? at };
+}
+
 /** T3o: how a proposed split may be approved given the card's live plan step (T3O-105). A
     running review takes only Approve after review, since approving now freezes the plans and
     ends it; a parked step takes either; otherwise the direct approve alone. */
@@ -3039,6 +3057,9 @@ export const BoardCardStepState = Schema.Struct({
       last did (T3O-115). The answer gate stops at `BOARD_AUTO_ANSWER_LIMIT`. Absent when none. */
   autoAnswers: Schema.optionalKey(PositiveInt),
   autoAnsweredAt: Schema.optionalKey(IsoDateTime),
+  /** T3o: when the step parked on a human (awaiting input, paused, stalled) or settled
+      (T3O-158); the inbox's wait. Kept across a re-park, cleared on resume. Absent otherwise. */
+  parkedAt: Schema.optionalKey(IsoDateTime),
   /** When the step began running; null while pending/queued. */
   startedAt: Schema.NullOr(IsoDateTime),
   updatedAt: IsoDateTime,
@@ -3713,6 +3734,48 @@ function boardProjectStageConfigView(
   };
 }
 
+// ── T3o: operator inbox state (T3O-158) ─────────────────────────────────
+
+/** A card inbox item snoozed until `until`; `count` is how many times it has been. */
+export const BoardInboxSnooze = Schema.Struct({
+  itemKey: TrimmedNonEmptyString,
+  cardId: BoardCardId,
+  stageId: BoardStageId,
+  until: IsoDateTime,
+  count: PositiveInt,
+});
+export type BoardInboxSnooze = typeof BoardInboxSnooze.Type;
+
+/** A card Info item the operator acknowledged. */
+export const BoardInboxAcknowledgement = Schema.Struct({
+  itemKey: TrimmedNonEmptyString,
+  cardId: BoardCardId,
+  stageId: BoardStageId,
+});
+export type BoardInboxAcknowledgement = typeof BoardInboxAcknowledgement.Type;
+
+/** Inbox-only state, bounded: entries leave when their card changes stage or is archived.
+    Both lists in item-key order so replay equals rehydration. */
+export const BoardInboxState = Schema.Struct({
+  snoozes: Schema.Array(BoardInboxSnooze),
+  acknowledged: Schema.Array(BoardInboxAcknowledgement),
+});
+export type BoardInboxState = typeof BoardInboxState.Type;
+
+/** The inbox slice on the board snapshot: the state plus the epoch, before which old
+    Done cards and finished thread runs stay out of the inbox. */
+export const BoardInboxShell = Schema.Struct({
+  ...BoardInboxState.fields,
+  epoch: Schema.NullOr(IsoDateTime),
+});
+export type BoardInboxShell = typeof BoardInboxShell.Type;
+
+/** The whole inbox state after a snooze or acknowledgement changed it. */
+export const BoardInboxChangedPayload = Schema.Struct({
+  state: BoardInboxState,
+});
+export type BoardInboxChangedPayload = typeof BoardInboxChangedPayload.Type;
+
 export const BoardState = Schema.Struct({
   cards: Schema.Array(BoardCard),
   /** The label catalogue, tombstones included, in `compareBoardLabels` order. Read
@@ -3747,6 +3810,9 @@ export const BoardState = Schema.Struct({
       allocation is exact and race-free under the engine's total command
       ordering; rebuilt from `MAX(card_number)` on rehydration. */
   nextCardNumberByProject: Schema.Record(ProjectId, PositiveInt),
+  /** T3o: card snoozes and acknowledgements (T3O-158). Absent when empty; rebuilt from
+      `board_inbox_state` on rehydration. */
+  inbox: Schema.optional(BoardInboxState),
 });
 export type BoardState = typeof BoardState.Type;
 
@@ -6395,6 +6461,49 @@ export const BoardSplitApproveAfterReviewCommand = Schema.Struct({
 });
 export type BoardSplitApproveAfterReviewCommand = typeof BoardSplitApproveAfterReviewCommand.Type;
 
+/** T3o: hide a card inbox item until `until` (T3O-158). The key names the card and stage. */
+export const BoardInboxSnoozeCommand = Schema.Struct({
+  type: Schema.Literal("board.inbox.snooze"),
+  commandId: CommandId,
+  itemKey: TrimmedNonEmptyString,
+  until: IsoDateTime,
+  createdAt: IsoDateTime,
+});
+export type BoardInboxSnoozeCommand = typeof BoardInboxSnoozeCommand.Type;
+
+/** T3o: bring a snoozed card item back now (T3O-158). */
+export const BoardInboxUnsnoozeCommand = Schema.Struct({
+  type: Schema.Literal("board.inbox.unsnooze"),
+  commandId: CommandId,
+  itemKey: TrimmedNonEmptyString,
+  createdAt: IsoDateTime,
+});
+export type BoardInboxUnsnoozeCommand = typeof BoardInboxUnsnoozeCommand.Type;
+
+/** T3o: acknowledge card Info items, one or all (T3O-158). */
+export const BoardInboxAcknowledgeCommand = Schema.Struct({
+  type: Schema.Literal("board.inbox.acknowledge"),
+  commandId: CommandId,
+  itemKeys: Schema.Array(TrimmedNonEmptyString).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(500),
+  ),
+  createdAt: IsoDateTime,
+});
+export type BoardInboxAcknowledgeCommand = typeof BoardInboxAcknowledgeCommand.Type;
+
+/** T3o: undo an acknowledgement (T3O-158). */
+export const BoardInboxUnacknowledgeCommand = Schema.Struct({
+  type: Schema.Literal("board.inbox.unacknowledge"),
+  commandId: CommandId,
+  itemKeys: Schema.Array(TrimmedNonEmptyString).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(500),
+  ),
+  createdAt: IsoDateTime,
+});
+export type BoardInboxUnacknowledgeCommand = typeof BoardInboxUnacknowledgeCommand.Type;
+
 /** T3o: Undo a split approved after review, before it fires (T3O-105). */
 export const BoardSplitCancelApprovalCommand = Schema.Struct({
   type: Schema.Literal("board.split.cancel-approval"),
@@ -8674,6 +8783,10 @@ export function makeBoardCardShell(input: {
   /** The card's usage summary. Only the snapshot has it; every other producer omits it,
       which the client reads as preserve-last-known. */
   readonly usage?: BoardCardUsageSummary | null | undefined;
+  /** T3o: the inbox's wait anchors (T3O-158). `stageEnteredAt` is on the aggregate, so both
+      producers carry it; `parkedAt` is step-derived like `stalledReason`. */
+  readonly stageEnteredAt?: IsoDateTime | null | undefined;
+  readonly parkedAt?: IsoDateTime | null | undefined;
   /** Every LIVE-linked thread's shell — the badge aggregates
       across all of them. A single thread is still accepted (delta producers and
       tests pass one, or none). */
@@ -8816,6 +8929,8 @@ export function makeBoardCardShell(input: {
               }),
         }),
     ...(input.usage == null ? {} : { usage: input.usage }),
+    ...(input.stageEnteredAt == null ? {} : { stageEnteredAt: input.stageEnteredAt }),
+    ...(input.parkedAt == null ? {} : { parkedAt: input.parkedAt }),
     // planTotal / planDone (post-MVP sub-boards) and stepLabel: key-optional
     // and deliberately absent until their producing specs land.
   };
@@ -8884,6 +8999,7 @@ export function boardCardShellFromCard(
         ? card.ciLastOutcome
         : { ...card.ciLastOutcome, finding: boardCiShellFinding(card.ciLastOutcome.finding) },
     activeThreadId: activeBoardCardThreadId(card.threadLinks),
+    stageEnteredAt: card.stageEnteredAt ?? null,
     thread,
     ...(bodyDerived?.briefHasImage === undefined
       ? {}
@@ -8971,11 +9087,22 @@ export const BoardCardStalledShellEvent = Schema.Struct({
   /** Key-optional as on the shell, and cleared by their absence here. */
   stalledReason: Schema.optionalKey(BoardCardStepStalledReason),
   retryAt: Schema.optionalKey(IsoDateTime),
+  /** T3o: the step's park stamp (T3O-158); absent clears it. */
+  parkedAt: Schema.optionalKey(IsoDateTime),
   /** Carried explicitly, never inferred: a step can be settled straight out of the queue
       (abandoned or failed before running), and no later delta would clear the badge. */
   queued: Schema.Boolean,
 });
 export type BoardCardStalledShellEvent = typeof BoardCardStalledShellEvent.Type;
+
+/** T3o: the inbox state after a snooze or acknowledgement (T3O-158). The client prunes it
+    itself when a card changes stage or leaves, as the server's fold does. */
+export const BoardInboxShellEvent = Schema.Struct({
+  kind: Schema.Literal("inbox-changed"),
+  sequence: NonNegativeInt,
+  state: BoardInboxState,
+});
+export type BoardInboxShellEvent = typeof BoardInboxShellEvent.Type;
 
 /**
  * Plan-count delta. Its own delta because `board.plans-proposed` carries no card and plans
@@ -9140,6 +9267,11 @@ const BOARD_CLIENT_COMMANDS = [
   // T3o: approve a split after review, and its Undo (T3O-105).
   BoardSplitApproveAfterReviewCommand,
   BoardSplitCancelApprovalCommand,
+  // T3o: inbox snoozes and acknowledgements (T3O-158).
+  BoardInboxSnoozeCommand,
+  BoardInboxUnsnoozeCommand,
+  BoardInboxAcknowledgeCommand,
+  BoardInboxUnacknowledgeCommand,
 ] as const;
 
 /**
@@ -9319,6 +9451,8 @@ export const BOARD_EVENT_TYPES = [
   "board.plan-review-progressed",
   // T3o: a split approved after review, undone, dropped or refused (T3O-105).
   "board.split-approval-changed",
+  // T3o: an inbox snooze or acknowledgement changed (T3O-158).
+  "board.inbox-changed",
   // The worker registry.
   "board.worker-registered",
   "board.worker-removed",
@@ -9349,6 +9483,7 @@ const BOARD_SHELL_STREAM_EVENTS = [
   BoardStageRemovedShellEvent,
   BoardWorkersShellEvent,
   BoardProjectStageConfigShellEvent,
+  BoardInboxShellEvent,
 ] as const;
 
 /** One board delta on `board.subscribeBoard`, stamped with the BOARD's sequence. */
@@ -9376,6 +9511,9 @@ export const BoardShellSnapshot = Schema.Struct({
   /** Per-project deltas, shell-sized. Absent when no project has
       one, which is then exactly the global pipeline. */
   projectStageConfigs: Schema.optionalKey(Schema.Record(ProjectId, BoardProjectStageConfigShell)),
+  /** T3o: the operator inbox's epoch, snoozes and acknowledgements (T3O-158). Absent from
+      older servers. */
+  inbox: Schema.optionalKey(BoardInboxShell),
 });
 export type BoardShellSnapshot = typeof BoardShellSnapshot.Type;
 
@@ -9661,6 +9799,11 @@ export function makeBoardOrchestrationEvents<const Base extends Schema.Struct.Fi
       ...base,
       type: Schema.Literal("board.split-approval-changed"),
       payload: BoardSplitApprovalChangedPayload,
+    }),
+    Schema.Struct({
+      ...base,
+      type: Schema.Literal("board.inbox-changed"),
+      payload: BoardInboxChangedPayload,
     }),
     Schema.Struct({
       ...base,

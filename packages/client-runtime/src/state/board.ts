@@ -84,6 +84,10 @@ import {
   startBoardPlanReview,
   approveBoardSplitAfterReview,
   cancelBoardSplitApproval,
+  snoozeBoardInboxItem,
+  unsnoozeBoardInboxItem,
+  acknowledgeBoardInboxItems,
+  unacknowledgeBoardInboxItems,
   archiveBoardCard,
   createBoardCard,
   createBoardLabel,
@@ -149,6 +153,10 @@ import {
   type StartBoardPlanReviewInput,
   type ApproveBoardSplitAfterReviewInput,
   type CancelBoardSplitApprovalInput,
+  type SnoozeBoardInboxItemInput,
+  type UnsnoozeBoardInboxItemInput,
+  type AcknowledgeBoardInboxItemsInput,
+  type UnacknowledgeBoardInboxItemsInput,
   type ArchiveBoardCardInput,
   type CreateBoardCardInput,
   type CreateBoardLabelInput,
@@ -1346,6 +1354,23 @@ export function createBoardEnvironmentAtoms<R, ER>(
     cancelSplitApproval: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:board:cancel-split-approval",
       execute: (input: CancelBoardSplitApprovalInput) => cancelBoardSplitApproval(input),
+    }),
+    // T3o: operator inbox snoozes and acknowledgements (T3O-158).
+    snoozeInboxItem: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:board:inbox-snooze",
+      execute: (input: SnoozeBoardInboxItemInput) => snoozeBoardInboxItem(input),
+    }),
+    unsnoozeInboxItem: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:board:inbox-unsnooze",
+      execute: (input: UnsnoozeBoardInboxItemInput) => unsnoozeBoardInboxItem(input),
+    }),
+    acknowledgeInboxItems: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:board:inbox-acknowledge",
+      execute: (input: AcknowledgeBoardInboxItemsInput) => acknowledgeBoardInboxItems(input),
+    }),
+    unacknowledgeInboxItems: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:board:inbox-unacknowledge",
+      execute: (input: UnacknowledgeBoardInboxItemsInput) => unacknowledgeBoardInboxItems(input),
     }),
     createLabel: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:board:create-label",
