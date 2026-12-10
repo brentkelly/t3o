@@ -4979,14 +4979,14 @@ const make = Effect.gen(function* () {
     });
   });
 
-  /** Start a pass at the first step (entry, a fix, or a restart). */
+  /** Start a pass at the first step (entry, a fix, or a restart). Returns the bare cause when
+      it held the card instead, with no hint at the human's buttons (T3O-155). */
   const startCiPass: (
     cardId: BoardCardId,
     options: CiPassStartOptions,
-  ) => Effect.Effect<void, ThreadReadError> = Effect.fn("board-supervisor-startCiPass")(function* (
-    cardId: BoardCardId,
-    options: CiPassStartOptions,
-  ) {
+  ) => Effect.Effect<string | undefined, ThreadReadError> = Effect.fn(
+    "board-supervisor-startCiPass",
+  )(function* (cardId: BoardCardId, options: CiPassStartOptions) {
     const board = yield* readBoard;
     const card = board.cards.find((candidate) => candidate.id === cardId);
     if (card === undefined || card.archivedAt !== null) return;
@@ -5004,33 +5004,38 @@ const make = Effect.gen(function* () {
     // A Retry or recovery can land here with a live pass: hold that pass with
     // the real reason, or the sweep later holds it as one that stopped silently.
     const holdBeforeStart = (held: BoardCard, why: string, action?: string) =>
-      held.ci !== null && isCiPassLive(held, held.ci.runId)
+      (held.ci !== null && isCiPassLive(held, held.ci.runId)
         ? holdCiPass(held, held.ci.runId, why).pipe(Effect.asVoid)
-        : holdInCi(held, action === undefined ? why : `${why} ${action}`);
+        : holdInCi(held, action === undefined ? why : `${why} ${action}`)
+      ).pipe(Effect.as(why));
     const steps = projectConfig.ci.steps;
     if (steps.length === 0) {
       // Emptying the step list doesn't turn CI off; the card waits.
-      yield* holdBeforeStart(card, "This project's CI has no steps.", "Add one, or skip CI.");
-      return;
+      return yield* holdBeforeStart(
+        card,
+        "This project's CI has no steps.",
+        "Add one, or skip CI.",
+      );
     }
     // T3o: CI creates its worktree through the placement gate, then runs where it landed (T3O-87).
     const worktree = yield* ensureWorktree(card, CI_CLAIM);
     if (worktree.kind === "held") {
-      yield* waitForRoomInCi(card, worktree.hold, startCiPass(cardId, options));
+      yield* waitForRoomInCi(card, worktree.hold, startCiPass(cardId, options).pipe(Effect.asVoid));
       return;
     }
     ciWaitingForRoom.delete(card.id);
     if (worktree.kind !== "ready") {
-      yield* holdBeforeStart(card, "CI is waiting for the card's worktree, which is not ready.");
-      return;
+      return yield* holdBeforeStart(
+        card,
+        "CI is waiting for the card's worktree, which is not ready.",
+      );
     }
     if ((yield* ciRunnerFor(cardId)) === null) {
-      yield* holdBeforeStart(
+      return yield* holdBeforeStart(
         card,
         "CI can't reach the card's worker.",
         "Restart the stage, or Skip CI.",
       );
-      return;
     }
     const passes = yield* boardQueries
       .boardCardCiPasses(card.id)
@@ -6953,7 +6958,10 @@ const make = Effect.gen(function* () {
     const replaced = card.ci !== null && !isBoardCiPassSettledPhase(card.ci.phase);
     if (live !== null) yield* abandonCiStepThread(card, live);
     forgeSteps.delete(String(card.id));
-    yield* startCiPass(card.id, { fixThreadId: null, fresh: options.freshAttempts });
+    const heldCause = yield* startCiPass(card.id, {
+      fixThreadId: null,
+      fresh: options.freshAttempts,
+    });
     if (live !== null) yield* schedule();
     const board = yield* readBoard;
     const after = board.cards.find((candidate) => candidate.id === card.id);
@@ -6965,13 +6973,10 @@ const make = Effect.gen(function* () {
     if (after.ci !== null && after.ci.runId !== card.ci?.runId) {
       return { outcome: "restarted", replaced } as const;
     }
-    // No new pass: a live pass was held with the reason, or a settled one got only a note.
+    // The bare cause: the agent relays it, and must never point the person at Retry CI.
     return {
       outcome: "held",
-      reason:
-        replaced && after.ci?.stopReason !== undefined
-          ? after.ci.stopReason
-          : "CI couldn't start a new pass; the card's activity says why.",
+      reason: heldCause ?? "CI couldn't start a new pass; the card's activity says why.",
     } as const;
   });
 

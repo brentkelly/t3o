@@ -985,17 +985,15 @@ const refuseUnattendedApproval = Effect.fn("BoardToolkit.refuseUnattendedApprova
   message: string,
   /** The card the approval is for; a schedule run may approve only on its own cards. */
   card?: BoardCard,
+  /** A delegated task's refusal, for a tool that takes no `approved`. */
+  subagentMessage = "A delegated task cannot pass approved: true, because it never spoke to the human. Report the change back to the thread that delegated you instead.",
 ) {
   const schedule = yield* scheduleCaller(deps.scope.thread.threadId);
   if (schedule !== null && (card === undefined || !schedule.cards.has(card.id))) {
     return yield* new BoardToolError({ code: "invalid-input", message });
   }
   if (deps.scope.thread.subagent === true) {
-    return yield* new BoardToolError({
-      code: "invalid-input",
-      message:
-        "A delegated task cannot pass approved: true, because it never spoke to the human. Report the change back to the thread that delegated you instead.",
-    });
+    return yield* new BoardToolError({ code: "invalid-input", message: subagentMessage });
   }
   const board = yield* readBoardState(deps);
   const own = resolveBoardCardForThread(board, deps.scope.thread.threadId);
@@ -2625,13 +2623,17 @@ const rawBoardHandlers = {
     }
     // Fresh attempts lift the cap that brings a person in, so only a person may ask for them.
     // When nobody took part in this run the restart still happens, keeping the count.
-    const freshAttempts =
-      input.freshAttempts === true && (yield* personAskedForRestart(deps, board));
-    if (!freshAttempts && own?.id !== card.id) {
+    const presence =
+      input.freshAttempts === true ? yield* personAskedForRestart(deps, board) : ("no" as const);
+    const freshAttempts = presence !== "no";
+    // Only a confirmed person lifts the gate on another card: an unknown answer is trusted for
+    // fresh attempts, never to touch a card the caller doesn't work.
+    if (presence !== "yes" && own?.id !== card.id) {
       yield* refuseUnattendedApproval(
         deps,
         "This run is unattended, so it can't restart CI on another card. Mention it in your summary for a human to do.",
         card,
+        "A delegated task can't restart CI on another card, because it never spoke to the human. Report it back to the thread that delegated you instead.",
       );
     }
     const supervisor = yield* SupervisorReactor;
@@ -2698,8 +2700,8 @@ const RESTART_CI_REFUSALS = {
 
 /**
  * Whether a person asked for this restart: one took part in the caller's in-flight run, or the
- * caller runs a step with a human in the loop. An answer the thread's worker can't give trusts
- * the agent, so a person who asked is never turned away.
+ * caller runs a step with a human in the loop. `unknown` is an answer the thread's worker
+ * can't give; the caller trusts it for fresh attempts, so a person who asked is never turned away.
  */
 const personAskedForRestart = Effect.fn("BoardToolkit.personAskedForRestart")(function* (
   deps: BoardToolDeps,
@@ -2710,11 +2712,10 @@ const personAskedForRestart = Effect.fn("BoardToolkit.personAskedForRestart")(fu
     (state) =>
       state.threadId === caller && state.humanInLoop && !isBoardTerminalStepStatus(state.status),
   );
-  if (humanInLoop) return true;
-  const presence = yield* deps.threads
+  if (humanInLoop) return "yes" as const;
+  return yield* deps.threads
     .personInCurrentRun(caller)
     .pipe(Effect.orElseSucceed(() => "unknown" as const));
-  return presence !== "no";
 });
 
 /** The schedule a caller thread runs for, with the cards its runs created; null for any

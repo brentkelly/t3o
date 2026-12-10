@@ -4250,7 +4250,24 @@ it.layer(makeLayer("t3o-board-mcp-restart-ci-test-"))(
             .pipe(withSubagentScope(orphanThread)),
         );
         assert.strictEqual(delegated.code, "invalid-input");
+        assert.include(delegated.message, "can't restart CI on another card");
+        assert.notInclude(delegated.message, "approved");
         assert.lengthOf(ciRestarts, 1);
+      }),
+    );
+
+    it.effect("an unknown presence answer still gates a restart of another card", () =>
+      Effect.gen(function* () {
+        yield* seed();
+        yield* reset;
+        runPresence.set(orphanThread, "unknown");
+        const delegated = yield* Effect.flip(
+          boardHandlers
+            .board_restart_ci({ cardId: "CARD-1", freshAttempts: true })
+            .pipe(withSubagentScope(orphanThread)),
+        );
+        assert.strictEqual(delegated.code, "invalid-input");
+        assert.lengthOf(ciRestarts, 0);
       }),
     );
 

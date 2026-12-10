@@ -1229,6 +1229,8 @@ const makeThreadGatewayV2 = Effect.gen(function* () {
           (yield* projections.getThreadRecords(threadId, ["messages"], {
             messageIds: [run.userMessageId],
           })).messages[0];
+        // A scheduled task's run reads as a person's message, but nobody is there.
+        if (opening?.scheduledTaskId !== undefined) return "no" as const;
         if (opening !== undefined) {
           const commandId = yield* firstCommandIdOf(threadId, "run.created", runId);
           if (runOrigin(commandId, run, opening) === "human") return "yes" as const;

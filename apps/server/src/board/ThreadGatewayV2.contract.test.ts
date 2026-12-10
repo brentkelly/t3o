@@ -28,6 +28,7 @@ import {
   type OrchestrationV2Run,
   type ProjectSettingsOverrides,
   type OrchestrationV2StoredEvent,
+  ScheduledTaskId,
 } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
@@ -1303,6 +1304,23 @@ it.layer(makeBoardStackTestLayer("t3o-thread-gateway-contract-"))(
           });
           yield* runningTurn(human, yield* runOf(human), "presence-human", turns);
           assert.strictEqual(yield* threads.personInCurrentRun(human), "yes");
+
+          // A scheduled task's run is stored as the person's message, but nobody is there.
+          const scheduled = yield* createIdleThread("presence-scheduled");
+          yield* engine.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("scheduled-task:presence-fire"),
+            threadId: scheduled,
+            messageId: MessageId.make("scheduled-task-message:presence-fire"),
+            scheduledTaskId: ScheduledTaskId.make("scheduled-task:presence"),
+            text: "Restart CI.",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* runningTurn(scheduled, yield* runOf(scheduled), "presence-scheduled", turns);
+          assert.strictEqual(yield* threads.personInCurrentRun(scheduled), "no");
         }),
     );
 

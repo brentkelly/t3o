@@ -219,10 +219,10 @@ export interface BoardProjectDetail extends BoardProject {
   readonly repositoryIdentity: RepositoryIdentity | null;
 }
 
-/** The newest assistant message on a thread. */
 /** `personInCurrentRun`'s answer: `no` also covers a thread with no run in flight. */
 export type BoardRunPresence = "yes" | "no" | "unknown";
 
+/** The newest assistant message on a thread. */
 export interface BoardAssistantMessage {
   readonly text: string;
   readonly createdAt: string;
