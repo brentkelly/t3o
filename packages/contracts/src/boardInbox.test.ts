@@ -604,6 +604,18 @@ describe("Stalled card items", () => {
     expect(gaveUp?.type).toBe("failed");
   });
 
+  it("leaves a usage-limit wait inside an episode to the board", () => {
+    const card = shell({
+      stallSince: EPOCH,
+      stalled: true,
+      stalledReason: "usage-limit",
+      retryAt: LATER,
+    });
+    expect(boardCardStallNeedsHuman(card, null, since)).toBe(false);
+    expect(boardCardInboxItem(card, ctx())).toBeNull();
+    expect(boardCardInboxWorking(card)).toBe(true);
+  });
+
   it("raises nothing for a suspended card or a dependency block", () => {
     expect(
       boardCardInboxItem(

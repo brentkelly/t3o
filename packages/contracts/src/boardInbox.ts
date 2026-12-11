@@ -278,9 +278,11 @@ export interface BoardCardStallSilence {
  * recovers after a nudge and keeps working stays in Working.
  */
 export function boardCardStallNeedsHumanAt(
-  card: Pick<BoardCardShell, "stallSince" | "stepRunning">,
+  card: Pick<BoardCardShell, "stallSince" | "stepRunning" | "stalled" | "stalledReason">,
   silence: BoardCardStallSilence | null,
 ): number | null {
+  // A usage-limit wait inside an episode is the board's own: it resumes at `retryAt`.
+  if (card.stalled && card.stalledReason === "usage-limit") return null;
   const sinceMs = card.stallSince == null ? Number.NaN : Date.parse(card.stallSince);
   if (!Number.isFinite(sinceMs)) return null;
   if (!card.stepRunning) return sinceMs;
@@ -295,7 +297,7 @@ export function boardCardStallNeedsHumanAt(
  * notifications share. Reads the clock, so derivation leaves it to the clock pass.
  */
 export function boardCardStallNeedsHuman(
-  card: Pick<BoardCardShell, "stallSince" | "stepRunning">,
+  card: Pick<BoardCardShell, "stallSince" | "stepRunning" | "stalled" | "stalledReason">,
   silence: BoardCardStallSilence | null,
   now: number,
 ): boolean {
@@ -461,7 +463,8 @@ export function boardCardInboxItem(
     return make("failed", "no-pr", "No pull request at the merge stage", true);
   }
 
-  if (card.stallSince != null && !(card.blocked && card.dependencyCount > 0)) {
+  const usageLimitWait = card.stalled && card.stalledReason === "usage-limit";
+  if (card.stallSince != null && !usageLimitWait && !(card.blocked && card.dependencyCount > 0)) {
     // The episode's start is the wait. A running step is hidden by the clock pass until its
     // thread has been silent past the timeout (`boardCardStallNeedsHuman`).
     const needsHumanAt = boardCardStallNeedsHumanAt(card, ctx.stallSilence ?? null);
