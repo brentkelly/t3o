@@ -5465,10 +5465,16 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
 
     case "board.card.record-pull-request": {
       // T3o: an eliminated card's pull request is closed after its archive, and that close is
-      // recorded so the sweep stops retrying it (T3O-159).
+      // recorded so the sweep stops retrying it (T3O-159). A card with no worktree has no marker,
+      // so any archived card may record its own pull request as no longer open.
       const recorded = yield* requireBoardCard({ board, command });
+      const closesOwnPullRequest =
+        command.pullRequest !== null &&
+        command.pullRequest.state !== "open" &&
+        recorded.pullRequest?.number === command.pullRequest.number;
       const card =
-        recorded.archivedAt !== null && recorded.worktree?.removal === "eliminate"
+        recorded.archivedAt !== null &&
+        (recorded.worktree?.removal === "eliminate" || closesOwnPullRequest)
           ? recorded
           : yield* requireActiveBoardCard({ board, command });
       const previous = card.pullRequest;

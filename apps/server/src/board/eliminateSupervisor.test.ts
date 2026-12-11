@@ -396,6 +396,27 @@ describe("Eliminate's commit", () => {
     );
   });
 
+  it.effect("a card with no worktree record still records its pull request's close", () => {
+    const card: BoardCard = { ...eliminatedCard(), worktree: null };
+    return withGovernor(
+      {
+        board: { cards: [card], nextCardNumberByProject: {} },
+        settings: settings("keep"),
+        pullRequest: null,
+      },
+      (h) =>
+        Effect.gen(function* () {
+          yield* h.pumpDomain(archivedEvent(card, 1));
+          yield* h.reactor.drainWorktreeSweep;
+          assert.deepEqual(
+            (yield* h.closePullRequestCalls).map((call) => call.number),
+            [41],
+          );
+          assert.strictEqual((yield* currentCard(h)).pullRequest?.state, "closed");
+        }),
+    );
+  });
+
   it.effect("a restart between the commit and the removal still removes it", () => {
     const retires: Array<string> = [];
     return withGovernor(

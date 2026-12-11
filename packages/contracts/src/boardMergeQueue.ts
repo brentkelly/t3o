@@ -10,6 +10,7 @@ import {
   boardStageWithRole,
   boardThreadLinkWorkerId,
   boardCardEffectivePriority,
+  isBoardCardSuspended,
   isBoardTerminalStepStatus,
   type BoardCard,
   type BoardState,
@@ -92,8 +93,9 @@ export function boardMergeQueueHeads(
       }
       return true;
     }
-    // A blocked card's merge waits on its dependency, so once its fix ends it lets its base go.
-    if (card.blocked) return false;
+    // A blocked card's merge waits on its dependency, and a suspended card's on its lift, so once
+    // its fix ends it lets its base go.
+    if (card.blocked || isBoardCardSuspended(card)) return false;
     return options.mergeStillPending?.(card) ?? true;
   });
 }

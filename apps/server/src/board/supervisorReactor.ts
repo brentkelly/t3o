@@ -7459,7 +7459,8 @@ const make = Effect.gen(function* () {
   const autoMergeCard = Effect.fn("board-supervisor-autoMergeCard")(function* (card: BoardCard) {
     // A blocked card already shows the callout naming its dependency, so no hold and no rung are
     // recorded. The merge gate is not due while it is blocked and fires once it is not (T3O-116).
-    if (card.blocked) return;
+    // T3o: a suspended card is not merged; the merge gate fires again on the lift (T3O-159).
+    if (card.blocked || isBoardCardSuspended(card)) return;
     const outcome = yield* attemptCardMerge(card.id);
     yield* recordAutoMergeOutcome(card.id, outcome, { resetLadder: false });
     yield* hintMergeQueue(card.id);
@@ -10127,8 +10128,10 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           if (mergeQueueWaking.has(keyString)) return null;
           yield* dropAbandonedQueuePlaces(key);
-          // A blocked card keeps its place but waits on its dependency, not its turn.
-          const next = boardMergeQueueOrder(yield* readBoard, key).find((card) => !card.blocked);
+          // A blocked or suspended card keeps its place but is not woken until that clears.
+          const next = boardMergeQueueOrder(yield* readBoard, key).find(
+            (card) => !card.blocked && !isBoardCardSuspended(card),
+          );
           if (next === undefined) return null;
           if ((yield* mergeQueueHolders(key)).length > 0) return null;
           const counts = boardCardMergeStayCounts(next);
@@ -12565,7 +12568,10 @@ const make = Effect.gen(function* () {
           stageRole === "merge" ? (mergeAwaitingConflictFix.get(String(card.id)) ?? null) : null;
         if (
           stageRole === "merge" &&
-          (mergeAwaitingConflictFix.delete(String(card.id)) || (yield* cardAutoMergeArmed(card)))
+          (mergeAwaitingConflictFix.delete(String(card.id)) || (yield* cardAutoMergeArmed(card))) &&
+          // T3o: a fix that lands under a suspension merges nothing; an armed card's merge gate
+          // fires again on the lift (T3O-159).
+          !isBoardCardSuspended((yield* readCard(card.id)) ?? card)
         ) {
           // Release the fix's thread first: left live, `hasLiveStageThread` would make the next
           // Merge click on a re-conflict open nothing while the card claims to be resolving.
@@ -13094,6 +13100,8 @@ const make = Effect.gen(function* () {
       yield* steerAutoPlanAfterLift(event.payload.cardId);
       yield* advanceCiPassedWhileSuspended(event.payload.cardId);
     }
+    // A suspension frees the card's merge queue turn; a lift may make it the next one woken.
+    if (suspensionChange !== undefined) yield* hintMergeQueue(event.payload.cardId);
     yield* applyCardUpdate(event);
     // T3o: a parent's plan edit forwarded onto this brief-only child (T3O-156).
     if (event.payload.forwardedFromCardId !== undefined) {
@@ -13286,9 +13294,9 @@ const make = Effect.gen(function* () {
   });
 
   /**
-   * T3o: an eliminated card's pull request (T3O-159). Eliminate keeps the branch, so no branch
-   * deletion closes it on the forge's side: a close that fails is retried by the worktree sweep
-   * while the card still records the pull request open, and a close that lands is recorded.
+   * T3o: an eliminated card's pull request (T3O-159). Eliminate keeps the branch, so it is closed
+   * here and a landed close recorded. The sweep retries a failed one off the worktree's marker, so
+   * a card with no worktree gets the archive's one attempt, its pull request still shown open.
    */
   const closeEliminatedPullRequest = Effect.fn("board-supervisor-closeEliminatedPullRequest")(
     function* (card: BoardCard, options: { readonly archiveEvent?: boolean } = {}) {
