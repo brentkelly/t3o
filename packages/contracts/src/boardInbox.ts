@@ -434,7 +434,12 @@ export function boardCardInboxItem(
     // A thread's request is its own wait: a stage can raise several, one after another.
     const raised = card.awaitingSince ?? null;
     if (card.awaitingInput || stepAwaiting === "question") {
-      const item = make("question", "input", "A thread on this card is waiting on your answer", false);
+      const item = make(
+        "question",
+        "input",
+        "A thread on this card is waiting on your answer",
+        false,
+      );
       return card.awaitingInput && raised !== null ? { ...item, waitingSince: raised } : item;
     }
     if (isBoardCardAwaitingPermission(card)) {

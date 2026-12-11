@@ -114,7 +114,11 @@ export function useBoardInboxActions(boardEnvironmentId: EnvironmentId) {
     const ok = report("The item was not snoozed")(
       await snoozeCard({
         environmentId: boardEnvironmentId,
-        input: { itemKey: item.key, until: isoOf(until) },
+        input: {
+          itemKey: item.key,
+          until: isoOf(until),
+          ...(item.waitingSince === null ? {} : { waitingSince: item.waitingSince }),
+        },
       }),
     );
     if (!ok) return false;

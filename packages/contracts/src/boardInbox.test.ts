@@ -539,6 +539,56 @@ describe("boardInboxClockPass", () => {
     expect(snooze(LATER, [first])).toMatchObject({ waitingSince: LATER, count: 1 });
   });
 
+  it("a stalled item's snooze holds its stall, which the snooze command records", () => {
+    const cardId = BoardCardId.make("staller");
+    const stalled = boardCardInboxItem(
+      shell({ cardId, stallSince: EPOCH, parkedAt: LATER, stageEnteredAt: EARLIER }),
+      ctx(),
+    )!;
+    expect(stalled).toMatchObject({ type: "stalled", waitingSince: EPOCH });
+    const board = {
+      cards: [
+        {
+          id: cardId,
+          archivedAt: null,
+          stage: BOARD_SEED_STAGE_IDS.building,
+          stageEnteredAt: EARLIER,
+        } as unknown as BoardCard,
+      ],
+      stepStates: [{ cardId, parkedAt: LATER, stallSince: EPOCH } as unknown as BoardCardStepState],
+      inbox: { snoozes: [], acknowledged: [] },
+    };
+    const command = {
+      type: "board.inbox.snooze" as const,
+      commandId: CommandId.make("cmd-snooze"),
+      itemKey: stalled.key,
+      until: isoAt(now + 60_000),
+      createdAt: LATER,
+    };
+    for (const decided of [
+      decideBoardInboxCommand(board, command),
+      decideBoardInboxCommand(board, { ...command, waitingSince: stalled.waitingSince! }),
+    ]) {
+      if ("error" in decided) throw new Error(decided.error);
+      const pass = boardInboxClockPass([stalled], { now, cardSnoozes: decided.state.snoozes });
+      expect(pass.needsYou).toEqual([]);
+    }
+  });
+
+  it("an approval waits from its own request, so a snooze on one does not hide the next", () => {
+    const approval = (raisedAt: string) =>
+      boardCardInboxItem(
+        shell({ threadState: "waiting", awaitingSince: raisedAt, stageEnteredAt: EARLIER }),
+        ctx(),
+      )!;
+    expect(approval(EPOCH)).toMatchObject({ type: "approval", waitingSince: EPOCH });
+    const cardSnoozes = [
+      { itemKey: approval(EPOCH).key, until: isoAt(now + 60_000), count: 1, waitingSince: EPOCH },
+    ];
+    expect(boardInboxClockPass([approval(EPOCH)], { now, cardSnoozes }).needsYou).toEqual([]);
+    expect(boardInboxClockPass([approval(LATER)], { now, cardSnoozes }).needsYou).toHaveLength(1);
+  });
+
   it("applies a thread's own snooze", () => {
     const item = boardThreadInboxItem(
       thread({ snoozedUntil: utc("2026-06-02T11:00:00.000Z"), snoozedAt: utc(LATER) }),

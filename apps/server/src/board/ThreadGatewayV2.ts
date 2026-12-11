@@ -146,6 +146,7 @@ export const boardThreadStateFromShell = (
         }
       : null,
     turnRequestedAt: isoOrNull(shell.latestRunRequestedAt),
+    pendingRequestAt: source.pendingRequestAt ?? null,
   };
 };
 

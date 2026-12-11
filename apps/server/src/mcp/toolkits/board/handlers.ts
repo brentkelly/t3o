@@ -3065,14 +3065,22 @@ const rawBoardHandlers = {
       // A snooze of an item the inbox does not list would lie in wait for the card's next one.
       const inbox = yield* deps.board.boardInboxShell().pipe(Effect.mapError(internalError));
       const items = yield* serverInboxItems(deps, board, inbox.epoch, inbox.acknowledged);
-      if (!items.some((item) => item.key === itemKey)) {
+      const listed = items.find((item) => item.key === itemKey);
+      if (listed === undefined) {
         return yield* new BoardToolError({
           code: "rejected",
           message: `${itemKey} is not in the inbox now, so there is nothing to snooze. board_inbox_list lists the live items.`,
         });
       }
       const until = DateTime.formatIso(DateTime.makeUnsafe(Date.parse(input.until)));
-      yield* dispatch(deps, { type: "board.inbox.snooze", commandId, itemKey, until, createdAt });
+      yield* dispatch(deps, {
+        type: "board.inbox.snooze",
+        commandId,
+        itemKey,
+        until,
+        createdAt,
+        ...(listed.waitingSince === null ? {} : { waitingSince: listed.waitingSince }),
+      });
       return { itemKey, key: card.key, action: input.action, until };
     }
     if (input.action === "unsnooze") {

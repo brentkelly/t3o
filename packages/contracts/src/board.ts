@@ -6768,6 +6768,8 @@ export const BoardInboxSnoozeCommand = Schema.Struct({
   commandId: CommandId,
   itemKey: TrimmedNonEmptyString,
   until: IsoDateTime,
+  /** The wait the snoozed item showed, so the snooze holds that wait and no later one. */
+  waitingSince: Schema.optionalKey(IsoDateTime),
   createdAt: IsoDateTime,
 });
 export type BoardInboxSnoozeCommand = typeof BoardInboxSnoozeCommand.Type;
@@ -8817,6 +8819,9 @@ export const BoardCardShell = Schema.Struct({
   stallSince: Schema.optionalKey(IsoDateTime),
   /** T3o: when the card became a focus (T3O-161). Card-aggregate data. */
   focusedAt: Schema.optionalKey(IsoDateTime),
+  /** T3o: when the oldest pending question or approval on the card's threads was raised
+      (T3O-157). Thread-derived like `threadState`; the inbox's wait for those items. */
+  awaitingSince: Schema.optionalKey(IsoDateTime),
 });
 export type BoardCardShell = typeof BoardCardShell.Type;
 
@@ -8835,6 +8840,9 @@ export interface BoardThreadStateSource {
       the client, from upstream's subagent-request map; the parent's own session
       does not gate it, since a parent idle on background work has none. */
   readonly subagentAwaitingApproval?: boolean | undefined;
+  /** When the thread's pending question or approval was raised. Absent from a worker that
+      predates T3O-157, and when nothing is pending. */
+  readonly pendingRequestAt?: string | null | undefined;
 }
 
 /**
@@ -8873,6 +8881,8 @@ export function deriveBoardCardThreadState(
   /** The card waits only because a subagent awaits approval: no
       linked thread holds a prompt of its own. */
   readonly awaitingSubagent: boolean;
+  /** When the oldest pending question or approval was raised, or null when unknown. */
+  readonly awaitingSince: string | null;
 } {
   const live = (Array.isArray(threads) ? threads : [threads]).filter(
     (thread): thread is BoardThreadStateSource => thread !== null && thread !== undefined,
@@ -8883,17 +8893,23 @@ export function deriveBoardCardThreadState(
       awaitingInput: false,
       waitingOnBackground: false,
       awaitingSubagent: false,
+      awaitingSince: null,
     };
   }
   const awaitingInput = live.some((thread) => thread.hasPendingUserInput);
   const awaitingPermission = live.some(isThreadAwaitingPermission);
   const subagentAwaiting = live.some((thread) => thread.subagentAwaitingApproval === true);
   if (awaitingInput || awaitingPermission || subagentAwaiting) {
+    const raised = live
+      .filter((thread) => thread.hasPendingUserInput || isThreadAwaitingPermission(thread))
+      .flatMap((thread) => (thread.pendingRequestAt == null ? [] : [thread.pendingRequestAt]))
+      .sort((left, right) => Date.parse(left) - Date.parse(right));
     return {
       threadState: "waiting",
       awaitingInput,
       waitingOnBackground: false,
       awaitingSubagent: subagentAwaiting && !awaitingPermission,
+      awaitingSince: raised[0] ?? null,
     };
   }
   const midTurn = live.some((thread) => {
@@ -8908,7 +8924,13 @@ export function deriveBoardCardThreadState(
   );
   const waitingOnBackground = !midTurn && background.length > 0;
   if (midTurn || background.some((thread) => thread.backgroundLiveness === "working")) {
-    return { threadState: "working", awaitingInput, waitingOnBackground, awaitingSubagent: false };
+    return {
+      threadState: "working",
+      awaitingInput,
+      waitingOnBackground,
+      awaitingSubagent: false,
+      awaitingSince: null,
+    };
   }
   // Nothing is running, so a dead thread is the loudest thing left to say.
   // Ranked BELOW `working`, so a card with one errored thread and
@@ -8920,6 +8942,7 @@ export function deriveBoardCardThreadState(
     awaitingInput,
     waitingOnBackground,
     awaitingSubagent: false,
+    awaitingSince: null,
   };
 }
 
@@ -9182,9 +9205,8 @@ export function makeBoardCardShell(input: {
     | null
     | undefined;
 }): BoardCardShell {
-  const { threadState, awaitingInput, waitingOnBackground } = deriveBoardCardThreadState(
-    input.thread,
-  );
+  const { threadState, awaitingInput, waitingOnBackground, awaitingSince } =
+    deriveBoardCardThreadState(input.thread);
   return {
     cardId: input.cardId,
     key: input.key,
@@ -9215,6 +9237,7 @@ export function makeBoardCardShell(input: {
     // Key omitted when false, so an ordinary card's shell is
     // byte-identical to an older payload.
     ...(waitingOnBackground ? { waitingOnBackground: true } : {}),
+    ...(awaitingSince === null ? {} : { awaitingSince }),
     activeThreadId: input.activeThreadId,
     // Absent-means-preserve (see the schema): a producer without the brief
     // body or the plan slice in hand omits the key entirely rather than

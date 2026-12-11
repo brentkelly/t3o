@@ -29,6 +29,7 @@ export function boardThreadStateSource(state: BoardThreadState): BoardThreadStat
     hasPendingApprovals: state.awaitingPermission,
     session: { status: state.sessionStatus },
     backgroundLiveness: state.backgroundWork,
+    pendingRequestAt: state.pendingRequestAt ?? null,
   };
 }
 
