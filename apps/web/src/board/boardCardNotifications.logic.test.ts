@@ -518,17 +518,26 @@ describe("createBoardCardNotificationGate", () => {
       card("focus"),
       card("other"),
       card("gave-up"),
+      card("held"),
+      shell("ci", { cardId: BoardCardId.make("ci-stopped") }),
       shell("review", { cardId: BoardCardId.make("merge"), hasPr: true }),
     ]);
     const result = evaluate([
       card("focus", { awaitingInput: true }),
       card("other", { awaitingInput: true }),
       card("gave-up", { stalled: true, stalledReason: "gave-up" }),
+      card("held", { held: true }),
+      shell("ci", {
+        cardId: BoardCardId.make("ci-stopped"),
+        ci: { phase: "stopped" } as NonNullable<BoardCardShell["ci"]>,
+      }),
       shell("merge", { cardId: BoardCardId.make("merge"), hasPr: true }),
     ]);
     expect(result.fire.map((entry) => String(entry.card.cardId)).toSorted()).toEqual([
+      "ci-stopped",
       "focus",
       "gave-up",
+      "held",
       "merge",
     ]);
     expect(result.quieted).toBe(1);

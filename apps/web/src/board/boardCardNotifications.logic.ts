@@ -313,8 +313,13 @@ interface CardMemory {
   } | null;
 }
 
-/** Under focus quiet, what a card without focus still alerts for: failures and sign-offs. */
+/**
+ * Under focus quiet, what a card without focus still alerts for: failures and sign-offs.
+ * `held` is raised by any terminal settle, a failed step included.
+ */
 const FOCUS_QUIET_ALLOWED: ReadonlySet<BoardCardNotificationReason["reason"]> = new Set([
+  "held",
+  "ci-stopped",
   "no-pr",
   "merge-gave-up",
   "ready",

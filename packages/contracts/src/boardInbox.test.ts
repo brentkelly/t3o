@@ -616,6 +616,12 @@ describe("Stalled card items", () => {
     expect(boardCardInboxWorking(card)).toBe(true);
   });
 
+  it("raises nothing while a human has paused the step inside an episode", () => {
+    const card = shell({ stallSince: EPOCH, stepRunning: false, stepAwaiting: "paused" });
+    expect(boardCardStallNeedsHuman(card, null, since)).toBe(false);
+    expect(boardCardInboxItem(card, ctx())).toBeNull();
+  });
+
   it("raises nothing for a suspended card or a dependency block", () => {
     expect(
       boardCardInboxItem(
