@@ -54,6 +54,48 @@ const sources = (cards: ReadonlyArray<BoardCardShell>): BoardInboxSources => ({
 describe("createBoardInboxDeriver", () => {
   afterEach(() => vi.restoreAllMocks());
 
+  it("lists a running step's stall in Working while its item waits out the silence", () => {
+    const stalled = shell("building", {
+      stepRunning: true,
+      threadState: "working",
+      stallSince: iso(T0 - 60_000),
+    });
+    const derived = createBoardInboxDeriver()({
+      ...sources([stalled]),
+      observations: [
+        {
+          card: stalled,
+          autoMergeArmed: false,
+          isGroup: false,
+          projectHidden: false,
+          threadIdleSince: null,
+          stallSilence: { lastActivityAt: iso(T0 - 60_000), timeoutMs: 600_000 },
+        },
+      ],
+    });
+    expect(derived.working).toEqual([stalled]);
+    expect(derived.ranked).toMatchObject([
+      { type: "stalled", waitingSince: iso(T0 - 60_000), settleUntil: T0 - 60_000 + 600_000 },
+    ]);
+  });
+
+  it("ranks a focus card's item above an older one, and re-ranks when focus moves", () => {
+    const older = shell("planning", { awaitingInput: true, stepAwaiting: "question" });
+    const newer = shell("building", { awaitingInput: true, stepAwaiting: "question" });
+    const derive = createBoardInboxDeriver();
+    const plain = derive(sources([older, newer]));
+    const focusNewer = derive(sources([older, { ...newer, focusedAt: iso(T0) }]));
+    const focusOlder = derive(sources([{ ...older, focusedAt: iso(T0) }, newer]));
+    expect(focusNewer.ranked[0]?.kind === "card" && focusNewer.ranked[0].cardId).toBe(
+      "card-building",
+    );
+    expect(focusOlder.ranked[0]?.kind === "card" && focusOlder.ranked[0].cardId).toBe(
+      "card-planning",
+    );
+    expect([...focusNewer.focusCardIds]).toEqual(["card-building"]);
+    expect(plain.focusCardIds.size).toBe(0);
+  });
+
   it("hands back the same arrays for the same shells, without reading the clock", () => {
     const now = vi.spyOn(Date, "now");
     const derive = createBoardInboxDeriver();
@@ -95,6 +137,7 @@ describe("createBoardInboxDeriver", () => {
         createdAt: DateTime.makeUnsafe(T0),
       },
       latestVisibleMessage: null,
+      updatedAt: DateTime.makeUnsafe(T0),
     });
     const threads = [waiting("thread-a"), waiting("thread-b")];
     const derive = createBoardInboxDeriver();
@@ -162,5 +205,59 @@ describe("inbox agrees with the card face", () => {
     });
     const faceWaits = INBOX_ONLY.has(name) || (face !== null && face.category !== "blocked");
     expect(item !== null).toBe(faceWaits);
+  });
+
+  it.each([
+    [
+      "a question asked inside a stall episode",
+      shell("building", { stepAwaiting: "question", stallSince: iso(T0 - 60_000) }),
+      "input",
+      "question",
+    ],
+    [
+      "an unanswered request on a silent running step",
+      shell("building", {
+        stepRunning: true,
+        awaitingInput: true,
+        stallSince: iso(T0 - 60_000),
+      }),
+      "input",
+      "question",
+    ],
+    [
+      "a stall waiting to retry",
+      shell("building", {
+        stalled: true,
+        stalledReason: "waiting-retry",
+        stallSince: iso(T0 - 60_000),
+      }),
+      "stalled",
+      "stalled",
+    ],
+  ] as const)("names the same wait for %s", (_name, card, reason, type) => {
+    const stallSilence = { lastActivityAt: iso(T0 - 60_000), timeoutMs: 1_000 };
+    const face = boardCardNotificationReason({
+      card,
+      stages: BOARD_SEED_STAGES,
+      mergeStageId: "merge",
+      autoMergeArmed: false,
+      isGroup: false,
+      projectHidden: false,
+      workers: EMPTY_BOARD_WORKERS_STATE,
+      threadIdleSince: quiet,
+      stallSilence,
+      now: T0,
+    });
+    const item = boardCardInboxItem(card, {
+      stages: BOARD_SEED_STAGES,
+      autoMergeArmed: false,
+      isGroup: false,
+      threadIdleSince: quiet,
+      epoch: null,
+      acknowledged: new Set(),
+      stallSilence,
+    });
+    expect(face?.reason).toBe(reason);
+    expect(item?.type).toBe(type);
   });
 });

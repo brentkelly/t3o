@@ -987,6 +987,50 @@ const BoardInboxActTool = Tool.make("board_inbox_act", {
   dependencies,
 }).annotate(Tool.Title, "Triage an operator inbox item");
 
+// T3o (T3O-161): the operator inbox for agents, and the operator's focus cards.
+const BoardInboxListItem = Schema.Struct({
+  itemKey: TrimmedNonEmptyString,
+  key: TrimmedNonEmptyString,
+  title: Schema.String,
+  type: Schema.String,
+  stage: Schema.String,
+  priority: Schema.String,
+  focus: Schema.Boolean,
+  waitingSince: Schema.NullOr(Schema.String),
+  detail: Schema.String,
+});
+
+const BoardInboxListTool = Tool.make("board_inbox_list", {
+  description:
+    "Read the operator's inbox: the cards waiting on a person right now, most pressing first (urgent, then the person's focus cards, then the rest), as a person sees it. Read-only. Use it when a person asks what needs them, what to deal with next, or what is stuck. Each item names its card key, its type (question, approval, plan, sign-off, failed, stalled or info) and how long it has waited. Snoozed items are left out and counted. Plain threads without a card are not listed. To act on an item, answer it in its thread or use the card tools; board_inbox_act snoozes or acknowledges one.",
+  parameters: Schema.Struct({
+    /** At most this many items; all of them when absent. */
+    limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 200 }))),
+  }),
+  success: Schema.Struct({
+    items: Schema.Array(BoardInboxListItem),
+    total: Schema.Int,
+    snoozed: Schema.Int,
+  }),
+  failure: BoardToolFailure,
+  dependencies,
+}).annotate(Tool.Title, "List the operator inbox");
+
+const BoardSetFocusTool = Tool.make("board_set_focus", {
+  description:
+    "Make a card one of the person's focus cards, or stop focusing it. Call it only when a person asks you to focus on, prioritise for themselves, or unfocus a card. A focus card's inbox items sit at the top of the person's inbox, below urgent ones, and the person can choose to hear only about focus cards. Focus is shared by everyone on the board and ends on its own when the card reaches Done or is archived. It does not change the card's priority or start any work. card is a card key such as T3O-12, or a card id; focus is true to set it and false to clear it.",
+  parameters: Schema.Struct({
+    card: TrimmedNonEmptyString,
+    focus: Schema.Boolean,
+  }),
+  success: Schema.Struct({
+    key: TrimmedNonEmptyString,
+    focus: Schema.Boolean,
+  }),
+  failure: BoardToolFailure,
+  dependencies,
+}).annotate(Tool.Title, "Set or clear a focus card");
+
 /**
  * Every board tool acts for the calling thread's card, so an MCP client that is not a thread (an app
  * connected over OAuth) is not shown them; handlers still refuse such a caller. Upstream's own
@@ -1025,4 +1069,6 @@ export const BoardToolkit = Toolkit.make(
   BoardSetAutomationTool.annotate(McpSchema.EnabledWhen, shownToThreads),
   BoardRestartCiTool.annotate(McpSchema.EnabledWhen, shownToThreads),
   BoardInboxActTool.annotate(McpSchema.EnabledWhen, shownToThreads),
+  BoardInboxListTool.annotate(McpSchema.EnabledWhen, shownToThreads),
+  BoardSetFocusTool.annotate(McpSchema.EnabledWhen, shownToThreads),
 );

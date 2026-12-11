@@ -104,6 +104,9 @@ export type SnoozeBoardInboxItemInput = CommandInput<"board.inbox.snooze">;
 export type UnsnoozeBoardInboxItemInput = CommandInput<"board.inbox.unsnooze">;
 export type AcknowledgeBoardInboxItemsInput = CommandInput<"board.inbox.acknowledge">;
 export type UnacknowledgeBoardInboxItemsInput = CommandInput<"board.inbox.unacknowledge">;
+// T3o: the operator's focus cards (T3O-161).
+export type SetBoardCardFocusInput = CommandInput<"board.card.set-focus">;
+export type ClearBoardCardFocusInput = CommandInput<"board.card.clear-focus">;
 
 type DispatchTag = typeof BOARD_WS_METHODS.dispatchCommand;
 type CommandEffect = Effect.Effect<
@@ -579,6 +582,32 @@ export const unacknowledgeBoardInboxItems: (
   return yield* dispatch({
     ...input,
     type: "board.inbox.unacknowledge",
+    commandId: metadata.commandId,
+    createdAt: metadata.createdAt,
+  });
+});
+
+/** T3o: make a card one of the operator's focus cards (T3O-161). */
+export const setBoardCardFocus: (input: SetBoardCardFocusInput) => CommandEffect = Effect.fn(
+  "BoardCommands.setBoardCardFocus",
+)(function* (input) {
+  const metadata = yield* commandMetadata(input);
+  return yield* dispatch({
+    ...input,
+    type: "board.card.set-focus",
+    commandId: metadata.commandId,
+    createdAt: metadata.createdAt,
+  });
+});
+
+/** T3o: stop focusing a card (T3O-161). */
+export const clearBoardCardFocus: (input: ClearBoardCardFocusInput) => CommandEffect = Effect.fn(
+  "BoardCommands.clearBoardCardFocus",
+)(function* (input) {
+  const metadata = yield* commandMetadata(input);
+  return yield* dispatch({
+    ...input,
+    type: "board.card.clear-focus",
     commandId: metadata.commandId,
     createdAt: metadata.createdAt,
   });

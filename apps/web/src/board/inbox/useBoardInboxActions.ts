@@ -209,6 +209,18 @@ export function useBoardInboxActions(boardEnvironmentId: EnvironmentId) {
     return report("The step could not be continued")(await requeueStep(input));
   };
 
+  /** Restarts a stalled card's stage on a fresh thread (T3O-161). */
+  const restartStep = async (item: BoardInboxCardItem): Promise<boolean> =>
+    report("The step could not be restarted")(
+      await startStageThread({ environmentId: boardEnvironmentId, input: { cardId: item.cardId } }),
+    );
+
+  /** A stalled card step with no live thread to nudge goes back in the queue. */
+  const requeue = async (item: BoardInboxCardItem): Promise<boolean> =>
+    report("The step could not be continued")(
+      await requeueStep({ environmentId: boardEnvironmentId, input: { cardId: item.cardId } }),
+    );
+
   const merge = async (item: BoardInboxCardItem): Promise<boolean> =>
     report("The pull request was not merged")(
       await mergeCard({ environmentId: boardEnvironmentId, input: { cardId: item.cardId } }),
@@ -286,6 +298,8 @@ export function useBoardInboxActions(boardEnvironmentId: EnvironmentId) {
     eliminateThread,
     eliminateCard,
     retry,
+    restartStep,
+    requeue,
     merge,
     approveSplit,
     signOffPlan,

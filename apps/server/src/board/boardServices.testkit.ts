@@ -40,6 +40,10 @@ export const inertBoardQueries = (overrides?: Partial<BoardQueriesShape>): Board
   boardThreadTodo: () => Effect.succeed(null),
   boardThreadTodoThreadIds: () => Effect.succeed([]),
   boardSweepThreadTodos: () => Effect.void,
+  boardInboxShell: () => Effect.succeed({ epoch: null, snoozes: [], acknowledged: [] }),
+  boardInboxLogSync: () => Effect.succeed({ opened: [], closedIds: [] }),
+  boardInboxMeasures: () =>
+    Effect.succeed({ windowDays: 7, count: 0, medianWaitMs: null, totalWaitMs: 0 }),
   ...overrides,
 });
 

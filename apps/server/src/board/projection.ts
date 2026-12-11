@@ -17,7 +17,6 @@ import {
   BoardCiStepList,
   BoardCiPassSettle,
   BoardCiPassStep,
-  type BoardStepQueuedBy,
   BoardWorker,
   BoardWorkerId,
   compareBoardWorkers,
@@ -47,8 +46,7 @@ import {
   boardStagesAreSeedOnly,
   BoardStepCompletion,
   BoardCardStepState,
-  BoardCardStepParkedReason,
-  boardStepParkedReason,
+  boardStepShellFields,
   BoardStageMode,
   compareBoardLabels,
   compareBoardStages,
@@ -68,8 +66,6 @@ import {
   deriveBoardCardReviewSummary,
   parseReviewStepId,
   isEmptyBoardCardModelOverrides,
-  isBoardConflictFixLive,
-  isBoardChecksFixLive,
   isBoardTerminalStepStatus,
   makeBoardCardShell,
   boardSplitChildPlanCopy,
@@ -83,6 +79,8 @@ import {
   type BoardPlanWithBody,
   type BoardState,
   type BoardCardShell,
+  type BoardInboxMeasures,
+  type BoardInboxShell,
   type BoardShellSnapshot,
   IsoDateTime,
   NonNegativeInt,
@@ -114,6 +112,11 @@ import {
 import { listCardActualsRows } from "./actuals/boardActualsStore.ts";
 import { makeBoardEventStore } from "./boardEventStore.ts";
 import { boardInboxShellFromRows, makeBoardInboxQueries } from "./boardInboxStore.ts";
+import {
+  makeBoardInboxLogQueries,
+  type BoardInboxLogDiff,
+  type BoardInboxLogItem,
+} from "./boardInboxLog.ts";
 import { boardCardDependentRefs } from "./cardDetailRelations.ts";
 import {
   boardCardFromCreatedPayload,
@@ -199,6 +202,8 @@ const BoardCardDbRow = Schema.Struct({
   pendingSplitApproval: Schema.NullOr(Schema.fromJsonString(BoardPendingSplitApproval)),
   // T3o: NULL before migration 083's backfill, and when no gate attempt is blocked (T3O-115).
   stageEnteredAt: Schema.NullOr(IsoDateTime),
+  // T3o: NULL before migration 089 and on every card not in focus (T3O-161).
+  focusedAt: Schema.NullOr(IsoDateTime),
   gateBlock: Schema.NullOr(Schema.fromJsonString(BoardCardGateBlock)),
   // T3o: NULL before migration 089 and whenever the card is not suspended (T3O-159).
   suspension: Schema.NullOr(Schema.fromJsonString(BoardCardSuspension)),
@@ -553,6 +558,8 @@ const BoardCardStepStateDbRow = Schema.Struct({
   autoAnsweredAt: Schema.NullOr(IsoDateTime),
   // T3o: NULL before migration 088 and while the step is not parked (T3O-158).
   parkedAt: Schema.NullOr(IsoDateTime),
+  // T3o: NULL before migration 089 and outside a stall episode (T3O-161).
+  stallSince: Schema.NullOr(IsoDateTime),
   humanInLoop: Schema.Int,
   maxAttempts: BoardCardStepState.fields.maxAttempts,
   timeoutMs: BoardCardStepState.fields.timeoutMs,
@@ -646,6 +653,8 @@ const BoardCardShellDbRow = Schema.Struct({
   cardId: BoardCard.fields.id,
   // T3o: the inbox's wait anchor (T3O-158).
   stageEnteredAt: Schema.NullOr(IsoDateTime),
+  // T3o: the operator's focus (T3O-161).
+  focusedAt: Schema.NullOr(IsoDateTime),
   key: BoardCard.fields.key,
   projectId: BoardCard.fields.projectId,
   stage: BoardCard.fields.stage,
@@ -790,6 +799,7 @@ function boardCardToRow(card: BoardCard): BoardCardDbRow {
     splitRecommendation: card.splitRecommendation ?? null,
     pendingSplitApproval: card.pendingSplitApproval ?? null,
     stageEnteredAt: card.stageEnteredAt ?? null,
+    focusedAt: card.focusedAt ?? null,
     gateBlock: card.gateBlock ?? null,
     suspension: card.suspension ?? null,
     mergeStay: card.mergeStay ?? null,
@@ -906,6 +916,7 @@ function rowToBoardCard(
       ? {}
       : { pendingSplitApproval: row.pendingSplitApproval }),
     ...(row.stageEnteredAt === null ? {} : { stageEnteredAt: row.stageEnteredAt }),
+    ...(row.focusedAt === null ? {} : { focusedAt: row.focusedAt }),
     ...(row.gateBlock === null ? {} : { gateBlock: row.gateBlock }),
     ...(row.suspension === null ? {} : { suspension: row.suspension }),
     ...(row.mergeStay === null ? {} : { mergeStay: row.mergeStay }),
@@ -990,6 +1001,7 @@ function makeBoardCardQueries(sql: SqlClient.SqlClient) {
         split_recommendation,
         pending_split_approval,
         stage_entered_at,
+        focused_at,
         gate_block,
         suspension,
         merge_stay,
@@ -1051,6 +1063,7 @@ function makeBoardCardQueries(sql: SqlClient.SqlClient) {
         ${row.splitRecommendation},
         ${row.pendingSplitApproval},
         ${row.stageEnteredAt},
+        ${row.focusedAt},
         ${row.gateBlock},
         ${row.suspension},
         ${row.mergeStay},
@@ -1112,6 +1125,7 @@ function makeBoardCardQueries(sql: SqlClient.SqlClient) {
         split_recommendation = excluded.split_recommendation,
         pending_split_approval = excluded.pending_split_approval,
         stage_entered_at = excluded.stage_entered_at,
+        focused_at = excluded.focused_at,
         gate_block = excluded.gate_block,
         suspension = excluded.suspension,
         merge_stay = excluded.merge_stay,
@@ -1183,6 +1197,7 @@ function makeBoardCardQueries(sql: SqlClient.SqlClient) {
         split_recommendation AS "splitRecommendation",
         pending_split_approval AS "pendingSplitApproval",
         stage_entered_at AS "stageEnteredAt",
+        focused_at AS "focusedAt",
         gate_block AS "gateBlock",
         suspension AS "suspension",
         merge_stay AS "mergeStay",
@@ -1314,6 +1329,7 @@ function makeBoardCardQueries(sql: SqlClient.SqlClient) {
         scheduled_start_at AS "scheduledStartAt",
         priority,
         stage_entered_at AS "stageEnteredAt",
+        focused_at AS "focusedAt",
         auto_plan_setting AS "autoPlanSetting",
         auto_sign_off_setting AS "autoSignOffSetting",
         auto_build_setting AS "autoBuildSetting",
@@ -1430,6 +1446,7 @@ function makeBoardCardQueries(sql: SqlClient.SqlClient) {
         scheduled_start_at AS "scheduledStartAt",
         priority,
         stage_entered_at AS "stageEnteredAt",
+        focused_at AS "focusedAt",
         auto_plan_setting AS "autoPlanSetting",
         auto_sign_off_setting AS "autoSignOffSetting",
         auto_build_setting AS "autoBuildSetting",
@@ -1631,6 +1648,7 @@ function makeBoardCardQueries(sql: SqlClient.SqlClient) {
         split_recommendation AS "splitRecommendation",
         pending_split_approval AS "pendingSplitApproval",
         stage_entered_at AS "stageEnteredAt",
+        focused_at AS "focusedAt",
         gate_block AS "gateBlock",
         suspension AS "suspension",
         merge_stay AS "mergeStay",
@@ -2393,7 +2411,7 @@ function makeBoardCardQueries(sql: SqlClient.SqlClient) {
         last_error, awaiting_reason, human_turn_at, stalled_reason, retry_at,
         plan_review_started_at, plan_review_rounds, plan_review_round, plan_review_done_at,
         plan_review_awaiting_start, plan_review_policy_sent, reopened_at, reopened_prompt_at,
-        stage_entered_at, auto_answers, auto_answered_at, parked_at, human_in_loop, max_attempts, timeout_ms, thread_id, status, slot_held, force_start,
+        stage_entered_at, auto_answers, auto_answered_at, parked_at, stall_since, human_in_loop, max_attempts, timeout_ms, thread_id, status, slot_held, force_start,
         queued_by, queued_detail, started_at, updated_at
       )
       VALUES (
@@ -2405,7 +2423,7 @@ function makeBoardCardQueries(sql: SqlClient.SqlClient) {
         ${row.planReviewStartedAt}, ${row.planReviewRounds}, ${row.planReviewRound},
         ${row.planReviewDoneAt}, ${row.planReviewAwaitingStart}, ${row.planReviewPolicySent},
         ${row.reopenedAt}, ${row.reopenedPromptAt}, ${row.stageEnteredAt},
-        ${row.autoAnswers}, ${row.autoAnsweredAt}, ${row.parkedAt},
+        ${row.autoAnswers}, ${row.autoAnsweredAt}, ${row.parkedAt}, ${row.stallSince},
         ${row.humanInLoop}, ${row.maxAttempts},
         ${row.timeoutMs}, ${row.threadId}, ${row.status}, ${row.slotHeld}, ${row.forceStart},
         ${row.queuedBy}, ${row.queuedDetail}, ${row.startedAt}, ${row.updatedAt}
@@ -2443,6 +2461,7 @@ function makeBoardCardQueries(sql: SqlClient.SqlClient) {
         auto_answers = excluded.auto_answers,
         auto_answered_at = excluded.auto_answered_at,
         parked_at = excluded.parked_at,
+        stall_since = excluded.stall_since,
         human_in_loop = excluded.human_in_loop,
         max_attempts = excluded.max_attempts,
         timeout_ms = excluded.timeout_ms,
@@ -2494,6 +2513,7 @@ function makeBoardCardQueries(sql: SqlClient.SqlClient) {
         auto_answers AS "autoAnswers",
         auto_answered_at AS "autoAnsweredAt",
         parked_at AS "parkedAt",
+        stall_since AS "stallSince",
         human_in_loop AS "humanInLoop",
         max_attempts AS "maxAttempts",
         timeout_ms AS "timeoutMs",
@@ -3290,6 +3310,7 @@ export function makeBoardSqlProjector(sql: SqlClient.SqlClient): BoardSqlProject
         autoAnswers: state.autoAnswers ?? null,
         autoAnsweredAt: state.autoAnsweredAt ?? null,
         parkedAt: state.parkedAt ?? null,
+        stallSince: state.stallSince ?? null,
         humanInLoop: state.humanInLoop ? 1 : 0,
         maxAttempts: state.maxAttempts,
         timeoutMs: state.timeoutMs,
@@ -4356,6 +4377,7 @@ function loadBoardState(
             ...(row.autoAnswers === null ? {} : { autoAnswers: row.autoAnswers }),
             ...(row.autoAnsweredAt === null ? {} : { autoAnsweredAt: row.autoAnsweredAt }),
             ...(row.parkedAt === null ? {} : { parkedAt: row.parkedAt }),
+            ...(row.stallSince === null ? {} : { stallSince: row.stallSince }),
             humanInLoop: row.humanInLoop !== 0,
             maxAttempts: row.maxAttempts,
             timeoutMs: row.timeoutMs,
@@ -4474,65 +4496,26 @@ function boardShellCards(
         linksByCard.set(row.cardId, links);
       }
       const labelsByCard = groupCardLabels(cardLabelRows);
-      const queuedByCard = new Set<BoardCardId>();
-      const queueReasonByCard = new Map<BoardCardId, BoardStepQueuedBy>();
-      const queueDetailByCard = new Map<BoardCardId, BoardStepQueuedDetail>();
-      const forceStartByCard = new Set<BoardCardId>();
-      const stalledByCard = new Set<BoardCardId>();
-      const runningByCard = new Set<BoardCardId>();
-      const heldByCard = new Set<BoardCardId>();
-      const awaitingByCard = new Map<BoardCardId, BoardCardStepParkedReason>();
-      const stallByCard = new Map<
-        BoardCardId,
-        {
-          readonly stalledReason: BoardCardStepStalledReason;
-          readonly retryAt: string | null;
-        }
-      >();
-      const conflictFixByCard = new Set<BoardCardId>();
-      const checksFixByCard = new Set<BoardCardId>();
-      const parkedAtByCard = new Map<BoardCardId, string>();
+      // One live step row per card, read through the same mapping the server's inbox builder
+      // uses, so a reconnect renders identically to the live stream.
+      const stepFieldsByCard = new Map<BoardCardId, ReturnType<typeof boardStepShellFields>>();
       for (const row of stepStateRows) {
-        if (row.parkedAt !== null) parkedAtByCard.set(row.cardId, row.parkedAt);
-        if (row.status === "queued") queuedByCard.add(row.cardId);
-        // Which limit holds it, the same field `card-queued` carries.
-        if (row.status === "queued" && row.queuedBy !== null) {
-          queueReasonByCard.set(row.cardId, row.queuedBy);
-        }
-        if (row.status === "queued" && row.queuedDetail !== null) {
-          queueDetailByCard.set(row.cardId, row.queuedDetail);
-        }
-        if (row.status === "queued" && row.forceStart !== 0) forceStartByCard.add(row.cardId);
-        // The second step-state field on the bounded shell: a card
-        // is `stalled` when recovery gave up on its live step.
-        if (row.status === "stalled") stalledByCard.add(row.cardId);
-        // The durable "being worked" flag: the executor's step is admitted and
-        // running, so the card dot stays lit across a loop stage's per-phase
-        // thread spin-up gaps rather than only while a single thread is mid-turn.
-        if (row.status === "running") runningByCard.add(row.cardId);
-        // Settled and still sitting on it: only a human moves it on. `stalled` has its
-        // own louder flag.
-        if (isBoardTerminalStepStatus(row.status)) heldByCard.add(row.cardId);
-        // Derived through the same definition as the projector's deltas, so the
-        // snapshot and the live stream never disagree.
-        const parked = boardStepParkedReason({
-          status: row.status,
-          awaitingReason: row.awaitingReason ?? "question",
-        });
-        if (parked !== null) awaitingByCard.set(row.cardId, parked);
-        // Why the step stalled and when it next tries. Read off
-        // the persisted row through the same rule the delta uses, so a
-        // reconnect renders identically to the live stream.
-        if (row.status === "stalled") {
-          stallByCard.set(row.cardId, {
+        stepFieldsByCard.set(
+          row.cardId,
+          boardStepShellFields({
+            status: row.status,
+            stepLabel: row.stepLabel,
+            // A NULL column reads as `question` / `gave-up`, as the read model's rehydration does.
+            awaitingReason: row.awaitingReason ?? "question",
             stalledReason: row.stalledReason ?? "gave-up",
             retryAt: row.retryAt,
-          });
-        }
-        // Read off the persisted step label, so a reconnect or restart mid-fix renders
-        // the same as the live stream.
-        if (isBoardConflictFixLive(row)) conflictFixByCard.add(row.cardId);
-        if (isBoardChecksFixLive(row)) checksFixByCard.add(row.cardId);
+            queuedBy: row.queuedBy,
+            queuedDetail: row.queuedDetail,
+            forceStart: row.forceStart !== 0,
+            ...(row.parkedAt === null ? {} : { parkedAt: row.parkedAt }),
+            ...(row.stallSince === null ? {} : { stallSince: row.stallSince }),
+          }),
+        );
       }
       return [...cardRows].sort(compareBoardCardShellRows).map((row) => {
         const links = linksByCard.get(row.cardId) ?? [];
@@ -4585,9 +4568,6 @@ function boardShellCards(
           ciLastOutcome: row.ciLastOutcome,
           setup: row.resources?.setup ?? null,
           group: boardCardGroupFromRow(row),
-          queuedBy: queueReasonByCard.get(row.cardId) ?? null,
-          queuedDetail: queueDetailByCard.get(row.cardId) ?? null,
-          forceStart: forceStartByCard.has(row.cardId),
           // Carried UNRESOLVED. The renderer settles the outcome
           // against `stepRunning`, which every shell already holds — resolving
           // it here as well would give the snapshot and the `card-review`
@@ -4595,16 +4575,9 @@ function boardShellCards(
           reviewSummary: row.reviewSummary,
           archivedAt: row.archivedAt,
           activeThreadId,
-          queued: queuedByCard.has(row.cardId),
-          stalled: stalledByCard.has(row.cardId),
-          stepRunning: runningByCard.has(row.cardId),
-          held: heldByCard.has(row.cardId),
-          stepAwaiting: awaitingByCard.get(row.cardId) ?? null,
-          ...stallByCard.get(row.cardId),
-          stepConflictFix: conflictFixByCard.has(row.cardId),
-          stepChecksFix: checksFixByCard.has(row.cardId),
-          parkedAt: parkedAtByCard.get(row.cardId) ?? null,
+          ...(stepFieldsByCard.get(row.cardId) ?? boardStepShellFields(null)),
           stageEnteredAt: row.stageEnteredAt,
+          focusedAt: row.focusedAt,
           usage: usageByCard.get(row.cardId) ?? null,
         });
       });
@@ -5119,6 +5092,18 @@ export interface BoardQueriesShape {
   readonly boardSweepThreadTodos: (
     deletedThreadIds: ReadonlyArray<ThreadId>,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
+  /** T3o: the inbox's epoch, snoozes and acknowledgements (T3O-161), for server-side derivation. */
+  readonly boardInboxShell: () => Effect.Effect<BoardInboxShell, ProjectionRepositoryError>;
+  /** T3o: the wait log (T3O-161): match its open rows to the blocking items listed now. */
+  readonly boardInboxLogSync: (input: {
+    readonly items: ReadonlyArray<BoardInboxLogItem>;
+    readonly now: string;
+    readonly uncertainCardIds?: ReadonlySet<string>;
+  }) => Effect.Effect<BoardInboxLogDiff, ProjectionRepositoryError>;
+  /** T3o: the inbox header's wait measures (T3O-161). */
+  readonly boardInboxMeasures: (
+    now: number,
+  ) => Effect.Effect<BoardInboxMeasures, ProjectionRepositoryError>;
 }
 
 /** What the supervisor reads off one cached todo row. */
@@ -5132,6 +5117,7 @@ export interface BoardThreadTodoState {
 
 export function makeBoardQueries(sql: SqlClient.SqlClient): BoardQueriesShape {
   const queries = makeBoardCardQueries(sql);
+  const inboxLog = makeBoardInboxLogQueries(sql);
   const eventStore = makeBoardEventStore(sql);
   /* The cache is a projection, so a leaked row is invisible until it resurfaces
      on a reused id; sweeping at boot is the cheap, total answer. The deleted
@@ -5235,5 +5221,21 @@ export function makeBoardQueries(sql: SqlClient.SqlClient): BoardQueriesShape {
       sweepOrphans({ deletedThreadIdsJson: JSON.stringify(deletedThreadIds) }).pipe(
         Effect.mapError(toPersistenceSqlError("BoardCardsProjection.threadTodoSweep:query")),
       ),
+    // T3o: the operator inbox's server reads and wait log (T3O-161).
+    boardInboxShell: () =>
+      queries.inbox
+        .listRows()
+        .pipe(
+          Effect.map(boardInboxShellFromRows),
+          Effect.mapError(toPersistenceSqlError("BoardCardsProjection.inboxShell:query")),
+        ),
+    boardInboxLogSync: (input) =>
+      inboxLog
+        .sync(input)
+        .pipe(Effect.mapError(toPersistenceSqlError("BoardCardsProjection.inboxLog:query"))),
+    boardInboxMeasures: (now) =>
+      inboxLog
+        .measures(now)
+        .pipe(Effect.mapError(toPersistenceSqlError("BoardCardsProjection.inboxMeasures:query"))),
   };
 }

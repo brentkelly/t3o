@@ -83,6 +83,19 @@ export function BoardNotificationSettings() {
           }
         />
       ) : null}
+      {settings.enabled ? (
+        <SettingsRow
+          {...boardSearchableSetting("board-focus-quiet")}
+          description="While any card has your focus, other cards alert only when they fail or wait on a sign-off. The tab badge still counts what waits."
+          control={
+            <Switch
+              checked={settings.focusQuiet}
+              onCheckedChange={(checked) => update({ focusQuiet: checked })}
+              aria-label="Quiet while focused"
+            />
+          }
+        />
+      ) : null}
     </>
   );
 }

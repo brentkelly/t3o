@@ -2563,7 +2563,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("board decider", 
       const awaitCard = makeCard({ id: "card-await", stage: "building" });
       const pauseCard = makeCard({ id: "card-pause", stage: "building" });
       const requeueCard = makeCard({ id: "card-requeue", stage: "building" });
-      const recoverCard = makeCard({ id: "card-recover", stage: "building" });
+      // T3o: a focus card too, for clear-focus (T3O-161).
+      const recoverCard = {
+        ...makeCard({ id: "card-recover", stage: "building" }),
+        focusedAt: NOW,
+      };
       const resumeCard = makeCard({ id: "card-resume", stage: "building" });
       const settleCard = makeCard({ id: "card-settle", stage: "building" });
       // reopen-step only accepts a settled step whose recorded payload cannot
@@ -2672,7 +2676,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("board decider", 
             makeStepState("card-pause", "running"),
             // requeue-step only accepts a PARKED step.
             makeStepState("card-requeue", "paused"),
-            makeStepState("card-recover", "running"),
+            // T3o: inside a stall episode, for clear-stall (T3O-161).
+            { ...makeStepState("card-recover", "running"), stallSince: NOW },
             // resume-step only accepts a stalled step.
             makeStepState("card-resume", "stalled"),
             makeStepState("card-settle", "running"),
@@ -3215,6 +3220,26 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("board decider", 
           threadId: ThreadId.make("thread-1"),
           escalateToHuman: false,
           progressed: false,
+          createdAt: NOW,
+        },
+        "board.card.clear-stall": {
+          type: "board.card.clear-stall",
+          commandId: CommandId.make("cmd-clear-stall"),
+          cardId: BoardCardId.make("card-recover"),
+          stepId: "s1",
+          stallSince: NOW,
+          createdAt: NOW,
+        },
+        "board.card.set-focus": {
+          type: "board.card.set-focus",
+          commandId: CommandId.make("cmd-set-focus"),
+          cardId: BoardCardId.make("card-ready"),
+          createdAt: NOW,
+        },
+        "board.card.clear-focus": {
+          type: "board.card.clear-focus",
+          commandId: CommandId.make("cmd-clear-focus"),
+          cardId: BoardCardId.make("card-recover"),
           createdAt: NOW,
         },
         "board.card.resume-step": {

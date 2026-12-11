@@ -88,6 +88,8 @@ import {
   unsnoozeBoardInboxItem,
   acknowledgeBoardInboxItems,
   unacknowledgeBoardInboxItems,
+  setBoardCardFocus,
+  clearBoardCardFocus,
   archiveBoardCard,
   createBoardCard,
   createBoardLabel,
@@ -161,6 +163,8 @@ import {
   type UnsnoozeBoardInboxItemInput,
   type AcknowledgeBoardInboxItemsInput,
   type UnacknowledgeBoardInboxItemsInput,
+  type SetBoardCardFocusInput,
+  type ClearBoardCardFocusInput,
   type ArchiveBoardCardInput,
   type CreateBoardCardInput,
   type CreateBoardLabelInput,
@@ -1010,6 +1014,13 @@ export function createBoardEnvironmentAtoms<R, ER>(
     tag: BOARD_WS_METHODS.getArchivedCards,
   });
 
+  /** T3o: the inbox header's wait measures from the wait log (T3O-161). */
+  const inboxMeasuresAtom = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "environment-data:board:inbox-measures",
+    tag: BOARD_WS_METHODS.inboxMeasures,
+    staleTimeMs: 5 * 60_000,
+  });
+
   const cardDetailStateAtom = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
     label: "environment-board-card-detail",
     tag: BOARD_WS_METHODS.subscribeCard,
@@ -1120,6 +1131,7 @@ export function createBoardEnvironmentAtoms<R, ER>(
     cardsByProjectAtom,
     cardThreadsByCardAtom,
     archivedCardsAtom,
+    inboxMeasuresAtom,
     schedulesAtom,
     managedScheduleTasksAtom,
     labelCatalogueAtom,
@@ -1392,6 +1404,15 @@ export function createBoardEnvironmentAtoms<R, ER>(
     unacknowledgeInboxItems: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:board:inbox-unacknowledge",
       execute: (input: UnacknowledgeBoardInboxItemsInput) => unacknowledgeBoardInboxItems(input),
+    }),
+    // T3o: the operator's focus cards (T3O-161).
+    setCardFocus: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:board:set-card-focus",
+      execute: (input: SetBoardCardFocusInput) => setBoardCardFocus(input),
+    }),
+    clearCardFocus: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:board:clear-card-focus",
+      execute: (input: ClearBoardCardFocusInput) => clearBoardCardFocus(input),
     }),
     createLabel: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:board:create-label",

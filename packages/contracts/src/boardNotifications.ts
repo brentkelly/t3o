@@ -17,5 +17,7 @@ export const BoardNotificationSettings = Schema.Struct({
   blocked: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Drops upstream's "Thread completed" and usage-limit alerts for card threads. */
   muteRoutineThreadAlerts: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /** While any card has focus, other cards alert only when they fail or wait on a sign-off. */
+  focusQuiet: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
 });
 export type BoardNotificationSettings = typeof BoardNotificationSettings.Type;

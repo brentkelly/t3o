@@ -53,6 +53,11 @@ import {
   type BoardCardSetGroupSettingsCommand,
   type BoardCardSetAutomationCommand,
   boardWideAutoMergeOn,
+  // T3o: the operator inbox for agents (T3O-161).
+  activeBoardCardThreadId,
+  boardInboxClockPass,
+  boardInboxFocusCardIds,
+  type BoardThreadStateSource,
   boardAutomationTogglesTurnedOn,
   resolveBoardCardAutomationIn,
   type BoardCardCancelWorkCommand,
@@ -116,6 +121,10 @@ import { BoardCapacityClient } from "../../../board/capacity/BoardCapacityClient
 import { BoardWorkers, resolveBoardWorkerRef } from "../../../board/workers/BoardWorkers.ts";
 import { BoardEngine, type BoardEngineShape } from "../../../board/BoardEngine.ts";
 import { boardPlansProposalProblem } from "../../../board/decider.ts";
+import {
+  boardCardInboxItemsForServer,
+  boardThreadStateSource,
+} from "../../../board/boardInboxServer.ts";
 import { BoardQueries } from "../../../board/BoardQueries.ts";
 import type { BoardDispatchError } from "../../../board/errors.ts";
 import type { BoardQueriesShape } from "../../../board/projection.ts";
@@ -2966,6 +2975,94 @@ const rawBoardHandlers = {
     });
     return { itemKey, key: card.key, action: input.action };
   }),
+
+  // T3o (T3O-161): the operator inbox as the server derives it, read-only.
+  board_inbox_list: Effect.fn("BoardToolkit.board_inbox_list")(function* (input) {
+    const deps = yield* boardToolDeps;
+    const board = yield* readBoardState(deps);
+    const settings = yield* readBoardSettings;
+    const inbox = yield* deps.board.boardInboxShell().pipe(Effect.mapError(internalError));
+    const threadByCard = new Map<string, BoardThreadStateSource>();
+    const signalByThread = new Map<string, string | null>();
+    // As the wait log reads them: only a running step's thread can raise a request or go silent.
+    yield* Effect.forEach(
+      board.cards,
+      (card) =>
+        Effect.gen(function* () {
+          if (card.archivedAt !== null) return;
+          const step = boardCardStepState(board, card.id);
+          if (step?.status !== "running") return;
+          const threadId = activeBoardCardThreadId(card.threadLinks);
+          if (threadId === null) return;
+          const state = yield* deps.threads
+            .threadState(threadId)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (state !== null && state !== "unknown") {
+            threadByCard.set(card.id, boardThreadStateSource(state));
+          }
+          if (step.stallSince !== undefined && step.threadId !== null) {
+            signalByThread.set(
+              step.threadId,
+              yield* deps.threads
+                .lastSignalAt(step.threadId)
+                .pipe(Effect.orElseSucceed(() => null)),
+            );
+          }
+        }),
+      { concurrency: 4, discard: true },
+    );
+    const ranked = boardCardInboxItemsForServer({
+      board,
+      boardWideAutoMerge: boardWideAutoMergeOn(board, settings),
+      epoch: inbox.epoch,
+      acknowledged: new Set(inbox.acknowledged.map((entry) => entry.itemKey)),
+      threadOf: (card) => threadByCard.get(card.id) ?? null,
+      silenceOf: (step) => ({
+        lastActivityAt: step.threadId === null ? null : (signalByThread.get(step.threadId) ?? null),
+        timeoutMs: step.timeoutMs,
+      }),
+    });
+    const clock = boardInboxClockPass(ranked, {
+      now: DateTime.toEpochMillis(yield* DateTime.now),
+      cardSnoozes: inbox.snoozes,
+    });
+    const focusIds = boardInboxFocusCardIds(
+      board.cards.map((card) => ({ ...card, cardId: card.id })),
+    );
+    const listed =
+      input.limit === undefined ? clock.needsYou : clock.needsYou.slice(0, input.limit);
+    return {
+      items: listed.map((item) => ({
+        itemKey: item.key,
+        key: item.cardKey,
+        title: item.title,
+        type: item.type,
+        stage: item.stageId,
+        priority: item.priority,
+        focus: focusIds.has(item.cardId),
+        waitingSince: item.waitingSince,
+        detail: item.detail,
+      })),
+      total: clock.needsYou.length,
+      snoozed: clock.snoozed.length,
+    };
+  }),
+
+  // T3o (T3O-161): set or clear one of the operator's focus cards.
+  board_set_focus: Effect.fn("BoardToolkit.board_set_focus")(function* (input) {
+    const deps = yield* boardToolDeps;
+    const board = yield* readBoardState(deps);
+    const card = yield* findCardByKeyOrId(board, input.card);
+    if ((card.focusedAt !== undefined) === input.focus)
+      return { key: card.key, focus: input.focus };
+    yield* dispatch(deps, {
+      type: input.focus ? "board.card.set-focus" : "board.card.clear-focus",
+      commandId: yield* mintCommandId,
+      cardId: card.id,
+      createdAt: yield* nowIso,
+    });
+    return { key: card.key, focus: input.focus };
+  }),
 } satisfies Parameters<typeof BoardToolkit.toLayer>[0];
 
 /** Why `board_restart_ci` was refused; each names what to do instead (T3O-155). */
@@ -3375,5 +3472,11 @@ export const BoardToolkitHandlersLive = McpToolAccess.toLayer(BoardToolkit, {
   ),
   board_inbox_act: McpToolAccess.writesWithCapability(
     relayable("board_inbox_act", boardHandlers.board_inbox_act),
+  ),
+  board_inbox_list: McpToolAccess.readsAsCaller(
+    relayable("board_inbox_list", boardHandlers.board_inbox_list),
+  ),
+  board_set_focus: McpToolAccess.writesWithCapability(
+    relayable("board_set_focus", boardHandlers.board_set_focus),
   ),
 });

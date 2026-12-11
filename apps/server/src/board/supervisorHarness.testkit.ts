@@ -71,6 +71,7 @@ import {
 import { boardDecidedEvents, decideBoardCommand, type PlannedBoardEvent } from "./decider.ts";
 import { BoardEngine, loadDecisionContext } from "./BoardEngine.ts";
 import { BoardQueries } from "./BoardQueries.ts";
+import { diffBoardInboxLog, type BoardInboxLogItem } from "./boardInboxLog.ts";
 import { boardRepositoryOf } from "./boardRepository.ts";
 import { projectBoardEvent, type BoardReadModel } from "./projector.ts";
 import { SupervisorReactor, SupervisorReactorLive } from "./supervisorReactor.ts";
@@ -525,7 +526,17 @@ export type Harness = {
   readonly gitCwds: Effect.Effect<ReadonlyArray<string | undefined>>;
   /** The threads this server's own capacity counts as the board's, as the reactor told it. */
   readonly localBoardThreads: Effect.Effect<ReadonlySet<string>>;
+  /** T3o: the inbox wait log's rows, kept in memory with the SQL sync's diff (T3O-161). */
+  readonly inboxLog: Effect.Effect<ReadonlyArray<HarnessInboxLogRow>>;
 };
+
+export interface HarnessInboxLogRow {
+  readonly id: number;
+  readonly itemKey: string;
+  readonly type: string;
+  readonly openedAt: string;
+  readonly closedAt: string | null;
+}
 
 /** Run `body` against a live reactor wired to the stateful engine double. */
 export function withGovernor(
@@ -847,6 +858,7 @@ export function withGovernor(
     const shells = fake.states;
     const gateway = input.gateway?.(fake.gateway) ?? fake.gateway;
 
+    let inboxLogRows: ReadonlyArray<HarnessInboxLogRow> = [];
     const boardQueriesStub = {
       // The reactor's todo signal + boot sweep have something to call;
       // `boardThreadTodo` is fixture-driven, the rest are inert.
@@ -876,6 +888,33 @@ export function withGovernor(
       },
       boardThreadTodoThreadIds: () => Effect.succeed([]),
       boardSweepThreadTodos: () => Effect.void,
+      // T3o: the inbox wait log, in memory, through the SQL sync's own diff (T3O-161).
+      boardInboxShell: () => Effect.succeed({ epoch: null, snoozes: [], acknowledged: [] }),
+      boardInboxLogSync: (sync: {
+        readonly items: ReadonlyArray<BoardInboxLogItem>;
+        readonly now: string;
+        readonly uncertainCardIds?: ReadonlySet<string>;
+      }) =>
+        Effect.sync(() => {
+          const diff = diffBoardInboxLog(
+            inboxLogRows.filter((row) => row.closedAt === null),
+            sync.items,
+            sync.uncertainCardIds,
+          );
+          inboxLogRows = [
+            ...inboxLogRows.map((row) =>
+              diff.closedIds.includes(row.id) ? { ...row, closedAt: sync.now } : row,
+            ),
+            ...diff.opened.map((item, index) => ({
+              id: inboxLogRows.length + index + 1,
+              itemKey: item.itemKey,
+              type: item.type,
+              openedAt: sync.now,
+              closedAt: null,
+            })),
+          ];
+          return diff;
+        }),
       loadBoardState: () => Ref.get(model).pipe(Effect.map((current) => current.board ?? null)),
     } as unknown as BoardQueries["Service"];
 
@@ -1398,6 +1437,7 @@ export function withGovernor(
           pullRequestGets: Ref.get(pullRequestGets),
           removedWorktrees: Ref.get(removedWorktrees),
           settledThreads: fake.settled,
+          inboxLog: Effect.sync(() => inboxLogRows),
           setBaseTip: (ref, tip) => void baseTips.set(ref, tip),
           makeFirstCommit: () => {
             unbornBranch = undefined;

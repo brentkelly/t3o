@@ -43,6 +43,11 @@ import {
   boardCardPlacementTarget,
   boardRepositoryGroupingKey,
   boardThreadLinkWorkerId,
+  // T3o: the inbox wait log (T3O-161).
+  activeBoardCardThreadId,
+  boardWideAutoMergeOn,
+  BOARD_INBOX_BLOCKING_TYPES,
+  type BoardThreadStateSource,
   EMPTY_BOARD_WORKERS_STATE,
   type BoardStepQueuedBy,
   type BoardWorkerId,
@@ -268,6 +273,7 @@ import {
   type UnknownThreadState,
 } from "./ThreadGateway.ts";
 import type { BoardCommand } from "./decider.ts";
+import { boardCardInboxItemsForServer, boardThreadStateSource } from "./boardInboxServer.ts";
 import { syncCardThreadPullRequests } from "./cardThreadPullRequests.ts";
 import {
   confirmsRenamedRepositoryTarget,
@@ -1003,8 +1009,11 @@ const make = Effect.gen(function* () {
   // T3o: this server's own threads, board or not, to keep builds off a busy board server (T3O-143).
   const localThreads = yield* Effect.serviceOption(LocalThreadGateway);
 
+  const commandIdPrefix = (tag: string) => `server:board-${tag}:`;
   const commandId = (tag: string) =>
-    crypto.uuidV4().pipe(Effect.map((uuid) => CommandId.make(`server:board-${tag}:${uuid}`)));
+    crypto.uuidV4().pipe(Effect.map((uuid) => CommandId.make(`${commandIdPrefix(tag)}${uuid}`)));
+  // T3o: what `clear-stall`'s recovered event is told apart by (T3O-161).
+  const CLEAR_STALL_COMMAND_PREFIX = commandIdPrefix("clear-stall");
   const freshThreadId = crypto.uuidV4().pipe(Effect.map((uuid) => ThreadId.make(`thread-${uuid}`)));
 
   const readBoard = boardEngine.getReadModel.pipe(
@@ -14800,6 +14809,8 @@ const make = Effect.gen(function* () {
         // the row until some unrelated step boundary happened to run a pass.
         return schedule();
       case "board.card-step-recovered":
+        // T3o: ending a stall episode resumes nothing (T3O-161).
+        if (String(event.commandId).startsWith(CLEAR_STALL_COMMAND_PREFIX)) return Effect.void;
         // A resume overtakes a schedule: every way out of a parked step publishes this event, so
         // one clear covers them all. Safe against a recovery nudge: a card with a future schedule
         // has no running step to nudge.
@@ -15297,6 +15308,99 @@ const make = Effect.gen(function* () {
     ),
   );
 
+  /**
+   * T3o: ends a stall episode on a todo advance or commit after it, never on output alone
+   * (T3O-161). Only running or queued steps can progress; a suspended card or an unreachable
+   * worker is skipped, as the commit probe may cross to that worker.
+   */
+  const sweepStallProgress = Effect.gen(function* () {
+    const board = yield* readBoard;
+    const paused = yield* workerPausedNow;
+    for (const state of board.stepStates ?? []) {
+      const since = state.stallSince;
+      if (since === undefined) continue;
+      if (state.status !== "running" && state.status !== "queued") continue;
+      const card = board.cards.find((candidate) => candidate.id === state.cardId);
+      if (card === undefined || card.archivedAt !== null) continue;
+      if ((card as { readonly suspension?: unknown }).suspension != null) continue;
+      if (paused(slotKeyFor(board, state).workerId)) continue;
+      if (!(yield* progressedSince(state, card, since))) continue;
+      yield* dispatchOptional({
+        type: "board.card.clear-stall",
+        commandId: yield* commandId("clear-stall"),
+        cardId: state.cardId,
+        stepId: state.stepId,
+        stallSince: since,
+        createdAt: yield* nowIso,
+      });
+    }
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("board supervisor: stall progress sweep failed", {
+        cause: Cause.pretty(cause),
+      }),
+    ),
+  );
+
+  /**
+   * T3o: the inbox wait log (T3O-161), one row per blocking card item. A Stalled row ignores the
+   * silence clause, so one stall is one wait. Only a running step's thread can raise a request,
+   * so only those are read; a card whose thread can't be read keeps its rows as they are.
+   */
+  const sweepInboxLog = Effect.gen(function* () {
+    const board = yield* readBoard;
+    const settings = yield* boardSettings;
+    const paused = yield* workerPausedNow;
+    const inbox = yield* boardQueries.boardInboxShell();
+    const threadByCard = new Map<string, BoardThreadStateSource>();
+    const uncertainCardIds = new Set<string>();
+    const runningCardIds = new Set(
+      (board.stepStates ?? [])
+        .filter((state) => state.status === "running")
+        .map((state) => String(state.cardId)),
+    );
+    yield* Effect.forEach(
+      board.cards,
+      (card) =>
+        Effect.gen(function* () {
+          if (card.archivedAt !== null || !runningCardIds.has(card.id)) return;
+          const threadId = activeBoardCardThreadId(card.threadLinks);
+          if (threadId === null) return;
+          const link = card.threadLinks.find((candidate) => candidate.threadId === threadId);
+          const workerId =
+            link === undefined ? boardCardEffectiveWorkerId(card) : boardThreadLinkWorkerId(link);
+          const state = paused(workerId)
+            ? UNKNOWN_THREAD_STATE
+            : yield* sweepThreadState(threadId).pipe(
+                Effect.orElseSucceed(() => UNKNOWN_THREAD_STATE),
+              );
+          if (state === UNKNOWN_THREAD_STATE) uncertainCardIds.add(card.id);
+          else if (state !== null) threadByCard.set(card.id, boardThreadStateSource(state));
+        }),
+      { concurrency: 4, discard: true },
+    );
+    const items = boardCardInboxItemsForServer({
+      board,
+      boardWideAutoMerge: boardWideAutoMergeOn(board, settings),
+      epoch: inbox.epoch,
+      acknowledged: new Set(inbox.acknowledged.map((entry) => entry.itemKey)),
+      threadOf: (card) => threadByCard.get(card.id) ?? null,
+    });
+    yield* boardQueries.boardInboxLogSync({
+      items: items
+        .filter((item) => BOARD_INBOX_BLOCKING_TYPES.has(item.type))
+        .map((item) => ({ itemKey: item.key, cardId: item.cardId, type: item.type })),
+      now: yield* nowIso,
+      uncertainCardIds,
+    });
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("board supervisor: inbox wait log sweep failed", {
+        cause: Cause.pretty(cause),
+      }),
+    ),
+  );
+
   // T3o: the 30s tick, one effect for production and tests (T3O-115).
   const tick = Effect.suspend(() =>
     // These sweeps ride the 30s tick: each is a board read plus an in-memory pass serialised
@@ -15304,6 +15408,8 @@ const make = Effect.gen(function* () {
     // again (dropped turn ends, a restart, a worker whose reconcile did not finish).
     syncWorkerReach.pipe(
       Effect.andThen(sweepTimeouts),
+      // T3o: a stall episode ends on real progress (T3O-161).
+      Effect.andThen(sweepStallProgress),
       Effect.andThen(releaseFinishedThreads),
       Effect.andThen(sweepSchedules),
       Effect.andThen(sweepGates),
@@ -15325,6 +15431,8 @@ const make = Effect.gen(function* () {
       // T3o: a pending or queued row whose spawn was lost is `schedule()`'s, not a gate's;
       // without capacity admission nothing else on the tick reaches it (T3O-115).
       Effect.andThen(Effect.suspend(() => schedule())),
+      // T3o: telemetry last, so a slow worker's thread reads never hold up automation (T3O-161).
+      Effect.andThen(sweepInboxLog),
       // T3o: the timeout and capacity sweeps share one thread read per thread (T3O-108).
       withTickThreadStates,
     ),
@@ -15586,6 +15694,8 @@ const make = Effect.gen(function* () {
     reconcile,
     // Forge-check CI steps poll on the sweep too.
     sweep: sweepTimeouts.pipe(
+      // T3o: and a stall episode's end on real progress (T3O-161).
+      Effect.andThen(sweepStallProgress),
       Effect.andThen(sweepCiForgeSteps),
       Effect.andThen(sweepOrphanedCiPasses),
       // T3o: and worker capacity's phase rule and sync (T3O-86).
