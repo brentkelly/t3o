@@ -51,8 +51,10 @@ read: only opening the thread or **Acknowledge** clears an Info item.
   recovery ref before the worktree goes; if they can't all be saved, the worktree is kept and the
   card says why. A group, or a card already split into cards, can't be eliminated.
 
-Eliminate waits about 8 seconds before it does anything. Until then its agents are paused, the card
-shows **Eliminating…**, and the toast's undo or that mark brings it back as it was. Moving the card,
+Eliminate waits at least 8 seconds before it does anything, and up to about 40: the toast's undo
+lasts 8 seconds, and the card's **Eliminating…** mark stays until the board next checks, within the
+following half minute. Until then its agents are paused, and the toast's undo or that mark brings it
+back as it was. Moving the card,
 or typing into its thread, also calls it off. After that it is an archived card: restore it from
 the archive (its worktree is not recreated until it needs one).
 
