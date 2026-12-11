@@ -290,6 +290,14 @@ it.effect("a suspended card's Auto-plan steer waits for the lift (T3O-159)", () 
       const id = BoardCardId.make("held");
       yield* h.pumpDomain(cardMoved(card, "sprint", "planning", 1));
       const threadId = boardCardStepState(yield* h.board, id)!.threadId!;
+      // Waiting on a question, which the suspension leaves unpaused.
+      yield* parkStep(h.model, id, "awaiting-input");
+      yield* Ref.update(h.shells, (map) =>
+        new Map(map).set(
+          String(threadId),
+          aliveThread(String(threadId), { awaitingUserInput: true }),
+        ),
+      );
       const suspension = {
         kind: "eliminating",
         at: NOW,
@@ -309,13 +317,14 @@ it.effect("a suspended card's Auto-plan steer waits for the lift (T3O-159)", () 
       const instructions = (commands: ReadonlyArray<HarnessCommand>) =>
         commands.filter(
           (command) =>
-            command.type === "thread.send" &&
+            (command.type === "thread.send" || command.type === "thread.answer-pending-input") &&
             command.threadId === threadId &&
             command.text === boardAutoPlanInstruction(false),
-        ).length;
-      assert.strictEqual(instructions(yield* h.commands), 0);
-      // Held, not refused: Auto-plan stays on.
+        );
+      assert.lengthOf(instructions(yield* h.commands), 0);
+      // Held, not refused: Auto-plan stays on, and the step keeps its stance until the steer runs.
       assert.strictEqual(cardOf((yield* h.board).cards, "held")?.autoPlan?.endedAt, null);
+      assert.isTrue(boardCardStepState(yield* h.board, id)!.humanInLoop);
 
       yield* edit(({ suspension: _lifted, ...rest }) => rest);
       const lifted = cardOf((yield* h.board).cards, "held")!;
@@ -328,7 +337,13 @@ it.effect("a suspended card's Auto-plan steer waits for the lift (T3O-159)", () 
           suspensionChange: { kind: "eliminating", change: "undone" },
         },
       } as unknown as HarnessEvent);
-      assert.strictEqual(instructions(yield* h.commands), 1);
+      // The whole steer runs on the lift: retuned, and the pending question answered, not talked over.
+      const delivered = instructions(yield* h.commands);
+      assert.deepStrictEqual(
+        delivered.map((command) => command.type),
+        ["thread.answer-pending-input"],
+      );
+      assert.isFalse(boardCardStepState(yield* h.board, id)!.humanInLoop);
     }),
   );
 });

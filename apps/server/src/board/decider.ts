@@ -284,6 +284,29 @@ function withoutPendingDiscard(worktree: BoardCard["worktree"]): BoardCard["work
   return rest;
 }
 
+/**
+ * A parked step back in the queue on its own thread and worktree: `requeue-step`'s state, and a
+ * lifted suspension's (T3O-159). The stall reason survives a `stalled` park so admission knows
+ * what to say when it nudges; `admit-step` clears it.
+ */
+function requeuedStepState(
+  current: BoardCardStepState,
+  at: string,
+  options: { readonly preserveBudget?: boolean } = {},
+): BoardCardStepState {
+  return {
+    ...current,
+    status: "queued",
+    stallCount: options.preserveBudget === true ? current.stallCount : 0,
+    lastError: null,
+    stalledReason: current.status === "stalled" ? current.stalledReason : "gave-up",
+    retryAt: null,
+    slotHeld: false,
+    startedAt: null,
+    updatedAt: at,
+  };
+}
+
 /** T3o: the card without a suspension (T3O-159). */
 function withoutSuspension(card: BoardCard): BoardCard {
   if (card.suspension === undefined) return card;
@@ -342,17 +365,7 @@ const liftCardSuspensionEvents = Effect.fn("liftCardSuspensionEvents")(function*
   ];
   const state = boardCardStepState(board, card.id);
   if (input.requeue && suspension.resumeStep && state !== null && state.status === "paused") {
-    const requeued: BoardCardStepState = {
-      ...state,
-      status: "queued",
-      stallCount: 0,
-      lastError: null,
-      stalledReason: "gave-up",
-      retryAt: null,
-      slotHeld: false,
-      startedAt: null,
-      updatedAt: command.createdAt,
-    };
+    const requeued = requeuedStepState(state, command.createdAt);
     events.push({
       ...(yield* makeBoardEventBase({
         cardId: card.id,
@@ -5451,7 +5464,13 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
     }
 
     case "board.card.record-pull-request": {
-      const card = yield* requireActiveBoardCard({ board, command });
+      // T3o: an eliminated card's pull request is closed after its archive, and that close is
+      // recorded so the sweep stops retrying it (T3O-159).
+      const recorded = yield* requireBoardCard({ board, command });
+      const card =
+        recorded.archivedAt !== null && recorded.worktree?.removal === "eliminate"
+          ? recorded
+          : yield* requireActiveBoardCard({ board, command });
       const previous = card.pullRequest;
       const next = command.pullRequest;
       // The floor (`BoardCard.pullRequestFloor`) refuses a finished round's pull request,
@@ -6586,20 +6605,9 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
       // A human resume resets the ladder, like `resume-step`. A timer-driven board
       // resume does not: the clock advancing proves nothing, and resetting would let a
       // dead card be nudged for ever.
-      const preserve = command.preserveBudget ?? false;
-      const state: BoardCardStepState = {
-        ...current,
-        status: "queued",
-        stallCount: preserve ? current.stallCount : 0,
-        lastError: null,
-        // The stall reason survives the requeue so admission knows what to say when it
-        // nudges. Carried only off a `stalled` park; `admit-step` clears it.
-        stalledReason: current.status === "stalled" ? current.stalledReason : "gave-up",
-        retryAt: null,
-        slotHeld: false,
-        startedAt: null,
-        updatedAt: command.createdAt,
-      };
+      const state = requeuedStepState(current, command.createdAt, {
+        preserveBudget: command.preserveBudget ?? false,
+      });
       return {
         ...(yield* makeBoardEventBase({
           cardId: command.cardId,
@@ -6624,6 +6632,21 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
         );
       }
       const current = yield* requireLiveStepState({ board, command, stepId: command.stepId });
+      // T3o: a person's turn into a step that is not parked still lifts the suspension, and
+      // resumes nothing (T3O-159).
+      if (
+        !isBoardParkedStepStatus(current.status) &&
+        isBoardCardSuspended(resumedCard) &&
+        command.byHuman === true
+      ) {
+        return yield* liftCardSuspensionEvents({
+          board,
+          card: resumedCard,
+          command,
+          change: "human-turn",
+          requeue: false,
+        });
+      }
       // Every parked status (`stalled`, `awaiting-input`, `paused`) resumes when a human
       // sends a turn into the step's thread.
       if (!isBoardParkedStepStatus(current.status)) {

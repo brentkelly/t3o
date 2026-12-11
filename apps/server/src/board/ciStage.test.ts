@@ -727,6 +727,51 @@ const setCard = (h: Harness, id: BoardCardId, next: BoardCard | null) =>
     },
   }));
 
+it.effect("a pass that goes green under a suspension holds the card in CI until the lift", () =>
+  Effect.gen(function* () {
+    const { runner } = yield* scriptedRunner([{ result: "passed", failedIndex: null }]);
+    const subject = card("suspended-pass", review);
+    const harness = yield* Ref.make<Harness | null>(null);
+    const suspension = {
+      kind: "eliminating",
+      at: NOW,
+      commitAt: "2099-01-01T00:00:00.000Z",
+      resumeStep: false,
+    } as const;
+    // T3O-159: Eliminate lands while the pass is running, which no step state holds.
+    const suspending: BoardCiRunnerShape = {
+      run: (request, emit) =>
+        Effect.gen(function* () {
+          const h = (yield* Ref.get(harness))!;
+          yield* setCard(h, subject.id, { ...(yield* live(h, subject.id)), suspension });
+          return yield* runner.run(request, emit);
+        }),
+    };
+    yield* withGovernor({ board: boardWith([subject]), settings }, (h) =>
+      Effect.gen(function* () {
+        yield* Ref.set(harness, h);
+        yield* enterCiAndRun(h, subject, 1);
+        const held = yield* live(h, subject.id);
+        assert.strictEqual(held.stage, ci);
+        assert.strictEqual(held.ci?.phase, "passed");
+        assert.isDefined(held.suspension);
+        const { suspension: _lifted, ...lifted } = held;
+        yield* setCard(h, subject.id, lifted);
+        yield* h.pumpDomain({
+          type: "board.card-updated",
+          sequence: 2,
+          payload: {
+            cardId: subject.id,
+            card: lifted,
+            suspensionChange: { kind: "eliminating", change: "undone" },
+          },
+        } as unknown as HarnessEvent);
+        assert.strictEqual(cardStage(yield* h.board, subject.id), merge);
+      }),
+    ).pipe(Effect.provideService(BoardCiRunner, suspending));
+  }),
+);
+
 it.effect("archiving a card in CI stops its pass and settles the row", () =>
   Effect.gen(function* () {
     const { runner } = yield* scriptedRunner(["hang"]);

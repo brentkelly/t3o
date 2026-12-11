@@ -153,6 +153,29 @@ describe("suspension in the supervisor", () => {
     ),
   );
 
+  it.effect("a person's turn into a queued step's thread lifts it too", () =>
+    withGovernor({ ...oneBuildCard, settings: settings() }, (h) =>
+      Effect.gen(function* () {
+        const threadId = yield* startBuild(h);
+        yield* suspend(h, "started", 2);
+        // Undo's requeue already landed, or the pause never did: the step is not parked.
+        yield* Ref.update(h.model, (current) => ({
+          ...current,
+          board: {
+            ...current.board!,
+            stepStates: (current.board!.stepStates ?? []).map((state) =>
+              state.cardId === CARD
+                ? { ...state, status: "queued" as const, slotHeld: false }
+                : state,
+            ),
+          },
+        }));
+        yield* h.pumpRuntime(humanTurnStartRequested(threadId));
+        assert.isUndefined((yield* currentCard(h)).suspension);
+      }),
+    ),
+  );
+
   it.effect("a queued step is never admitted while suspended, Force start included", () =>
     withGovernor({ ...oneBuildCard, settings: settings() }, (h) =>
       Effect.gen(function* () {
@@ -209,7 +232,9 @@ const eliminatedCard = (): BoardCard => ({
   archivedAt: EPOCH as BoardCard["archivedAt"],
 });
 
-type WorktreeOps = Partial<Pick<BoardCardWorkspace, "snapshotWorktree" | "retireWorktree">>;
+type WorktreeOps = Partial<
+  Pick<BoardCardWorkspace, "snapshotWorktree" | "retireWorktree" | "closePullRequest">
+>;
 
 const withWorktreeOps =
   (ops: WorktreeOps) =>
@@ -332,6 +357,44 @@ describe("Eliminate's commit", () => {
       );
     },
   );
+
+  it.effect("a pull request close that failed is retried by the sweep and recorded", () => {
+    const attempts = { count: 0 };
+    return withGovernor(
+      {
+        board: { cards: [eliminatedCard()], nextCardNumberByProject: {} },
+        settings: settings("keep"),
+        pullRequest: null,
+        workspaces: withWorktreeOps({
+          snapshotWorktree: snapshotted,
+          retireWorktree: () => Effect.succeed({ outcome: "removed", hookWarning: null } as const),
+          closePullRequest: () =>
+            Effect.suspend(() =>
+              ++attempts.count === 1
+                ? Effect.fail(
+                    new BoardWorkerGitError({
+                      operation: "closePullRequest",
+                      detail: "forge unreachable",
+                      refusal: "unavailable",
+                    }),
+                  )
+                : Effect.succeed("closed" as const),
+            ),
+        }),
+      },
+      (h) =>
+        Effect.gen(function* () {
+          yield* h.pumpDomain(archivedEvent(eliminatedCard(), 1));
+          yield* h.reactor.drainWorktreeSweep;
+          // The archive's attempt failed; the sweep's retry landed and the card records it.
+          assert.strictEqual(attempts.count, 2);
+          assert.strictEqual((yield* currentCard(h)).pullRequest?.state, "closed");
+          // Recorded closed, so no later pass asks the forge again.
+          yield* h.reactor.drainWorktreeSweep;
+          assert.strictEqual(attempts.count, 2);
+        }),
+    );
+  });
 
   it.effect("a restart between the commit and the removal still removes it", () => {
     const retires: Array<string> = [];
