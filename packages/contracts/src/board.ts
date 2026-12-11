@@ -6782,12 +6782,15 @@ export const BoardInboxUnsnoozeCommand = Schema.Struct({
 export type BoardInboxUnsnoozeCommand = typeof BoardInboxUnsnoozeCommand.Type;
 
 /** T3o: acknowledge card Info items, one or all (T3O-158). */
+/** T3o: the most item keys one acknowledge or unacknowledge carries; a client splits more. */
+export const BOARD_INBOX_KEYS_PER_COMMAND = 500;
+
 export const BoardInboxAcknowledgeCommand = Schema.Struct({
   type: Schema.Literal("board.inbox.acknowledge"),
   commandId: CommandId,
   itemKeys: Schema.Array(TrimmedNonEmptyString).check(
     Schema.isMinLength(1),
-    Schema.isMaxLength(500),
+    Schema.isMaxLength(BOARD_INBOX_KEYS_PER_COMMAND),
   ),
   createdAt: IsoDateTime,
 });
@@ -6799,7 +6802,7 @@ export const BoardInboxUnacknowledgeCommand = Schema.Struct({
   commandId: CommandId,
   itemKeys: Schema.Array(TrimmedNonEmptyString).check(
     Schema.isMinLength(1),
-    Schema.isMaxLength(500),
+    Schema.isMaxLength(BOARD_INBOX_KEYS_PER_COMMAND),
   ),
   createdAt: IsoDateTime,
 });

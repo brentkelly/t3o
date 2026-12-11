@@ -10,6 +10,7 @@ import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { useAtomValue } from "@effect/atom-react";
 import {
   BOARD_ELIMINATE_UNDO_MS,
+  BOARD_INBOX_KEYS_PER_COMMAND,
   boardNextStageId,
   type BoardStageId,
   type ProjectId,
@@ -43,6 +44,15 @@ export type BoardInboxThreadModes = Pick<
   OrchestrationV2ThreadShell,
   "runtimeMode" | "interactionMode"
 >;
+
+/** Acknowledge all can name more items than one command carries. */
+function keyBatches(keys: ReadonlyArray<string>): ReadonlyArray<ReadonlyArray<string>> {
+  const batches: Array<ReadonlyArray<string>> = [];
+  for (let start = 0; start < keys.length; start += BOARD_INBOX_KEYS_PER_COMMAND) {
+    batches.push(keys.slice(start, start + BOARD_INBOX_KEYS_PER_COMMAND));
+  }
+  return batches;
+}
 
 export function useBoardInboxActions(boardEnvironmentId: EnvironmentId) {
   const snoozeCard = useAtomCommand(boardEnvironment.snoozeInboxItem, { reportFailure: false });
@@ -146,9 +156,13 @@ export function useBoardInboxActions(boardEnvironmentId: EnvironmentId) {
       ),
     ).then((results) => results.every(Boolean));
     if (cardKeys.length === 0) return settled;
-    const ok = report("Not acknowledged")(
-      await acknowledgeCards({ environmentId: boardEnvironmentId, input: { itemKeys: cardKeys } }),
-    );
+    let ok = true;
+    for (const itemKeys of keyBatches(cardKeys)) {
+      ok = report("Not acknowledged")(
+        await acknowledgeCards({ environmentId: boardEnvironmentId, input: { itemKeys } }),
+      );
+      if (!ok) break;
+    }
     if (!ok) {
       await settled;
       return false;
@@ -161,8 +175,17 @@ export function useBoardInboxActions(boardEnvironmentId: EnvironmentId) {
     showThreadUndoNotice({
       action: "Settled",
       claim: ThreadUndo.begin("inbox-acknowledge", cardKeys.join(",")),
-      undo: () =>
-        unacknowledgeCards({ environmentId: boardEnvironmentId, input: { itemKeys: cardKeys } }),
+      undo: async () => {
+        const [first = cardKeys, ...rest] = keyBatches(cardKeys);
+        const unacknowledge = (itemKeys: ReadonlyArray<string>) =>
+          unacknowledgeCards({ environmentId: boardEnvironmentId, input: { itemKeys } });
+        let result = await unacknowledge(first);
+        for (const itemKeys of rest) {
+          if (result._tag !== "Success") break;
+          result = await unacknowledge(itemKeys);
+        }
+        return result;
+      },
       failureTitle: "The acknowledgement was not undone",
       inbox: { summary, undone: "Back in the inbox", expiresMs: INBOX_UNDO_MS },
     });
