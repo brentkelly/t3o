@@ -238,12 +238,23 @@ function ReviewSurface({
   const restore = async (card: BoardCardShell): Promise<boolean> => {
     const result = await uneliminateCommand({ environmentId, input: { cardId: card.cardId } });
     if (result._tag === "Success") return true;
+    const entry = decided.get(card.cardId);
+    // The board commits no sooner than the window, so a refusal inside it is a failure to
+    // retry: keep the Undo, the only way left to stop the archive.
+    if (entry !== undefined && Date.now() < entry.at + BOARD_ELIMINATE_UNDO_MS) {
+      boardToast({
+        title: `${card.key} was not brought back`,
+        description: describeBoardCommandFailure(result),
+        tone: "error",
+      });
+      return false;
+    }
     // Past the window the card is archived for good: say so rather than leave a dead Undo.
     setDecided((previous) => {
-      const entry = previous.get(card.cardId);
-      return entry === undefined
+      const current = previous.get(card.cardId);
+      return current === undefined
         ? previous
-        : new Map(previous).set(card.cardId, { ...entry, at: 0 });
+        : new Map(previous).set(card.cardId, { ...current, at: 0 });
     });
     boardToast({
       title: `${card.key} could not be brought back`,

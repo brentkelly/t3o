@@ -85,16 +85,30 @@ vi.mock("./useBoardInbox", () => ({
       () => state.view,
     ),
 }));
-vi.mock(import("../../state/use-atom-command"), () => ({
-  useAtomCommand: ((command: { readonly label: string }) => async (value: { input: unknown }) => {
-    commands.calls.push({ label: command.label, input: value.input });
-    commands.onCall?.(command.label);
-    if ([...commands.refuse].some((suffix) => command.label.endsWith(`:${suffix}`))) {
-      return { _tag: "Failure", cause: { _tag: "Fail", error: new Error("refused") } };
-    }
-    return { _tag: "Success", value: undefined };
-  }) as never,
-}));
+vi.mock(import("../../state/use-atom-command"), async () => {
+  const { Cause } = await import("effect");
+  return {
+    useAtomCommand: ((command: { readonly label: string }) => async (value: { input: unknown }) => {
+      commands.calls.push({ label: command.label, input: value.input });
+      commands.onCall?.(command.label);
+      if ([...commands.refuse].some((suffix) => command.label.endsWith(`:${suffix}`))) {
+        return { _tag: "Failure", cause: Cause.fail(new Error("refused")) };
+      }
+      return { _tag: "Success", value: undefined };
+    }) as never,
+  };
+});
+const toasts = vi.hoisted(() => ({ add: vi.fn() }));
+vi.mock(import("../boardToast"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    boardToast: ((input: Parameters<typeof actual.boardToast>[0]) => {
+      toasts.add(input);
+      actual.boardToast(input);
+    }) as typeof actual.boardToast,
+  };
+});
 vi.mock("../useBoardEnvironmentId", () => ({
   useBoardEnvironment: () => ({ kind: "ready", environmentId: ENVIRONMENT }),
 }));
@@ -136,7 +150,7 @@ describe("BoardInboxReviewPage", () => {
     await expect.element(screen.getByText("Promoted")).not.toBeInTheDocument();
   });
 
-  it("eliminates a row only on a second Alt+E, and says when its Undo is refused", async () => {
+  it("eliminates a row only on a second Alt+E, and keeps its Undo until the window passes", async () => {
     commands.calls.length = 0;
     await page.viewport(1280, 800);
     commands.refuse = new Set(["uneliminate-card"]);
@@ -159,11 +173,27 @@ describe("BoardInboxReviewPage", () => {
     await expect.element(screen.getByText("Eliminated")).toBeVisible();
     expect(labelled("eliminate-card")).toEqual([{ cardId: "card-1", confirmCardKey: "T3-1" }]);
 
+    // A refusal inside the window is a failure to retry, not an expiry: the Undo stays.
     await screen.getByRole("button", { name: "Undo" }).click();
-    await expect.element(screen.getByText("Restore it from the archive")).toBeVisible();
+    await vi.waitFor(() =>
+      expect(toasts.add).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "T3-1 was not brought back", description: "refused" }),
+      ),
+    );
+    await expect.element(screen.getByText("Restore it from the archive")).not.toBeInTheDocument();
     expect(labelled("uneliminate-card")).toEqual([{ cardId: "card-1" }]);
-    await expect.element(screen.getByText("Eliminated")).toBeVisible();
-    commands.refuse = new Set();
+    await expect.element(screen.getByRole("button", { name: "Undo" })).toBeVisible();
+
+    const later = Date.parse("2100-01-01T00:00:00.000Z");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(later);
+    try {
+      await screen.getByRole("button", { name: "Undo" }).click();
+      await expect.element(screen.getByText("Restore it from the archive")).toBeVisible();
+      await expect.element(screen.getByText("Eliminated")).toBeVisible();
+    } finally {
+      clock.mockRestore();
+      commands.refuse = new Set();
+    }
   });
 
   it("eliminates the selected rows after one confirmation, then marks the review done", async () => {
