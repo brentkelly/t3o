@@ -96,6 +96,11 @@ export type ApproveBoardPlansInput = CommandInput<"board.plans.approve">;
 export type StartBoardPlanReviewInput = CommandInput<"board.plan-review.start">;
 export type ApproveBoardSplitAfterReviewInput = CommandInput<"board.split.approve-after-review">;
 export type CancelBoardSplitApprovalInput = CommandInput<"board.split.cancel-approval">;
+// T3o: operator inbox snoozes and acknowledgements (T3O-158).
+export type SnoozeBoardInboxItemInput = CommandInput<"board.inbox.snooze">;
+export type UnsnoozeBoardInboxItemInput = CommandInput<"board.inbox.unsnooze">;
+export type AcknowledgeBoardInboxItemsInput = CommandInput<"board.inbox.acknowledge">;
+export type UnacknowledgeBoardInboxItemsInput = CommandInput<"board.inbox.unacknowledge">;
 
 type DispatchTag = typeof BOARD_WS_METHODS.dispatchCommand;
 type CommandEffect = Effect.Effect<
@@ -498,6 +503,56 @@ export const cancelBoardSplitApproval: (input: CancelBoardSplitApprovalInput) =>
       createdAt: metadata.createdAt,
     });
   });
+
+/** T3o: hide a card inbox item until a time (T3O-158). */
+export const snoozeBoardInboxItem: (input: SnoozeBoardInboxItemInput) => CommandEffect = Effect.fn(
+  "BoardCommands.snoozeBoardInboxItem",
+)(function* (input) {
+  const metadata = yield* commandMetadata(input);
+  return yield* dispatch({
+    ...input,
+    type: "board.inbox.snooze",
+    commandId: metadata.commandId,
+    createdAt: metadata.createdAt,
+  });
+});
+
+/** T3o: bring a snoozed card inbox item back now (T3O-158). */
+export const unsnoozeBoardInboxItem: (input: UnsnoozeBoardInboxItemInput) => CommandEffect =
+  Effect.fn("BoardCommands.unsnoozeBoardInboxItem")(function* (input) {
+    const metadata = yield* commandMetadata(input);
+    return yield* dispatch({
+      ...input,
+      type: "board.inbox.unsnooze",
+      commandId: metadata.commandId,
+      createdAt: metadata.createdAt,
+    });
+  });
+
+/** T3o: acknowledge card Info items (T3O-158). */
+export const acknowledgeBoardInboxItems: (input: AcknowledgeBoardInboxItemsInput) => CommandEffect =
+  Effect.fn("BoardCommands.acknowledgeBoardInboxItems")(function* (input) {
+    const metadata = yield* commandMetadata(input);
+    return yield* dispatch({
+      ...input,
+      type: "board.inbox.acknowledge",
+      commandId: metadata.commandId,
+      createdAt: metadata.createdAt,
+    });
+  });
+
+/** T3o: undo an inbox acknowledgement (T3O-158). */
+export const unacknowledgeBoardInboxItems: (
+  input: UnacknowledgeBoardInboxItemsInput,
+) => CommandEffect = Effect.fn("BoardCommands.unacknowledgeBoardInboxItems")(function* (input) {
+  const metadata = yield* commandMetadata(input);
+  return yield* dispatch({
+    ...input,
+    type: "board.inbox.unacknowledge",
+    commandId: metadata.commandId,
+    createdAt: metadata.createdAt,
+  });
+});
 
 export const createBoardLabel: (input: CreateBoardLabelInput) => CommandEffect = Effect.fn(
   "BoardCommands.createBoardLabel",

@@ -1,0 +1,155 @@
+import type {
+  BoardCardShell,
+  BoardInboxCardItem,
+  BoardInboxThreadItem,
+  EnvironmentId,
+} from "@t3tools/contracts";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  boardInboxAge,
+  boardInboxAnsweredPhases,
+  boardInboxWorkingRows,
+  boardInboxCustomSnooze,
+  boardInboxRetryAction,
+  boardInboxSnoozePresets,
+  boardInboxThreadRef,
+} from "./boardInboxPresentation";
+
+const local = (y: number, mo: number, d: number, h: number, mi = 0) =>
+  new Date(y, mo - 1, d, h, mi).getTime();
+
+describe("boardInboxSnoozePresets", () => {
+  it("offers this evening only before evening begins, and next Monday morning", () => {
+    // Wednesday 2026-11-11, 10:00 local.
+    const morning = boardInboxSnoozePresets(local(2026, 11, 11, 10));
+    expect(morning.map((preset) => preset.id)).toEqual([
+      "hour",
+      "evening",
+      "tomorrow",
+      "next-week",
+    ]);
+    expect(morning.find((p) => p.id === "evening")?.until).toBe(local(2026, 11, 11, 18));
+    expect(morning.find((p) => p.id === "tomorrow")?.until).toBe(local(2026, 11, 12, 9));
+    expect(morning.find((p) => p.id === "next-week")?.until).toBe(local(2026, 11, 16, 9));
+
+    const evening = boardInboxSnoozePresets(local(2026, 11, 11, 19));
+    expect(evening.map((preset) => preset.id)).toEqual(["hour", "tomorrow", "next-week"]);
+  });
+
+  it("sends a Monday's next week to the following Monday", () => {
+    const monday = boardInboxSnoozePresets(local(2026, 11, 16, 8));
+    expect(monday.find((p) => p.id === "next-week")?.until).toBe(local(2026, 11, 23, 9));
+  });
+});
+
+describe("boardInboxCustomSnooze", () => {
+  it("takes a future local date and time only", () => {
+    const now = local(2026, 11, 11, 10);
+    expect(boardInboxCustomSnooze("2026-11-12T08:30", now)).toBe(local(2026, 11, 12, 8, 30));
+    expect(boardInboxCustomSnooze("2026-11-10T08:30", now)).toBeNull();
+    expect(boardInboxCustomSnooze("", now)).toBeNull();
+  });
+});
+
+describe("boardInboxAge", () => {
+  it("rounds to the largest whole unit", () => {
+    expect(boardInboxAge(0, 45_000)).toBe("45s");
+    expect(boardInboxAge(0, 12 * 60_000)).toBe("12m");
+    expect(boardInboxAge(0, 5 * 3_600_000)).toBe("5h");
+    expect(boardInboxAge(0, 3 * 86_400_000)).toBe("3d");
+  });
+});
+
+describe("boardInboxAnsweredPhases", () => {
+  it("marks an answered item left once it goes, and forgets it when it comes back", () => {
+    const pending = new Map([["a", "pending" as const]]);
+    expect(boardInboxAnsweredPhases(pending, new Set(["a"]))).toBe(pending);
+    const left = boardInboxAnsweredPhases(pending, new Set());
+    expect(left.get("a")).toBe("left");
+    expect(boardInboxAnsweredPhases(left, new Set())).toBe(left);
+    expect(boardInboxAnsweredPhases(left, new Set(["a"])).has("a")).toBe(false);
+  });
+});
+
+describe("boardInboxWorkingRows", () => {
+  it("puts the quietest card first, by its thread's last output, not its stage entry", () => {
+    const card = (id: string, stageEnteredAt: string) =>
+      ({ cardId: id, activeThreadId: `t-${id}`, stageEnteredAt }) as unknown as BoardCardShell;
+    const updatedAt: Record<string, string> = {
+      "t-a": "2026-11-11T10:00:00.000Z",
+      "t-b": "2026-11-11T09:00:00.000Z",
+    };
+    const rows = boardInboxWorkingRows({
+      // a entered its stage first, but b's agent has been quiet longer.
+      cards: [
+        card("a", "2026-11-10T00:00:00.000Z"),
+        card("b", "2026-11-11T00:00:00.000Z"),
+        card("c", "2026-11-09T00:00:00.000Z"),
+      ],
+      threadOf: (threadId) =>
+        updatedAt[threadId] === undefined ? null : { updatedAt: updatedAt[threadId]!, source: {} },
+      todoOf: () => null,
+      stageTimeoutMsOf: () => null,
+    });
+    expect(rows.map((row) => row.card.cardId)).toEqual(["b", "a", "c"]);
+  });
+
+  it("turns amber past half the stage's timeout, or 15 minutes when it is unknown", () => {
+    const card = (id: string) =>
+      ({ cardId: id, activeThreadId: null, stageEnteredAt: "" }) as unknown as BoardCardShell;
+    const rows = boardInboxWorkingRows({
+      cards: [card("timed"), card("unknown")],
+      threadOf: () => null,
+      todoOf: () => null,
+      stageTimeoutMsOf: (c) => (c.cardId === "timed" ? 2 * 60 * 60_000 : null),
+    });
+    expect(Object.fromEntries(rows.map((row) => [row.card.cardId, row.quietWarnMs]))).toEqual({
+      timed: 60 * 60_000,
+      unknown: 15 * 60_000,
+    });
+  });
+});
+
+describe("boardInboxRetryAction", () => {
+  it("continues only a parked step and restarts a settled one", () => {
+    const retry = (reason: BoardInboxCardItem["reason"]) =>
+      boardInboxRetryAction({ reason } as BoardInboxCardItem);
+    expect(retry("ci-stopped")).toBe("retry-ci");
+    expect(retry("stalled")).toBe("continue-step");
+    expect(retry("stopped")).toBe("continue-step");
+    // `held` follows a terminal settle, which the server refuses to requeue.
+    expect(retry("held")).toBe("restart-stage");
+    expect(retry("no-pr")).toBeNull();
+    expect(retry("review-stuck")).toBeNull();
+  });
+});
+
+describe("boardInboxThreadRef", () => {
+  const board = "board-env" as EnvironmentId;
+  const worker = "worker-env" as EnvironmentId;
+  const cardItem = { kind: "card", cardId: "card-1", threadId: "thread-1" } as BoardInboxCardItem;
+
+  it("scopes a card's thread to the worker its link names", () => {
+    const links = new Map([["card-1", [{ threadId: "thread-1", workerId: worker }]]]) as never;
+    expect(boardInboxThreadRef(cardItem, board, links)?.environmentId).toBe(worker);
+  });
+
+  it("falls back to the board's own server for a local or unlinked thread", () => {
+    const local = new Map([["card-1", [{ threadId: "thread-1" }]]]) as never;
+    expect(boardInboxThreadRef(cardItem, board, local)?.environmentId).toBe(board);
+    expect(boardInboxThreadRef(cardItem, board, new Map())?.environmentId).toBe(board);
+    expect(
+      boardInboxThreadRef({ ...cardItem, threadId: null } as BoardInboxCardItem, board, new Map()),
+    ).toBeNull();
+  });
+
+  it("keeps a plain thread on its own environment", () => {
+    const item = {
+      kind: "thread",
+      environmentId: worker,
+      threadId: "t",
+    } as unknown as BoardInboxThreadItem;
+    expect(boardInboxThreadRef(item, board, new Map())?.environmentId).toBe(worker);
+  });
+});

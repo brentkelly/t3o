@@ -137,6 +137,8 @@ const expectedCardShell = {
   // card-carrying deltas, which omit the keys (absent-means-preserve).
   briefHasImage: false,
   planCount: 0,
+  // T3o: the inbox's wait anchor rides both producers (T3O-158).
+  stageEnteredAt: "2026-01-01T00:00:00.000Z",
   // planTotal / planDone stay absent: derived client-side from the children
   // the shell already carries, never produced by the server.
 } as const;

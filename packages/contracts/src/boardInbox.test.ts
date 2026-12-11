@@ -1,0 +1,516 @@
+import { describe, expect, it } from "@effect/vitest";
+import { DateTime } from "effect";
+
+import {
+  BOARD_ATTENTION_SETTLE_MS,
+  BOARD_SEED_STAGE_IDS,
+  BOARD_SEED_STAGES,
+  BoardCardId,
+  ProjectId,
+  ThreadId,
+  withBoardStepParkStamp,
+  type BoardCardShell,
+  type BoardCardStepState,
+} from "./index.ts";
+import {
+  boardCardInboxItem,
+  boardCardInboxWorking,
+  boardInboxClockPass,
+  boardInboxOlderThreadCount,
+  boardInboxRecommendedOption,
+  boardInboxWaitingSince,
+  boardThreadInboxItem,
+  rankBoardInboxItems,
+  type BoardCardInboxContext,
+  type BoardInboxItem,
+  type BoardInboxThreadShell,
+} from "./boardInbox.ts";
+
+const EPOCH = "2026-06-01T00:00:00.000Z";
+const LATER = "2026-06-02T00:00:00.000Z";
+const EARLIER = "2026-05-01T00:00:00.000Z";
+
+const shell = (overrides: Partial<BoardCardShell> = {}): BoardCardShell => ({
+  cardId: BoardCardId.make("card-1"),
+  key: "T3O-1",
+  projectId: ProjectId.make("project-1"),
+  labelIds: [],
+  stage: BOARD_SEED_STAGE_IDS.building,
+  orderKey: "m",
+  title: "A card",
+  blocked: false,
+  dependencyCount: 0,
+  hasBrief: true,
+  archivedAt: null,
+  hasPr: false,
+  attachmentCount: 0,
+  queued: false,
+  stalled: false,
+  stepRunning: false,
+  held: false,
+  stepAwaiting: null,
+  stepConflictFix: false,
+  threadState: "stopped",
+  awaitingInput: false,
+  activeThreadId: ThreadId.make("thread-1"),
+  ...overrides,
+});
+
+const ctx = (overrides: Partial<BoardCardInboxContext> = {}): BoardCardInboxContext => ({
+  stages: BOARD_SEED_STAGES,
+  autoMergeArmed: false,
+  isGroup: false,
+  threadIdleSince: null,
+  epoch: EPOCH,
+  acknowledged: new Set(),
+  ...overrides,
+});
+
+describe("boardCardInboxItem", () => {
+  it("maps each wait to its type", () => {
+    const cases: ReadonlyArray<[Partial<BoardCardShell>, string | null, string | null]> = [
+      [{ awaitingInput: true, threadState: "waiting" }, "question", "input"],
+      [{ stepAwaiting: "question" }, "question", "input"],
+      [{ threadState: "waiting" }, "approval", "permission"],
+      [{ stage: BOARD_SEED_STAGE_IDS.planning, planCount: 3 }, "plan", "split"],
+      [{ stage: BOARD_SEED_STAGE_IDS.planning, held: true }, "plan", "plan"],
+      [{ stage: BOARD_SEED_STAGE_IDS.merge, hasPr: true }, "sign-off", "ready"],
+      [
+        { stage: BOARD_SEED_STAGE_IDS.merge, hasPr: true, autoMergeGaveUp: true },
+        "sign-off",
+        "merge-gave-up",
+      ],
+      [{ stage: BOARD_SEED_STAGE_IDS.merge }, "failed", "no-pr"],
+      [{ stalled: true }, "failed", "stalled"],
+      [{ stalled: true, stalledReason: "worker-removed" }, "failed", "stalled"],
+      [{ stalled: true, stalledReason: "usage-limit" }, null, null],
+      [{ stalled: true, stalledReason: "waiting-retry" }, null, null],
+      [{ held: true }, "stalled", "held"],
+      [{ stepAwaiting: "stopped" }, "stalled", "stopped"],
+      [{ stepAwaiting: "paused" }, null, null],
+      [{ stepRunning: true }, null, null],
+      [{ queued: true }, null, null],
+      [{ blocked: true, dependencyCount: 1 }, null, null],
+      [{}, null, null],
+    ];
+    for (const [overrides, type, reason] of cases) {
+      const item = boardCardInboxItem(shell(overrides), ctx());
+      expect([item?.type ?? null, item?.reason ?? null], JSON.stringify(overrides)).toEqual([
+        type,
+        reason,
+      ]);
+    }
+  });
+
+  it("raises a CI stop as Failed", () => {
+    const item = boardCardInboxItem(
+      shell({
+        stage: BOARD_SEED_STAGE_IDS.ci,
+        ci: {
+          runId: "run",
+          entry: 1,
+          fixAttempts: 0,
+          maxFixAttempts: 2,
+          phase: "stopped",
+          steps: [],
+          stopReason: "Tests failed twice",
+        },
+      }),
+      ctx(),
+    );
+    expect(item).toMatchObject({
+      type: "failed",
+      reason: "ci-stopped",
+      detail: "Tests failed twice",
+    });
+  });
+
+  it("ranks Question over every other wait on the same card", () => {
+    const item = boardCardInboxItem(
+      shell({ awaitingInput: true, threadState: "waiting", stalled: true, held: true }),
+      ctx(),
+    );
+    expect(item?.type).toBe("question");
+    expect(boardCardInboxItem(shell({ threadState: "waiting", stalled: true }), ctx())?.type).toBe(
+      "approval",
+    );
+    expect(
+      boardCardInboxItem(
+        shell({
+          stage: BOARD_SEED_STAGE_IDS.merge,
+          hasPr: true,
+          autoMergeGaveUp: true,
+          stalled: true,
+        }),
+        ctx(),
+      )?.type,
+    ).toBe("sign-off");
+  });
+
+  it("keys items by card, type and stage, never by a label", () => {
+    expect(boardCardInboxItem(shell({ held: true }), ctx())?.key).toBe(
+      "card:card-1:stalled:building",
+    );
+  });
+
+  it("raises nothing for a suspended card", () => {
+    const card = { ...shell({ awaitingInput: true }), suspension: { kind: "later" } };
+    expect(boardCardInboxItem(card, ctx())).toBeNull();
+  });
+
+  it("raises no sign-off while auto-merge is armed or for a group parent", () => {
+    const card = shell({ stage: BOARD_SEED_STAGE_IDS.merge, hasPr: true });
+    expect(boardCardInboxItem(card, ctx({ autoMergeArmed: true }))).toBeNull();
+    expect(boardCardInboxItem(card, ctx({ isGroup: true }))).toBeNull();
+  });
+
+  it("never rolls up a parent's live children", () => {
+    const parent = shell({ held: true, planTotal: 3, planDone: 1, awaitingInput: true });
+    expect(boardCardInboxItem(parent, ctx({ isGroup: true }))).toBeNull();
+    // Once the children are done its own gates raise again.
+    expect(
+      boardCardInboxItem(shell({ held: true, planTotal: 3, planDone: 3 }), ctx({ isGroup: true }))
+        ?.type,
+    ).toBe("stalled");
+  });
+
+  it("carries the settle grace as data instead of reading the clock", () => {
+    const idle = "2026-06-02T10:00:00.000Z";
+    const item = boardCardInboxItem(shell({ held: true }), ctx({ threadIdleSince: idle }));
+    expect(item?.settleUntil).toBe(Date.parse(idle) + BOARD_ATTENTION_SETTLE_MS);
+    const question = boardCardInboxItem(
+      shell({ awaitingInput: true, threadState: "waiting" }),
+      ctx({ threadIdleSince: idle }),
+    );
+    expect(question?.settleUntil).toBeNull();
+  });
+
+  describe("Done info", () => {
+    const done = (overrides: Partial<BoardCardShell> = {}) =>
+      shell({ stage: BOARD_SEED_STAGE_IDS.done, stageEnteredAt: LATER, ...overrides });
+
+    it("raises Info for a leaf that finished after the epoch", () => {
+      expect(boardCardInboxItem(done(), ctx())).toMatchObject({
+        type: "info",
+        reason: "done",
+        detail: "Done: A card",
+      });
+    });
+
+    it("stays out before the epoch, once acknowledged, and for a group's children", () => {
+      expect(boardCardInboxItem(done({ stageEnteredAt: EARLIER }), ctx())).toBeNull();
+      expect(boardCardInboxItem(done(), ctx({ epoch: null }))).toBeNull();
+      const key = boardCardInboxItem(done(), ctx())?.key as string;
+      expect(boardCardInboxItem(done(), ctx({ acknowledged: new Set([key]) }))).toBeNull();
+      expect(
+        boardCardInboxItem(done({ parentCardId: BoardCardId.make("parent") }), ctx()),
+      ).toBeNull();
+      expect(boardCardInboxItem(done(), ctx({ isGroup: true }))?.type).toBe("info");
+    });
+  });
+});
+
+describe("boardInboxWaitingSince", () => {
+  it("uses the park stamp only when it belongs to the current stage", () => {
+    expect(boardInboxWaitingSince({ parkedAt: LATER, stageEnteredAt: EPOCH })).toBe(LATER);
+    expect(boardInboxWaitingSince({ parkedAt: EARLIER, stageEnteredAt: EPOCH })).toBe(EPOCH);
+    expect(boardInboxWaitingSince({ stageEnteredAt: EPOCH })).toBe(EPOCH);
+    expect(boardInboxWaitingSince({})).toBeNull();
+  });
+});
+
+describe("boardCardInboxWorking", () => {
+  it("holds running, queued, retrying and dependency-blocked cards", () => {
+    expect(boardCardInboxWorking(shell({ stepRunning: true }))).toBe(true);
+    expect(boardCardInboxWorking(shell({ queued: true }))).toBe(true);
+    expect(boardCardInboxWorking(shell({ stalled: true, stalledReason: "waiting-retry" }))).toBe(
+      true,
+    );
+    expect(boardCardInboxWorking(shell({ blocked: true, dependencyCount: 2 }))).toBe(true);
+    expect(boardCardInboxWorking(shell({ stalled: true }))).toBe(false);
+    expect(boardCardInboxWorking(shell())).toBe(false);
+  });
+});
+
+const utc = (iso: string) => DateTime.makeUnsafe(iso);
+const isoAt = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
+
+const thread = (overrides: Partial<BoardInboxThreadShell> = {}): BoardInboxThreadShell => ({
+  id: ThreadId.make("thread-a"),
+  projectId: ProjectId.make("project-1"),
+  title: "Plain thread",
+  lineage: {
+    parentThreadId: null,
+    relationshipToParent: null,
+    rootThreadId: ThreadId.make("thread-a"),
+  },
+  archivedAt: null,
+  deletedAt: null,
+  settledOverride: null,
+  settledAt: null,
+  status: "completed",
+  latestRunId: "run-1" as BoardInboxThreadShell["latestRunId"],
+  latestRunCompletedAt: utc(LATER),
+  pendingRuntimeRequest: null,
+  latestVisibleMessage: null,
+  lastVisitedAt: utc(EPOCH),
+  ...overrides,
+});
+
+const threadCtx = {
+  environmentId: "env-1",
+  cardThreadIds: new Set<string>(),
+  cardThreadIdsComplete: true,
+  epoch: EPOCH,
+};
+
+describe("boardThreadInboxItem", () => {
+  it("raises Info for an unvisited completed run, and nothing once visited", () => {
+    expect(boardThreadInboxItem(thread(), threadCtx)).toMatchObject({
+      type: "info",
+      key: "thread:env-1:thread-a:run-1",
+    });
+    expect(boardThreadInboxItem(thread({ lastVisitedAt: utc(LATER) }), threadCtx)).toBeNull();
+    // Unknown visit or completion raises nothing.
+    expect(boardThreadInboxItem(thread({ lastVisitedAt: undefined }), threadCtx)).toBeNull();
+  });
+
+  it("raises a Question when the reply ends with one", () => {
+    const item = boardThreadInboxItem(
+      thread({
+        latestVisibleMessage: {
+          id: "m" as never,
+          role: "assistant",
+          text: "Done. Should I also update the docs?",
+          updatedAt: utc(LATER),
+        },
+        lastVisitedAt: utc(LATER),
+      }),
+      threadCtx,
+    );
+    expect(item).toMatchObject({ type: "question", reason: "question" });
+  });
+
+  it("raises pending requests as Question or Approval, keyed by request", () => {
+    const request = (kind: "user_input" | "command") =>
+      thread({
+        status: "waiting",
+        pendingRuntimeRequest: { id: "req-1" as never, kind, createdAt: utc(EARLIER) },
+      });
+    expect(boardThreadInboxItem(request("user_input"), threadCtx)).toMatchObject({
+      type: "question",
+      key: "thread:env-1:thread-a:req-1",
+      waitingSince: EARLIER,
+    });
+    expect(boardThreadInboxItem(request("command"), threadCtx)?.type).toBe("approval");
+  });
+
+  it("raises Failed for a failed run, before or after the epoch", () => {
+    expect(
+      boardThreadInboxItem(
+        thread({ status: "failed", latestRunCompletedAt: utc(EARLIER) }),
+        threadCtx,
+      )?.type,
+    ).toBe("failed");
+  });
+
+  it("raises nothing for an interrupted run, a card's thread, a subagent or a settled thread", () => {
+    expect(boardThreadInboxItem(thread({ status: "interrupted" }), threadCtx)).toBeNull();
+    expect(boardThreadInboxItem(thread({ status: "cancelled" }), threadCtx)).toBeNull();
+    expect(
+      boardThreadInboxItem(thread(), { ...threadCtx, cardThreadIds: new Set(["thread-a"]) }),
+    ).toBeNull();
+    expect(
+      boardThreadInboxItem(
+        thread({
+          lineage: {
+            parentThreadId: ThreadId.make("p"),
+            relationshipToParent: "subagent",
+            rootThreadId: ThreadId.make("p"),
+          },
+        }),
+        threadCtx,
+      ),
+    ).toBeNull();
+    expect(boardThreadInboxItem(thread({ settledOverride: "settled" }), threadCtx)).toBeNull();
+    expect(boardThreadInboxItem(thread({ archivedAt: utc(LATER) }), threadCtx)).toBeNull();
+  });
+
+  it("hides runs that completed before the epoch and counts them", () => {
+    const old = thread({ latestRunCompletedAt: utc(EARLIER), lastVisitedAt: null });
+    expect(boardThreadInboxItem(old, threadCtx)).toBeNull();
+    expect(boardInboxOlderThreadCount([old, thread()], threadCtx)).toBe(1);
+  });
+
+  it("shows only pending requests while the card-thread set is incomplete", () => {
+    const unknown = { ...threadCtx, cardThreadIdsComplete: false };
+    expect(boardThreadInboxItem(thread(), unknown)).toBeNull();
+    expect(boardThreadInboxItem(thread({ status: "failed" }), unknown)).toBeNull();
+    expect(
+      boardThreadInboxItem(
+        thread({
+          status: "waiting",
+          pendingRuntimeRequest: { id: "req" as never, kind: "permission", createdAt: utc(LATER) },
+        }),
+        unknown,
+      )?.type,
+    ).toBe("approval");
+  });
+
+  it("never lists a known card thread's request, even while the set is incomplete", () => {
+    const waiting = thread({
+      status: "waiting",
+      pendingRuntimeRequest: { id: "req" as never, kind: "user_input", createdAt: utc(LATER) },
+    });
+    const linkedOnly = {
+      ...threadCtx,
+      cardThreadIds: new Set(["thread-a"]),
+      cardThreadIdsComplete: false,
+    };
+    expect(boardThreadInboxItem(waiting, linkedOnly)).toBeNull();
+  });
+
+  it("drops a snooze that newer activity woke", () => {
+    const snoozed = thread({
+      snoozedUntil: utc("2027-01-01T00:00:00.000Z"),
+      snoozedAt: utc(EPOCH),
+    });
+    expect(boardThreadInboxItem(snoozed, threadCtx)?.snoozedUntil).toBeNull();
+    const still = thread({
+      snoozedUntil: utc("2027-01-01T00:00:00.000Z"),
+      snoozedAt: utc("2026-06-03T00:00:00.000Z"),
+    });
+    expect(boardThreadInboxItem(still, threadCtx)?.snoozedUntil).toBe(
+      Date.parse("2027-01-01T00:00:00.000Z"),
+    );
+  });
+});
+
+describe("boardInboxRecommendedOption", () => {
+  it("finds the recommended option and strips its suffix", () => {
+    expect(boardInboxRecommendedOption(["Keep it", "Split it (Recommended)", "Drop"])).toEqual({
+      index: 1,
+      label: "Split it",
+    });
+    expect(boardInboxRecommendedOption(["A (recommended) later", "B"])).toBeNull();
+    expect(boardInboxRecommendedOption([])).toBeNull();
+  });
+});
+
+describe("rankBoardInboxItems", () => {
+  const card = (id: string, overrides: Partial<BoardCardShell>) =>
+    boardCardInboxItem(shell({ cardId: BoardCardId.make(id), held: true, ...overrides }), ctx());
+
+  it("orders tiers, then priority, stage, drag order and wait", () => {
+    const items = [
+      card("info", { stage: BOARD_SEED_STAGE_IDS.done, held: false, stageEnteredAt: LATER }),
+      card("low", { priority: "low" }),
+      card("normal-review", { stage: BOARD_SEED_STAGE_IDS.review }),
+      card("normal-b", { orderKey: "b" }),
+      card("normal-a-new", { orderKey: "a", parkedAt: LATER }),
+      card("normal-a-old", { orderKey: "a", parkedAt: EPOCH }),
+      card("high", { priority: "high" }),
+      card("urgent-info", {
+        priority: "urgent",
+        stage: BOARD_SEED_STAGE_IDS.done,
+        held: false,
+        stageEnteredAt: LATER,
+      }),
+      boardThreadInboxItem(thread({ status: "failed" }), threadCtx),
+    ].filter((item): item is BoardInboxItem => item !== null);
+    const ranked = rankBoardInboxItems(items, { stages: BOARD_SEED_STAGES });
+    expect(ranked.map((item) => (item.kind === "card" ? item.cardId : "thread"))).toEqual([
+      "urgent-info",
+      "high",
+      "normal-review",
+      "normal-a-old",
+      "normal-a-new",
+      "normal-b",
+      "thread",
+      "low",
+      "info",
+    ]);
+  });
+
+  it("puts focus cards in their own tier", () => {
+    const a = card("a", { priority: "high" });
+    const b = card("b", { priority: "low" });
+    const ranked = rankBoardInboxItems([a, b] as BoardInboxItem[], {
+      stages: BOARD_SEED_STAGES,
+      focusCardIds: new Set(["b"]),
+    });
+    expect(ranked.map((item) => (item.kind === "card" ? item.cardId : ""))).toEqual(["b", "a"]);
+  });
+});
+
+describe("boardInboxClockPass", () => {
+  const now = Date.parse("2026-06-02T10:00:00.000Z");
+
+  it("hides settling and snoozed items and reports the next boundary", () => {
+    const settling = boardCardInboxItem(
+      shell({ cardId: BoardCardId.make("settling"), held: true }),
+      ctx({ threadIdleSince: isoAt(now - 1_000) }),
+    );
+    const snoozed = boardCardInboxItem(
+      shell({ cardId: BoardCardId.make("snoozed"), held: true }),
+      ctx(),
+    );
+    const back = boardCardInboxItem(shell({ cardId: BoardCardId.make("back"), held: true }), ctx());
+    const items = [settling, snoozed, back].filter((i): i is NonNullable<typeof i> => i !== null);
+    const result = boardInboxClockPass(items, {
+      now,
+      cardSnoozes: [
+        {
+          itemKey: snoozed?.key as string,
+          until: isoAt(now + 60_000),
+          count: 1,
+        },
+        {
+          itemKey: back?.key as string,
+          until: isoAt(now - 60_000),
+          count: 2,
+        },
+      ],
+    });
+    expect(result.needsYou.map((item) => item.cardId)).toEqual(["back"]);
+    expect(result.snoozed.map((entry) => [entry.item.cardId, entry.count])).toEqual([
+      ["snoozed", 1],
+    ]);
+    expect(result.returnCounts.get(back?.key as string)).toBe(2);
+    expect(result.nextBoundary).toBe(now + 4_000);
+  });
+
+  it("applies a thread's own snooze", () => {
+    const item = boardThreadInboxItem(
+      thread({ snoozedUntil: utc("2026-06-02T11:00:00.000Z"), snoozedAt: utc(LATER) }),
+      threadCtx,
+    );
+    const result = boardInboxClockPass([item as BoardInboxItem], { now, cardSnoozes: [] });
+    expect(result.needsYou).toEqual([]);
+    expect(result.snoozed[0]?.count).toBeNull();
+  });
+});
+
+describe("withBoardStepParkStamp", () => {
+  const step = (status: BoardCardStepState["status"], parkedAt?: string) =>
+    ({ status, ...(parkedAt === undefined ? {} : { parkedAt }) }) as BoardCardStepState;
+
+  it("stamps the first park and keeps it across a re-park and a settle", () => {
+    const parked = withBoardStepParkStamp(step("running"), step("awaiting-input"), EARLIER);
+    expect(parked.parkedAt).toBe(EARLIER);
+    const reparked = withBoardStepParkStamp(parked, step("stalled"), EPOCH);
+    expect(reparked.parkedAt).toBe(EARLIER);
+    const settled = withBoardStepParkStamp(reparked, step("succeeded"), LATER);
+    expect(settled.parkedAt).toBe(EARLIER);
+  });
+
+  it("drops the stamp when the step is back at work, and restamps the next park", () => {
+    const resumed = withBoardStepParkStamp(
+      step("paused", EARLIER),
+      step("running", EARLIER),
+      EPOCH,
+    );
+    expect(resumed.parkedAt).toBeUndefined();
+    expect(withBoardStepParkStamp(resumed, step("paused"), LATER).parkedAt).toBe(LATER);
+  });
+});

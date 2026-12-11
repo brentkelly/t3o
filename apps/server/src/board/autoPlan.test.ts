@@ -1072,6 +1072,8 @@ it.effect(
           const state = boardCardStepState(reopened, id)!;
           assert.strictEqual(state.status, "running");
           assert.isString(state.reopenedAt);
+          // The settle's park stamp does not ride a running step (the inbox's wait anchor).
+          assert.isUndefined(state.parkedAt);
           assert.isUndefined(state.reopenedPromptAt);
           assert.isFalse(state.humanInLoop);
           assert.strictEqual(cardOf(reopened.cards, "late")?.autoPlan?.endedAt, null);

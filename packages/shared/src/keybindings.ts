@@ -155,6 +155,10 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "mod+shift+2", command: "usage.period.week", when: "usagePageOpen" },
   { key: "mod+shift+3", command: "usage.period.month", when: "usagePageOpen" },
   { key: "mod+shift+4", command: "usage.period.quarter", when: "usagePageOpen" },
+  // T3o: the operator inbox's triage keys; Alt, never Alt+digits (T3O-158).
+  { key: "alt+a", command: "inbox.answer", when: "inboxFocus" },
+  { key: "alt+s", command: "inbox.snooze", when: "inboxFocus" },
+  { key: "alt+e", command: "inbox.eliminate", when: "inboxFocus" },
 ];
 
 function normalizeKeyToken(token: string): string {

@@ -10,9 +10,9 @@ import { resolveStorage } from "../lib/storage";
 
 const BOARD_UI_STATE_STORAGE_KEY = "t3code:board-ui:v1";
 
-export type WorkspaceMode = "threads" | "board" | "list";
+export type WorkspaceMode = "threads" | "board" | "list" | "inbox";
 
-const WORKSPACE_MODES: ReadonlyArray<WorkspaceMode> = ["threads", "board", "list"];
+const WORKSPACE_MODES: ReadonlyArray<WorkspaceMode> = ["threads", "board", "list", "inbox"];
 
 /**
  * Routes that are not a workspace location. Filing one as a mode's last location
@@ -38,13 +38,19 @@ export function modeForHref(href: string): WorkspaceMode | null {
     return null;
   }
   if (pathname === "/list" || pathname.startsWith("/list/")) return "list";
+  if (pathname === "/inbox" || pathname.startsWith("/inbox/")) return "inbox";
   return pathname === "/board" || pathname.startsWith("/board/") ? "board" : "threads";
 }
 
-/** The board-owned, full-bleed surfaces: the board and the List view. */
+/** The operator inbox, which renders the thread undo notice itself. */
+export function isInboxPath(pathname: string): boolean {
+  return modeForHref(pathname) === "inbox";
+}
+
+/** The board-owned, full-bleed surfaces: the board, the List view and the inbox. */
 export function isBoardSurfacePath(pathname: string): boolean {
   const mode = modeForHref(pathname);
-  return mode === "board" || mode === "list";
+  return mode === "board" || mode === "list" || mode === "inbox";
 }
 
 /**

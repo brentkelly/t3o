@@ -6,10 +6,11 @@
 import { isTablessLocation, modeForHref } from "./boardUiStore";
 
 /**
- * `BoardModeTabs`' rendered width with every label showing: measured at 237px in Inter
- * (`BoardModeTabs.browser.test.tsx` holds it), rounded up for font variance.
+ * `BoardModeTabs`' rendered width with every label showing: measured at 314px in Inter
+ * (`BoardModeTabs.browser.test.tsx` holds it), plus the Inbox tab's count badge (T3O-158),
+ * rounded up for font variance.
  */
-export const MODE_TABS_WIDTH = 240;
+export const MODE_TABS_WIDTH = 344;
 
 /**
  * Room the slot needs on top of the control: keeps the tabs off the right edge

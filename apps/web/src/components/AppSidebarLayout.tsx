@@ -67,7 +67,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { registerCommands, registerMenuAction } from "../shortcuts/dispatcher";
 import { resolveThreadRouteRef } from "../threadRoutes";
 // T3o: the board and List view are full-bleed (T3O-30).
-import { isBoardSurfacePath } from "../board/boardUiStore";
+import { isBoardSurfacePath, isInboxPath } from "../board/boardUiStore";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 
 const MACOS_TRAFFIC_LIGHTS_LEFT_INSET = "var(--desktop-window-controls-inset, 90px)";
@@ -172,6 +172,8 @@ function registerNavigationHistoryCommands(router: AnyRouter): () => void {
       context: () => ({
         ...readRoutePanelsOpen(router),
         usagePageOpen: readUsagePageOpen(router),
+        // T3o: the inbox's triage keys apply only on the inbox (T3O-158).
+        inboxFocus: isInboxPath(router.state.location.pathname),
       }),
     },
   );
@@ -265,9 +267,13 @@ function registerThreadUndoCommands(
               previewFocus: isPreviewFocused(),
               ...readRoutePanelsOpen(router),
               // A collapsed sidebar hides the notice, so text fields keep their own undo.
+              // T3o: the inbox shows the notice itself, sidebar or not (T3O-158).
               editableFocus:
                 isEditableFocused(event.target) &&
-                !(readSidebarVisible() && threadUndoClaimsShortcut()),
+                !(
+                  (readSidebarVisible() || isInboxPath(router.state.location.pathname)) &&
+                  threadUndoClaimsShortcut()
+                ),
               modelPickerOpen: isModelPickerOpen(),
             },
           },

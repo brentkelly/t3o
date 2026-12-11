@@ -60,6 +60,9 @@ import {
   BoardPlansProposedPayload,
   BoardPlanReviewStartedPayload,
   BoardSplitApprovalChangedPayload,
+  BoardInboxChangedPayload,
+  normalizeBoardInboxState,
+  pruneBoardInboxForCard,
   BoardPlanReviewStoppedPayload,
   BoardPlanReviewRoundsChangedPayload,
   BoardPlanReviewProgressedPayload,
@@ -137,6 +140,7 @@ const decodeBoardPlansProposedPayload = Schema.decodeUnknownEffect(BoardPlansPro
 const decodeBoardPlanReviewStartedPayload = Schema.decodeUnknownEffect(
   BoardPlanReviewStartedPayload,
 );
+const decodeBoardInboxChangedPayload = Schema.decodeUnknownEffect(BoardInboxChangedPayload);
 const decodeBoardSplitApprovalChangedPayload = Schema.decodeUnknownEffect(
   BoardSplitApprovalChangedPayload,
 );
@@ -324,7 +328,29 @@ function upsertCard<M extends BoardReadModel>(model: M, card: BoardCard): M {
       ? board.cards.map((existing) => (existing.id === card.id ? card : existing))
       : [...board.cards, card]
   ).toSorted(compareBoardCards);
-  return { ...model, board: { ...board, cards } };
+  // T3o: a stage change or archive ends the card's inbox entries, as the SQL projection's
+  // `upsertCard` prunes them (T3O-158).
+  const live = card.archivedAt === null ? card.stage : null;
+  return {
+    ...model,
+    board: withBoardInbox({ ...board, cards }, card.id, live),
+  };
+}
+
+/** T3o: the inbox slice with one card's stale entries pruned, absent when empty as
+    rehydration leaves it (T3O-158). */
+function withBoardInbox(
+  board: BoardState,
+  cardId: BoardCardId,
+  liveStage: string | null,
+): BoardState {
+  if (board.inbox === undefined) return board;
+  const pruned = pruneBoardInboxForCard(board.inbox, cardId, liveStage);
+  if (pruned === board.inbox) return board;
+  const { inbox: _previous, ...rest } = board;
+  return pruned.snoozes.length === 0 && pruned.acknowledged.length === 0
+    ? rest
+    : { ...rest, inbox: pruned };
 }
 
 /**
@@ -349,13 +375,17 @@ function removeCard<M extends BoardReadModel>(model: M, cardId: BoardCardId): M 
   };
   return {
     ...model,
-    board: {
-      ...rest,
-      ...readd("stepCompletions", stepCompletions),
-      ...readd("stepStates", stepStates),
-      ...readd("plans", plans),
-      cards: board.cards.filter((card) => card.id !== cardId),
-    },
+    board: withBoardInbox(
+      {
+        ...rest,
+        ...readd("stepCompletions", stepCompletions),
+        ...readd("stepStates", stepStates),
+        ...readd("plans", plans),
+        cards: board.cards.filter((card) => card.id !== cardId),
+      },
+      cardId,
+      null,
+    ),
   };
 }
 
@@ -508,6 +538,11 @@ function checksFixShellField(state: Parameters<typeof isBoardChecksFixLive>[0]):
     spread whole or not at all: a step that is not stalled
     omits both, and their ABSENCE on this delta is what clears the card's
     chip. */
+/** T3o: the step's park stamp for a `card-stalled` delta (T3O-158); absence clears it. */
+function parkShellField(state: BoardCardStepState): { readonly parkedAt?: string } {
+  return state.parkedAt === undefined ? {} : { parkedAt: state.parkedAt };
+}
+
 function stallShellFields(state: BoardCardStepState) {
   if (state.status !== "stalled") return {};
   return {
@@ -802,6 +837,18 @@ export function projectBoardEvent<M extends BoardReadModel>(
       return decodeBoardSplitApprovalChangedPayload(event.payload).pipe(
         Effect.mapError(toBoardProjectorDecodeError(`${event.type}:payload`)),
         Effect.map((payload) => upsertCard(model, payload.card)),
+      );
+
+    // T3o: the whole inbox state rides the event (T3O-158).
+    case "board.inbox-changed":
+      return decodeBoardInboxChangedPayload(event.payload).pipe(
+        Effect.mapError(toBoardProjectorDecodeError(`${event.type}:payload`)),
+        Effect.map((payload) => {
+          const { inbox: _previous, ...rest } = model.board ?? EMPTY_BOARD_STATE;
+          const state = normalizeBoardInboxState(payload.state);
+          const empty = state.snoozes.length === 0 && state.acknowledged.length === 0;
+          return { ...model, board: empty ? rest : { ...rest, inbox: state } };
+        }),
       );
 
     case "board.plans-approved":
@@ -1186,6 +1233,14 @@ export function boardShellStreamEvent(event: BoardEvent): Option.Option<BoardShe
         stage: event.payload.stage,
       });
 
+    // T3o: the operator inbox state (T3O-158).
+    case "board.inbox-changed":
+      return Option.some({
+        kind: "inbox-changed",
+        sequence: event.sequence,
+        state: event.payload.state,
+      });
+
     case "board.stage-deleted":
       return Option.some({
         kind: "stage-removed",
@@ -1253,6 +1308,7 @@ export function boardShellStreamEvent(event: BoardEvent): Option.Option<BoardShe
         kind: "card-stalled",
         sequence: event.sequence,
         cardId: event.payload.cardId,
+        ...parkShellField(event.payload.state),
         stalled: event.payload.state.status === "stalled",
         // Recovery either put the step back to running (dot re-lights) or landed
         // it stalled (dot dark) — carry the durable flag on the same delta.
@@ -1285,6 +1341,7 @@ export function boardShellStreamEvent(event: BoardEvent): Option.Option<BoardShe
         kind: "card-stalled",
         sequence: event.sequence,
         cardId: event.payload.cardId,
+        ...parkShellField(event.payload.state),
         stalled: false,
         // A freshly-selected step is `pending` — admitted-and-running has not
         // happened yet — so the durable dot is off until `card-step-admitted`.
@@ -1311,6 +1368,7 @@ export function boardShellStreamEvent(event: BoardEvent): Option.Option<BoardShe
         kind: "card-stalled",
         sequence: event.sequence,
         cardId: event.payload.cardId,
+        ...parkShellField(event.payload.state),
         stalled: false,
         // A settled step is terminal — not running — so the durable dot goes
         // dark here (a converged loop that stops running turns stops being lit).
@@ -1380,6 +1438,7 @@ export function boardShellStreamEvent(event: BoardEvent): Option.Option<BoardShe
         kind: "card-stalled",
         sequence: event.sequence,
         cardId: event.payload.cardId,
+        ...parkShellField(event.payload.state),
         // Paused is NOT stalled: recovery has not given up, nothing failed, and
         // the chip that renders is neutral rather than the loud red one.
         stalled: false,
@@ -1407,6 +1466,7 @@ export function boardShellStreamEvent(event: BoardEvent): Option.Option<BoardShe
         kind: "card-stalled",
         sequence: event.sequence,
         cardId: event.payload.cardId,
+        ...parkShellField(event.payload.state),
         // Parked, not stalled: recovery has not given up on it, and (unlike a
         // stall) nothing released its slot.
         stalled: false,

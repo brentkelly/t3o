@@ -2926,6 +2926,46 @@ const rawBoardHandlers = {
         });
     }
   }),
+
+  // T3o (T3O-158): agents snooze, bring back or acknowledge an inbox item when a person asks.
+  board_inbox_act: Effect.fn("BoardToolkit.board_inbox_act")(function* (input) {
+    const deps = yield* boardToolDeps;
+    const board = yield* readBoardState(deps);
+    const [prefix, ref, type, stageId] = input.itemKey.split(":");
+    if (prefix !== "card" || ref === undefined || type === undefined || stageId === undefined) {
+      return yield* new BoardToolError({
+        code: "invalid-input",
+        message:
+          "itemKey must be a card item key, card:<cardId>:<type>:<stageId>. Plain threads are triaged in their own thread.",
+      });
+    }
+    const card = yield* findCardByKeyOrId(board, ref);
+    const itemKey = `card:${card.id}:${type}:${stageId}`;
+    const createdAt = yield* nowIso;
+    const commandId = yield* mintCommandId;
+    if (input.action === "snooze") {
+      if (input.until === undefined || Number.isNaN(Date.parse(input.until))) {
+        return yield* new BoardToolError({
+          code: "invalid-input",
+          message: "snooze needs `until`, an ISO date-time in the future.",
+        });
+      }
+      const until = DateTime.formatIso(DateTime.makeUnsafe(Date.parse(input.until)));
+      yield* dispatch(deps, { type: "board.inbox.snooze", commandId, itemKey, until, createdAt });
+      return { itemKey, key: card.key, action: input.action, until };
+    }
+    if (input.action === "unsnooze") {
+      yield* dispatch(deps, { type: "board.inbox.unsnooze", commandId, itemKey, createdAt });
+      return { itemKey, key: card.key, action: input.action };
+    }
+    yield* dispatch(deps, {
+      type: "board.inbox.acknowledge",
+      commandId,
+      itemKeys: [itemKey],
+      createdAt,
+    });
+    return { itemKey, key: card.key, action: input.action };
+  }),
 } satisfies Parameters<typeof BoardToolkit.toLayer>[0];
 
 /** Why `board_restart_ci` was refused; each names what to do instead (T3O-155). */
@@ -3332,5 +3372,8 @@ export const BoardToolkitHandlersLive = McpToolAccess.toLayer(BoardToolkit, {
   ),
   board_restart_ci: McpToolAccess.writesWithCapability(
     relayable("board_restart_ci", boardHandlers.board_restart_ci),
+  ),
+  board_inbox_act: McpToolAccess.writesWithCapability(
+    relayable("board_inbox_act", boardHandlers.board_inbox_act),
   ),
 });

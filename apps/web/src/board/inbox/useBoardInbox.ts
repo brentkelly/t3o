@@ -1,0 +1,168 @@
+/**
+ * T3o: the operator inbox as the web app reads it. The derivation lives in an atom so a shell push
+ * that changes no item notifies nobody: the mode tab's count and the page re-render only when an
+ * item, the Working list or the inbox state changes. The clock pass runs in the hook, on a timer
+ * set to the next instant its answer changes.
+ */
+import { useAtomValue } from "@effect/atom-react";
+import { boardCardLinkedThreadIds } from "@t3tools/client-runtime/state/shell";
+import {
+  boardInboxClockPass,
+  type BoardInboxClockResult,
+  type BoardInboxItem,
+  type BoardInboxShell,
+  type BoardStageDefinition,
+  type EnvironmentId,
+  type ThreadId,
+} from "@t3tools/contracts";
+import { Atom } from "effect/reactivity";
+import { useEffect, useState } from "react";
+
+import { boardEnvironment } from "../../state/board";
+import { useConnectedEnvironmentIds } from "../../state/environments";
+import { serverEnvironment } from "../../state/server";
+import { environmentThreadShells, olderSettledThreads } from "../../state/threads";
+import { createBoardCardObserver } from "../boardCardObservations";
+import { useBoardEnvironment } from "../useBoardEnvironmentId";
+import {
+  createBoardInboxDeriver,
+  type BoardInboxDerived,
+  type BoardInboxEnvironmentThreads,
+} from "./boardInboxModel";
+
+export interface BoardInboxSnapshot extends BoardInboxDerived {
+  readonly boardEnvironmentId: EnvironmentId;
+  readonly inbox: BoardInboxShell | null;
+  readonly stages: ReadonlyArray<BoardStageDefinition>;
+}
+
+/** Keyed by `[boardEnvironmentId, ...connected environment ids]`. */
+const boardInboxAtom = Atom.family((key: string) => {
+  const [boardEnvironmentId, ...environmentIds] = JSON.parse(key) as Array<EnvironmentId>;
+  const observe = createBoardCardObserver();
+  const derive = createBoardInboxDeriver();
+  let previous: BoardInboxSnapshot | null = null;
+  let previousEnvironments: ReadonlyArray<BoardInboxEnvironmentThreads> = [];
+  let linkedFor: { cards: unknown; links: unknown; ids: ReadonlySet<ThreadId> } | null = null;
+  return Atom.make((get): BoardInboxSnapshot | null => {
+    const environmentId = boardEnvironmentId as EnvironmentId;
+    const board = get(boardEnvironment.boardAtom(environmentId));
+    if (board === null) return null;
+    const cardThreads = get(boardEnvironment.cardThreadShellsAtom(environmentId));
+    const { stages, observations } = observe({
+      cards: board.cards,
+      threadOf: (threadId) => cardThreads.get(threadId),
+      stageList: get(boardEnvironment.stageListAtom(environmentId)),
+      projectStageConfigs: get(boardEnvironment.projectStageConfigsAtom(environmentId)),
+      serverSettings: get(serverEnvironment.settingsValueAtom(environmentId)),
+      workers: get(boardEnvironment.workersAtom(environmentId)),
+    });
+    if (linkedFor?.cards !== board.cards || linkedFor.links !== board.cardThreads) {
+      linkedFor = {
+        cards: board.cards,
+        links: board.cardThreads,
+        ids: boardCardLinkedThreadIds(board.cards, board.cardThreads),
+      };
+    }
+    const linked = linkedFor.ids;
+    const environments = environmentIds.map((id): BoardInboxEnvironmentThreads => {
+      const threads = get(environmentThreadShells.environmentThreadsAtom(id));
+      const named = get(olderSettledThreads.olderSettledAtom(id, true))?.boardCardThreadIds;
+      const prior = previousEnvironments.find((entry) => entry.environmentId === id);
+      // The board's own links always count; until a server names its card threads, only
+      // pending requests show from it.
+      const cardThreadIdsComplete = named != null;
+      const known = named ?? EMPTY_IDS;
+      const cardThreadIds =
+        prior !== undefined && sameUnion(prior.cardThreadIds, known, linked)
+          ? prior.cardThreadIds
+          : new Set<string>([...known, ...linked]);
+      return prior?.threads === threads &&
+        prior.cardThreadIds === cardThreadIds &&
+        prior.cardThreadIdsComplete === cardThreadIdsComplete
+        ? prior
+        : { environmentId: id, threads, cardThreadIds, cardThreadIdsComplete };
+    });
+    previousEnvironments = environments;
+    const inbox = get(boardEnvironment.inboxAtom(environmentId));
+    const derived = derive({ observations, stages, inbox, environments });
+    if (
+      previous !== null &&
+      previous.ranked === derived.ranked &&
+      previous.working === derived.working &&
+      previous.olderThreadCount === derived.olderThreadCount &&
+      previous.inbox === inbox &&
+      previous.stages === stages
+    ) {
+      return previous;
+    }
+    previous = { ...derived, boardEnvironmentId: environmentId, inbox, stages };
+    return previous;
+  }).pipe(Atom.withLabel(`t3o-board-inbox:${key}`));
+});
+
+const EMPTY_IDS: ReadonlySet<string> = new Set();
+
+function sameUnion(
+  prior: ReadonlySet<string>,
+  named: ReadonlySet<string>,
+  linked: ReadonlySet<string>,
+): boolean {
+  let size = named.size;
+  for (const id of named) if (!prior.has(id)) return false;
+  for (const id of linked) {
+    if (!prior.has(id)) return false;
+    if (!named.has(id)) size += 1;
+  }
+  return prior.size === size;
+}
+
+const noInboxAtom = Atom.make((): BoardInboxSnapshot | null => null).pipe(
+  Atom.withLabel("t3o-board-inbox:none"),
+);
+
+export interface BoardInboxView extends BoardInboxSnapshot {
+  readonly clock: BoardInboxClockResult<BoardInboxItem>;
+  readonly now: number;
+}
+
+const DISPLAY_TICK_MS = 60_000;
+
+/**
+ * The inbox for the board this device shows, with snoozes and the settle grace applied.
+ * `displayTick` also refreshes `now` once a minute, for surfaces that show wait labels.
+ */
+export function useBoardInbox(options?: { readonly displayTick?: boolean }): BoardInboxView | null {
+  const displayTick = options?.displayTick === true;
+  const board = useBoardEnvironment();
+  const connected = useConnectedEnvironmentIds();
+  const boardEnvironmentId = board.kind === "ready" ? board.environmentId : null;
+  const snapshot = useAtomValue(
+    boardEnvironmentId === null
+      ? noInboxAtom
+      : boardInboxAtom(JSON.stringify([boardEnvironmentId, ...[...connected].sort()])),
+  );
+  const [now, setNow] = useState(() => Date.now());
+  const clock =
+    snapshot === null
+      ? null
+      : boardInboxClockPass(snapshot.ranked, {
+          now,
+          cardSnoozes: snapshot.inbox?.snoozes ?? [],
+        });
+  const nextBoundary = clock?.nextBoundary ?? null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a timer: re-runs the clock pass when a snooze ends or a settle grace runs out
+  useEffect(() => {
+    if (nextBoundary === null) return;
+    const timer = setTimeout(() => setNow(Date.now()), Math.max(0, nextBoundary - Date.now()) + 1);
+    return () => clearTimeout(timer);
+  }, [nextBoundary]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a timer: wait and quiet labels refresh once a minute
+  useEffect(() => {
+    if (!displayTick) return;
+    const timer = setInterval(() => setNow(Date.now()), DISPLAY_TICK_MS);
+    return () => clearInterval(timer);
+  }, [displayTick]);
+  if (snapshot === null || clock === null) return null;
+  return { ...snapshot, clock, now };
+}

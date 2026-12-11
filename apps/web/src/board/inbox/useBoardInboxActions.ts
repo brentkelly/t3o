@@ -1,0 +1,259 @@
+/**
+ * T3o: the inbox's triage actions. Card items go through the board's inbox commands and the
+ * card's own recovery; plain threads go through the thread actions the sidebar uses, so their
+ * undo (unsettle, wake, unarchive) is the sidebar's. Card snooze and acknowledge undo through the
+ * same notice store, for longer.
+ */
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
+import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
+import { useAtomValue } from "@effect/atom-react";
+import { boardNextStageId, type BoardStageId, type ProjectId } from "@t3tools/contracts";
+import type {
+  BoardInboxCardItem,
+  BoardInboxItem,
+  BoardInboxThreadItem,
+  EnvironmentId,
+  OrchestrationV2ThreadShell,
+  ProviderApprovalDecision,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts";
+
+import { boardInboxRetryAction } from "./boardInboxPresentation";
+import { showThreadUndoNotice } from "../../hooks/showThreadUndoNotice";
+import { useThreadActions } from "../../hooks/useThreadActions";
+import { newMessageId } from "../../lib/utils";
+import { boardEnvironment } from "../../state/board";
+import { threadEnvironment } from "../../state/threads";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { describeBoardCommandFailure } from "../boardCommandFeedback";
+import { boardToast } from "../boardToast";
+
+const INBOX_UNDO_MS = 8_000;
+
+const isoOf = (ms: number) => new Date(ms).toISOString();
+
+export type BoardInboxThreadModes = Pick<
+  OrchestrationV2ThreadShell,
+  "runtimeMode" | "interactionMode"
+>;
+
+export function useBoardInboxActions(boardEnvironmentId: EnvironmentId) {
+  const snoozeCard = useAtomCommand(boardEnvironment.snoozeInboxItem, { reportFailure: false });
+  const unsnoozeCard = useAtomCommand(boardEnvironment.unsnoozeInboxItem, {
+    reportFailure: false,
+  });
+  const acknowledgeCards = useAtomCommand(boardEnvironment.acknowledgeInboxItems, {
+    reportFailure: false,
+  });
+  const unacknowledgeCards = useAtomCommand(boardEnvironment.unacknowledgeInboxItems, {
+    reportFailure: false,
+  });
+  const requeueStep = useAtomCommand(boardEnvironment.requeueStep, { reportFailure: false });
+  const retryCi = useAtomCommand(boardEnvironment.retryCi, { reportFailure: false });
+  const startStageThread = useAtomCommand(boardEnvironment.startStageThread, {
+    reportFailure: false,
+  });
+  const mergeCard = useAtomCommand(boardEnvironment.mergeCardPullRequest, {
+    reportFailure: false,
+  });
+  const respondToApproval = useAtomCommand(threadEnvironment.respondToApproval, {
+    reportFailure: false,
+  });
+  const respondToUserInput = useAtomCommand(threadEnvironment.respondToUserInput, {
+    reportFailure: false,
+  });
+  const approvePlans = useAtomCommand(boardEnvironment.approvePlans, { reportFailure: false });
+  const moveCard = useAtomCommand(boardEnvironment.moveCard, { reportFailure: false });
+  const stageList = useAtomValue(boardEnvironment.stageListAtom(boardEnvironmentId));
+  const projectStageConfigs = useAtomValue(
+    boardEnvironment.projectStageConfigsAtom(boardEnvironmentId),
+  );
+  const startTurn = useAtomCommand(threadEnvironment.startTurn, { reportFailure: false });
+  const threadActions = useThreadActions();
+
+  const report = (title: string) => (result: { readonly _tag: string }) => {
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result as never)) {
+      boardToast({ title, description: describeBoardCommandFailure(result), tone: "error" });
+      return false;
+    }
+    return result._tag === "Success";
+  };
+
+  const threadRef = (item: BoardInboxThreadItem) =>
+    scopeThreadRef(item.environmentId as EnvironmentId, item.threadId as ThreadId);
+
+  const snooze = async (item: BoardInboxItem, until: number): Promise<boolean> => {
+    if (item.kind === "thread") {
+      return report("The thread was not snoozed")(
+        await threadActions.snoozeThread(threadRef(item), isoOf(until)),
+      );
+    }
+    const ok = report("The item was not snoozed")(
+      await snoozeCard({
+        environmentId: boardEnvironmentId,
+        input: { itemKey: item.key, until: isoOf(until) },
+      }),
+    );
+    if (!ok) return false;
+    showThreadUndoNotice({
+      action: "Snoozed",
+      claim: ThreadUndo.begin("inbox-snooze", item.key),
+      undo: () => unsnoozeCard({ environmentId: boardEnvironmentId, input: { itemKey: item.key } }),
+      failureTitle: "The snooze was not undone",
+      inbox: {
+        summary: `Snoozed ${item.cardKey}`,
+        undone: `${item.cardKey} is back in the inbox`,
+        expiresMs: INBOX_UNDO_MS,
+      },
+    });
+    return true;
+  };
+
+  const unsnooze = async (item: BoardInboxItem): Promise<boolean> => {
+    if (item.kind === "thread") {
+      return report("The thread was not woken")(
+        await threadActions.unsnoozeThread(threadRef(item)),
+      );
+    }
+    return report("The item was not brought back")(
+      await unsnoozeCard({ environmentId: boardEnvironmentId, input: { itemKey: item.key } }),
+    );
+  };
+
+  /** Acknowledges Info items: cards through the board, plain threads by settling them. */
+  const acknowledge = async (items: ReadonlyArray<BoardInboxItem>): Promise<boolean> => {
+    const cardKeys = items.flatMap((item) =>
+      item.kind === "card" && item.type === "info" ? [item.key] : [],
+    );
+    const settled = Promise.all(
+      items.flatMap((item) =>
+        item.kind === "thread"
+          ? [threadActions.settleThread(threadRef(item)).then(report("The thread was not settled"))]
+          : [],
+      ),
+    ).then((results) => results.every(Boolean));
+    if (cardKeys.length === 0) return settled;
+    const ok = report("Not acknowledged")(
+      await acknowledgeCards({ environmentId: boardEnvironmentId, input: { itemKeys: cardKeys } }),
+    );
+    if (!ok) {
+      await settled;
+      return false;
+    }
+    const only = items.find((item) => item.key === cardKeys[0]);
+    const summary =
+      cardKeys.length === 1 && only?.kind === "card"
+        ? `Acknowledged ${only.cardKey}`
+        : `Acknowledged ${cardKeys.length} items`;
+    showThreadUndoNotice({
+      action: "Settled",
+      claim: ThreadUndo.begin("inbox-acknowledge", cardKeys.join(",")),
+      undo: () =>
+        unacknowledgeCards({ environmentId: boardEnvironmentId, input: { itemKeys: cardKeys } }),
+      failureTitle: "The acknowledgement was not undone",
+      inbox: { summary, undone: "Back in the inbox", expiresMs: INBOX_UNDO_MS },
+    });
+    return settled;
+  };
+
+  /** Archives a plain thread; never deletes. Its undo is unarchive. */
+  const eliminateThread = async (item: BoardInboxThreadItem): Promise<boolean> =>
+    report("The thread was not archived")(await threadActions.archiveThread(threadRef(item)));
+
+  const retry = async (item: BoardInboxCardItem): Promise<boolean> => {
+    const action = boardInboxRetryAction(item);
+    if (action === null) return false;
+    const input = { environmentId: boardEnvironmentId, input: { cardId: item.cardId } };
+    if (action === "retry-ci") return report("CI could not be retried")(await retryCi(input));
+    if (action === "restart-stage") {
+      return report("The stage could not be restarted")(await startStageThread(input));
+    }
+    return report("The step could not be continued")(await requeueStep(input));
+  };
+
+  const merge = async (item: BoardInboxCardItem): Promise<boolean> =>
+    report("The pull request was not merged")(
+      await mergeCard({ environmentId: boardEnvironmentId, input: { cardId: item.cardId } }),
+    );
+
+  /** The split gate's approve, with the card's own split recommendation for the group. */
+  const approveSplit = async (item: BoardInboxCardItem): Promise<boolean> =>
+    report("The split was not approved")(
+      await approvePlans({ environmentId: boardEnvironmentId, input: { cardId: item.cardId } }),
+    );
+
+  /** Signs off a plan the way a person does on the board: the card moves to the next stage. */
+  const signOffPlan = async (item: BoardInboxCardItem): Promise<boolean> => {
+    const toStage = boardNextStageId(
+      { stages: stageList, projectStageConfigs, cards: [] },
+      item.stageId as BoardStageId,
+      item.projectId as ProjectId,
+    );
+    if (toStage === null) return false;
+    return report("The plan was not signed off")(
+      await moveCard({
+        environmentId: boardEnvironmentId,
+        input: { cardId: item.cardId, toStage },
+      }),
+    );
+  };
+
+  const answerApproval = async (
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+    requestId: RuntimeRequestId,
+    decision: ProviderApprovalDecision,
+  ) =>
+    report("The approval was not sent")(
+      await respondToApproval({ environmentId, input: { threadId, requestId, decision } }),
+    );
+
+  const answerQuestion = async (
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+    requestId: RuntimeRequestId,
+    answers: Record<string, string | ReadonlyArray<string>>,
+  ) =>
+    report("The answer was not sent")(
+      await respondToUserInput({
+        environmentId,
+        input: { threadId, requestId, answers: answers as Record<string, string> },
+      }),
+    );
+
+  /** Sends a turn to a thread: Send instruction, and a reply to a question asked in prose. */
+  const sendInstruction = async (
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+    text: string,
+    modes: BoardInboxThreadModes,
+  ) =>
+    report("The instruction was not sent")(
+      await startTurn({
+        environmentId,
+        input: {
+          threadId,
+          message: { messageId: newMessageId(), role: "user", text, attachments: [] },
+          runtimeMode: modes.runtimeMode,
+          interactionMode: modes.interactionMode,
+          createdAt: new Date().toISOString(),
+        },
+      }),
+    );
+
+  return {
+    snooze,
+    unsnooze,
+    acknowledge,
+    eliminateThread,
+    retry,
+    merge,
+    approveSplit,
+    signOffPlan,
+    answerApproval,
+    answerQuestion,
+    sendInstruction,
+  };
+}

@@ -112,6 +112,7 @@ import {
 // T3o: measured actuals (T3O-87).
 import { listCardActualsRows } from "./actuals/boardActualsStore.ts";
 import { makeBoardEventStore } from "./boardEventStore.ts";
+import { boardInboxShellFromRows, makeBoardInboxQueries } from "./boardInboxStore.ts";
 import { boardCardDependentRefs } from "./cardDetailRelations.ts";
 import {
   boardCardFromCreatedPayload,
@@ -547,6 +548,8 @@ const BoardCardStepStateDbRow = Schema.Struct({
   stageEnteredAt: Schema.NullOr(IsoDateTime),
   autoAnswers: Schema.NullOr(Schema.Int),
   autoAnsweredAt: Schema.NullOr(IsoDateTime),
+  // T3o: NULL before migration 088 and while the step is not parked (T3O-158).
+  parkedAt: Schema.NullOr(IsoDateTime),
   humanInLoop: Schema.Int,
   maxAttempts: BoardCardStepState.fields.maxAttempts,
   timeoutMs: BoardCardStepState.fields.timeoutMs,
@@ -638,6 +641,8 @@ function rowToBoardPlanWithBody(row: BoardPlanDbRow): BoardPlanWithBody {
  */
 const BoardCardShellDbRow = Schema.Struct({
   cardId: BoardCard.fields.id,
+  // T3o: the inbox's wait anchor (T3O-158).
+  stageEnteredAt: Schema.NullOr(IsoDateTime),
   key: BoardCard.fields.key,
   projectId: BoardCard.fields.projectId,
   stage: BoardCard.fields.stage,
@@ -1297,6 +1302,7 @@ function makeBoardCardQueries(sql: SqlClient.SqlClient) {
         parent_card_id AS "parentCardId",
         scheduled_start_at AS "scheduledStartAt",
         priority,
+        stage_entered_at AS "stageEnteredAt",
         auto_plan_setting AS "autoPlanSetting",
         auto_sign_off_setting AS "autoSignOffSetting",
         auto_build_setting AS "autoBuildSetting",
@@ -1411,6 +1417,7 @@ function makeBoardCardQueries(sql: SqlClient.SqlClient) {
         parent_card_id AS "parentCardId",
         scheduled_start_at AS "scheduledStartAt",
         priority,
+        stage_entered_at AS "stageEnteredAt",
         auto_plan_setting AS "autoPlanSetting",
         auto_sign_off_setting AS "autoSignOffSetting",
         auto_build_setting AS "autoBuildSetting",
@@ -2372,7 +2379,7 @@ function makeBoardCardQueries(sql: SqlClient.SqlClient) {
         last_error, awaiting_reason, human_turn_at, stalled_reason, retry_at,
         plan_review_started_at, plan_review_rounds, plan_review_round, plan_review_done_at,
         plan_review_awaiting_start, plan_review_policy_sent, reopened_at, reopened_prompt_at,
-        stage_entered_at, auto_answers, auto_answered_at, human_in_loop, max_attempts, timeout_ms, thread_id, status, slot_held, force_start,
+        stage_entered_at, auto_answers, auto_answered_at, parked_at, human_in_loop, max_attempts, timeout_ms, thread_id, status, slot_held, force_start,
         queued_by, queued_detail, started_at, updated_at
       )
       VALUES (
@@ -2384,7 +2391,7 @@ function makeBoardCardQueries(sql: SqlClient.SqlClient) {
         ${row.planReviewStartedAt}, ${row.planReviewRounds}, ${row.planReviewRound},
         ${row.planReviewDoneAt}, ${row.planReviewAwaitingStart}, ${row.planReviewPolicySent},
         ${row.reopenedAt}, ${row.reopenedPromptAt}, ${row.stageEnteredAt},
-        ${row.autoAnswers}, ${row.autoAnsweredAt},
+        ${row.autoAnswers}, ${row.autoAnsweredAt}, ${row.parkedAt},
         ${row.humanInLoop}, ${row.maxAttempts},
         ${row.timeoutMs}, ${row.threadId}, ${row.status}, ${row.slotHeld}, ${row.forceStart},
         ${row.queuedBy}, ${row.queuedDetail}, ${row.startedAt}, ${row.updatedAt}
@@ -2421,6 +2428,7 @@ function makeBoardCardQueries(sql: SqlClient.SqlClient) {
         stage_entered_at = excluded.stage_entered_at,
         auto_answers = excluded.auto_answers,
         auto_answered_at = excluded.auto_answered_at,
+        parked_at = excluded.parked_at,
         human_in_loop = excluded.human_in_loop,
         max_attempts = excluded.max_attempts,
         timeout_ms = excluded.timeout_ms,
@@ -2471,6 +2479,7 @@ function makeBoardCardQueries(sql: SqlClient.SqlClient) {
         stage_entered_at AS "stageEnteredAt",
         auto_answers AS "autoAnswers",
         auto_answered_at AS "autoAnsweredAt",
+        parked_at AS "parkedAt",
         human_in_loop AS "humanInLoop",
         max_attempts AS "maxAttempts",
         timeout_ms AS "timeoutMs",
@@ -2877,6 +2886,8 @@ function makeBoardCardQueries(sql: SqlClient.SqlClient) {
   });
 
   return {
+    // T3o: the operator inbox state (T3O-158).
+    inbox: makeBoardInboxQueries(sql),
     // T3o: the usage summaries and rows (T3O-77) live in their own store.
     listBoardCardUsageSummaries: () => allCardUsageSummaries(sql),
     listBoardCardUsageRows: (cardId: BoardCardId) => listCardUsageRows(sql, cardId),
@@ -2980,9 +2991,13 @@ export function makeBoardSqlProjector(sql: SqlClient.SqlClient): BoardSqlProject
   const queries = makeBoardCardQueries(sql);
 
   const upsertCard = (card: BoardCard) =>
-    queries
-      .upsertBoardCardRow(boardCardToRow(card))
-      .pipe(Effect.mapError(toPersistenceSqlError("BoardCardsProjection.upsert:query")));
+    queries.upsertBoardCardRow(boardCardToRow(card)).pipe(
+      // T3o: a stage change or archive ends the card's inbox snoozes (T3O-158).
+      Effect.andThen(
+        queries.inbox.pruneForCard(card.id, card.archivedAt === null ? card.stage : null),
+      ),
+      Effect.mapError(toPersistenceSqlError("BoardCardsProjection.upsert:query")),
+    );
 
   // Untraced: the card writers below (through replacePlans) run per projected event.
   /**
@@ -3009,6 +3024,7 @@ export function makeBoardSqlProjector(sql: SqlClient.SqlClient): BoardSqlProject
       yield* queries.deleteBoardCardDecisionsForCard(card.id);
       yield* queries.deleteBoardCiPassesForCard(card.id);
       yield* queries.deleteBoardCardUsageForCard(card.id);
+      yield* queries.inbox.pruneForCard(card.id, null);
     },
     Effect.mapError(toPersistenceSqlError("BoardCardsProjection.purge:query")),
   );
@@ -3259,6 +3275,7 @@ export function makeBoardSqlProjector(sql: SqlClient.SqlClient): BoardSqlProject
         stageEnteredAt: state.stageEnteredAt ?? null,
         autoAnswers: state.autoAnswers ?? null,
         autoAnsweredAt: state.autoAnsweredAt ?? null,
+        parkedAt: state.parkedAt ?? null,
         humanInLoop: state.humanInLoop ? 1 : 0,
         maxAttempts: state.maxAttempts,
         timeoutMs: state.timeoutMs,
@@ -3849,6 +3866,13 @@ export function makeBoardSqlProjector(sql: SqlClient.SqlClient): BoardSqlProject
         });
         return;
 
+      // T3o: inbox snoozes and acknowledgements (T3O-158).
+      case "board.inbox-changed":
+        yield* queries.inbox
+          .replaceState(event.payload.state)
+          .pipe(Effect.mapError(toPersistenceSqlError("BoardCardsProjection.inbox:write")));
+        return;
+
       // T3o: a deferred split approval, on the rail (T3O-105).
       case "board.split-approval-changed":
         yield* upsertCard(event.payload.card);
@@ -4159,6 +4183,7 @@ function loadBoardState(
     queries.listBoardWorkerRows(),
     queries.findBoardDefaultWorkerRow(),
     queries.listBoardProjectStageConfigRows(),
+    queries.inbox.listRows(),
   ]).pipe(
     Effect.map(
       ([
@@ -4175,7 +4200,9 @@ function loadBoardState(
         workerRows,
         defaultWorkerRow,
         projectStageConfigRows,
+        inboxRows,
       ]) => {
+        const { snoozes, acknowledged } = boardInboxShellFromRows(inboxRows);
         // Canonical ordering comes from the shared JS comparators — the same
         // ones the replay path uses — never from SQL collation.
         const labels = labelRows
@@ -4292,6 +4319,7 @@ function loadBoardState(
             ...(row.stageEnteredAt === null ? {} : { stageEnteredAt: row.stageEnteredAt }),
             ...(row.autoAnswers === null ? {} : { autoAnswers: row.autoAnswers }),
             ...(row.autoAnsweredAt === null ? {} : { autoAnsweredAt: row.autoAnsweredAt }),
+            ...(row.parkedAt === null ? {} : { parkedAt: row.parkedAt }),
             humanInLoop: row.humanInLoop !== 0,
             maxAttempts: row.maxAttempts,
             timeoutMs: row.timeoutMs,
@@ -4350,6 +4378,10 @@ function loadBoardState(
           nextCardNumberByProject: Object.fromEntries(
             counterRows.map((row) => [row.projectId, row.maxCardNumber + 1]),
           ),
+          // T3o: absent when empty, as the fold leaves it (T3O-158).
+          ...(snoozes.length > 0 || acknowledged.length > 0
+            ? { inbox: { snoozes, acknowledged } }
+            : {}),
         };
       },
     ),
@@ -4423,7 +4455,9 @@ function boardShellCards(
       >();
       const conflictFixByCard = new Set<BoardCardId>();
       const checksFixByCard = new Set<BoardCardId>();
+      const parkedAtByCard = new Map<BoardCardId, string>();
       for (const row of stepStateRows) {
+        if (row.parkedAt !== null) parkedAtByCard.set(row.cardId, row.parkedAt);
         if (row.status === "queued") queuedByCard.add(row.cardId);
         // Which limit holds it, the same field `card-queued` carries.
         if (row.status === "queued" && row.queuedBy !== null) {
@@ -4532,6 +4566,8 @@ function boardShellCards(
           ...stallByCard.get(row.cardId),
           stepConflictFix: conflictFixByCard.has(row.cardId),
           stepChecksFix: checksFixByCard.has(row.cardId),
+          parkedAt: parkedAtByCard.get(row.cardId) ?? null,
+          stageEnteredAt: row.stageEnteredAt,
           usage: usageByCard.get(row.cardId) ?? null,
         });
       });
@@ -4731,12 +4767,15 @@ const loadBoardShellSnapshot: (
   latestSequence: Effect.Effect<number, ProjectionRepositoryError>,
 ) {
   const snapshotSequence = yield* latestSequence;
-  const [cards, labels, stages, cardThreads, projectStageConfigs] = yield* Effect.all([
+  const [cards, labels, stages, cardThreads, projectStageConfigs, inboxRows] = yield* Effect.all([
     boardShellCards(queries),
     boardShellLabels(queries),
     boardShellStages(queries),
     boardShellCardThreads(queries),
     boardShellProjectStageConfigs(queries),
+    queries.inbox
+      .listRows()
+      .pipe(Effect.mapError(toPersistenceSqlError("BoardCardsProjection.inbox:query"))),
   ]);
   return {
     snapshotSequence,
@@ -4745,6 +4784,8 @@ const loadBoardShellSnapshot: (
     stages,
     cardThreads,
     ...(projectStageConfigs === null ? {} : { projectStageConfigs }),
+    // T3o: the operator inbox's epoch and state (T3O-158).
+    inbox: boardInboxShellFromRows(inboxRows),
   };
 });
 

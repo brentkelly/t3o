@@ -95,6 +95,9 @@ import {
   type BoardCardGroup,
   isBoardStageAtOrAfterBuild,
   isBoardParkedStepStatus,
+  withBoardStepParkStamp,
+  decideBoardInboxCommand,
+  parseBoardInboxCardItemKey,
   isBoardTerminalStepStatus,
   isEmptyBoardCardReviewOverrides,
   EMPTY_BOARD_CARD_REVIEW_OVERRIDES,
@@ -194,11 +197,22 @@ function isBoardProjectCommand(command: BoardCommand): command is BoardProjectCo
   return command.type.startsWith("board.project.");
 }
 
+/** T3o: inbox commands name items, not a card (T3O-158). They aggregate on the first
+    item's card. Keyed on the `board.inbox.` prefix. */
+type BoardInboxCommand = Extract<BoardCommand, { type: `board.inbox.${string}` }>;
+function isBoardInboxCommand(command: BoardCommand): command is BoardInboxCommand {
+  return command.type.startsWith("board.inbox.");
+}
+
 /** Card-aggregate commands — every board command except the label, stage,
-    worker and project ones; the only commands that carry a `cardId`. */
+    worker, project and inbox ones; the only commands that carry a `cardId`. */
 type BoardCardCommand = Exclude<
   BoardCommand,
-  BoardLabelCommand | BoardStageCommand | BoardWorkerCommand | BoardProjectCommand
+  | BoardLabelCommand
+  | BoardStageCommand
+  | BoardWorkerCommand
+  | BoardProjectCommand
+  | BoardInboxCommand
 >;
 
 // Distributive so the planned event stays a discriminated union — a plain
@@ -243,6 +257,13 @@ export function boardCommandAggregateRef(command: BoardCommand): {
   }
   if (isBoardStageCommand(command)) {
     return { aggregateKind: "stage", aggregateId: command.stageId };
+  }
+  if (isBoardInboxCommand(command)) {
+    const itemKey = "itemKey" in command ? command.itemKey : (command.itemKeys[0] ?? "");
+    return {
+      aggregateKind: "card",
+      aggregateId: parseBoardInboxCardItemKey(itemKey)?.cardId ?? BoardCardId.make("inbox"),
+    };
   }
   return { aggregateKind: "card", aggregateId: command.cardId };
 }
@@ -857,8 +878,10 @@ function reopenedPlanStep(
   at: string,
   slotHeld = false,
 ): BoardCardStepState {
+  // Running again: the last settle's park stamp must not ride along (`withBoardStepParkStamp`).
+  const { parkedAt: _parkedAt, ...rest } = state;
   return {
-    ...state,
+    ...rest,
     status: "running",
     stallCount: 0,
     lastError: null,
@@ -4636,6 +4659,24 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
       });
     }
 
+    // T3o: operator inbox snoozes and acknowledgements (T3O-158).
+    case "board.inbox.snooze":
+    case "board.inbox.unsnooze":
+    case "board.inbox.acknowledge":
+    case "board.inbox.unacknowledge": {
+      const decided = decideBoardInboxCommand(board, command);
+      if ("error" in decided) return yield* invariant(command, decided.error);
+      return {
+        ...(yield* makeBoardEventBase({
+          cardId: decided.cardId,
+          occurredAt: command.createdAt,
+          commandId: command.commandId,
+        })),
+        type: "board.inbox-changed",
+        payload: { state: decided.state },
+      };
+    }
+
     case "board.split.cancel-approval":
     case "board.split.record-approval-refused": {
       const card = yield* requireActiveBoardCard({ board, command });
@@ -6198,7 +6239,10 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
           commandId: command.commandId,
         })),
         type: "board.card-step-awaiting-input",
-        payload: { cardId: command.cardId, state },
+        payload: {
+          cardId: command.cardId,
+          state: withBoardStepParkStamp(current, state, command.createdAt),
+        },
       };
     }
 
@@ -6300,7 +6344,10 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
           commandId: command.commandId,
         })),
         type: "board.card-step-recovered",
-        payload: { cardId: command.cardId, state },
+        payload: {
+          cardId: command.cardId,
+          state: withBoardStepParkStamp(current, state, command.createdAt),
+        },
       };
     }
 
@@ -6339,7 +6386,10 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
           commandId: command.commandId,
         })),
         type: "board.card-step-paused",
-        payload: { cardId: command.cardId, state },
+        payload: {
+          cardId: command.cardId,
+          state: withBoardStepParkStamp(current, state, command.createdAt),
+        },
       };
     }
 
@@ -6382,7 +6432,10 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
           commandId: command.commandId,
         })),
         type: "board.card-step-recovered",
-        payload: { cardId: command.cardId, state },
+        payload: {
+          cardId: command.cardId,
+          state: withBoardStepParkStamp(current, state, command.createdAt),
+        },
       };
     }
 
@@ -6421,7 +6474,10 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
           commandId: command.commandId,
         })),
         type: "board.card-step-recovered",
-        payload: { cardId: command.cardId, state },
+        payload: {
+          cardId: command.cardId,
+          state: withBoardStepParkStamp(current, state, command.createdAt),
+        },
       };
     }
 
@@ -6441,12 +6497,11 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
       // never double-transitions. The first outcome wins.
       const state: BoardCardStepState = isBoardTerminalStepStatus(current.status)
         ? current
-        : {
-            ...current,
-            status: command.outcome,
-            slotHeld: false,
-            updatedAt: command.createdAt,
-          };
+        : withBoardStepParkStamp(
+            current,
+            { ...current, status: command.outcome, slotHeld: false, updatedAt: command.createdAt },
+            command.createdAt,
+          );
       const settled: PlannedBoardEvent = {
         ...(yield* makeBoardEventBase({
           cardId: command.cardId,

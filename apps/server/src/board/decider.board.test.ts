@@ -2638,6 +2638,25 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("board decider", 
           ],
           labels: [...BOARD_SEED_LABELS, tombstonedLabel],
           plans: [readyPlan, ...splitPlans, ...splitReviewPlans],
+          // T3o: an inbox snooze and acknowledgement for the undo commands (T3O-158).
+          inbox: {
+            snoozes: [
+              {
+                itemKey: "card:card-ready:stalled:ready",
+                cardId: BoardCardId.make("card-ready"),
+                stageId: BoardStageId.make("ready"),
+                until: "2026-01-02T00:00:00.000Z",
+                count: 1,
+              },
+            ],
+            acknowledged: [
+              {
+                itemKey: "card:card-ready:info:ready",
+                cardId: BoardCardId.make("card-ready"),
+                stageId: BoardStageId.make("ready"),
+              },
+            ],
+          },
           stepStates: [
             makeStepState("card-admit", "pending"),
             // force-start-step only accepts a step actually queued for a slot.
@@ -2884,6 +2903,31 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("board decider", 
           type: "board.split.approve-after-review",
           commandId: CommandId.make("cmd-split-approve-after-review"),
           cardId: BoardCardId.make("card-split-review"),
+          createdAt: NOW,
+        },
+        "board.inbox.snooze": {
+          type: "board.inbox.snooze",
+          commandId: CommandId.make("cmd-inbox-snooze"),
+          itemKey: "card:card-ready:stalled:ready",
+          until: "2026-01-03T00:00:00.000Z",
+          createdAt: NOW,
+        },
+        "board.inbox.unsnooze": {
+          type: "board.inbox.unsnooze",
+          commandId: CommandId.make("cmd-inbox-unsnooze"),
+          itemKey: "card:card-ready:stalled:ready",
+          createdAt: NOW,
+        },
+        "board.inbox.acknowledge": {
+          type: "board.inbox.acknowledge",
+          commandId: CommandId.make("cmd-inbox-acknowledge"),
+          itemKeys: ["card:card-building:info:building"],
+          createdAt: NOW,
+        },
+        "board.inbox.unacknowledge": {
+          type: "board.inbox.unacknowledge",
+          commandId: CommandId.make("cmd-inbox-unacknowledge"),
+          itemKeys: ["card:card-ready:info:ready"],
           createdAt: NOW,
         },
         "board.split.cancel-approval": {

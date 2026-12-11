@@ -1,0 +1,822 @@
+/**
+ * T3o: the operator inbox (T3O-158). Pure: what waits on a human, one item per card or
+ * thread, and how the items rank. Derivation never reads the clock; snoozes and the settle
+ * grace are applied afterwards by `boardInboxClockPass`, so a timer re-runs only that pass.
+ */
+import { DateTime } from "effect";
+
+import {
+  BOARD_ATTENTION_SETTLE_MS,
+  boardCardAttention,
+  boardCardShellPendingSplit,
+  effectiveBoardStageRole,
+  isBoardCardAwaitingPermission,
+  isBoardCardCiActive,
+  isBoardCardWorking,
+  type BoardCardId,
+  type BoardCardPriority,
+  type BoardInboxAcknowledgeCommand,
+  type BoardInboxAcknowledgement,
+  type BoardInboxSnooze,
+  type BoardInboxSnoozeCommand,
+  type BoardInboxState,
+  type BoardInboxUnacknowledgeCommand,
+  type BoardInboxUnsnoozeCommand,
+  type BoardState,
+  type BoardStageId,
+  type BoardCardShell,
+  type BoardCardStepStalledReason,
+  type BoardStageDefinition,
+  type BoardStageRole,
+} from "./board.ts";
+import { boardTextEndsWithQuestion } from "./boardStopSignal.ts";
+import { isListedThreadLineage, type OrchestrationV2ThreadShell } from "./orchestrationV2.ts";
+
+const BOARD_INBOX_ITEM_TYPES = [
+  "question",
+  "approval",
+  "plan",
+  "sign-off",
+  "failed",
+  "stalled",
+  "info",
+] as const;
+export type BoardInboxItemType = (typeof BOARD_INBOX_ITEM_TYPES)[number];
+
+/** The types that block work until a human acts; everything else is Info. */
+export const BOARD_INBOX_BLOCKING_TYPES: ReadonlySet<BoardInboxItemType> = new Set([
+  "question",
+  "approval",
+  "plan",
+  "sign-off",
+  "failed",
+  "stalled",
+]);
+
+/** Why a card item exists, finer than its type: the action table keys on it. */
+export type BoardInboxCardReason =
+  | "input"
+  | "permission"
+  | "split"
+  | "plan"
+  | "ready"
+  | "merge-gave-up"
+  | "ci-stopped"
+  | "stalled"
+  | "no-pr"
+  | "held"
+  | "stopped"
+  | "review-held"
+  | "review-stuck"
+  | "done";
+
+export interface BoardInboxCardItem {
+  readonly kind: "card";
+  /** `card:<cardId>:<type>:<stageId>`: stable, never a label. */
+  readonly key: string;
+  readonly type: BoardInboxItemType;
+  readonly reason: BoardInboxCardReason;
+  readonly cardId: BoardCardId;
+  readonly cardKey: string;
+  readonly projectId: string;
+  readonly title: string;
+  readonly stageId: string;
+  readonly priority: BoardCardPriority;
+  readonly orderKey: string;
+  /** The card's active thread, whose latest message previews the row. */
+  readonly threadId: string | null;
+  readonly prNumber: number | null;
+  /** Fallback preview when the client lacks the thread's shell. */
+  readonly detail: string;
+  /** When the wait began (`boardInboxWaitingSince`); null when unknown. */
+  readonly waitingSince: string | null;
+  /** Epoch millis before which the item is still inside the settle grace; the clock pass
+      hides it until then. Null when no grace applies. */
+  readonly settleUntil: number | null;
+}
+
+export type BoardInboxThreadReason = "request" | "question" | "completed" | "failed";
+
+export interface BoardInboxThreadItem {
+  readonly kind: "thread";
+  /** `thread:<envId>:<threadId>:<runId|requestId>`. */
+  readonly key: string;
+  readonly type: BoardInboxItemType;
+  readonly reason: BoardInboxThreadReason;
+  readonly environmentId: string;
+  readonly threadId: string;
+  readonly projectId: string;
+  readonly title: string;
+  readonly requestId: string | null;
+  readonly preview: string | null;
+  readonly waitingSince: string | null;
+  /** The thread's own snooze, epoch millis; the clock pass applies it. */
+  readonly snoozedUntil: number | null;
+}
+
+export type BoardInboxItem = BoardInboxCardItem | BoardInboxThreadItem;
+
+/** A card snooze as the clock pass reads it (`BoardInboxSnooze`). */
+export type BoardInboxCardSnooze = Pick<BoardInboxSnooze, "itemKey" | "until" | "count">;
+
+// ── Inbox state ───────────────────────────────────────────────────────────
+
+/** A card item key's parts, or null for a thread key or anything malformed. */
+export function parseBoardInboxCardItemKey(itemKey: string): {
+  readonly cardId: BoardCardId;
+  readonly type: BoardInboxItemType;
+  readonly stageId: BoardStageId;
+} | null {
+  const parts = itemKey.split(":");
+  if (parts.length !== 4 || parts[0] !== "card") return null;
+  const [, cardId, type, stageId] = parts as [string, string, string, string];
+  if (cardId === "" || stageId === "") return null;
+  if (!(BOARD_INBOX_ITEM_TYPES as ReadonlyArray<string>).includes(type)) return null;
+  return {
+    cardId: cardId as BoardCardId,
+    type: type as BoardInboxItemType,
+    stageId: stageId as BoardStageId,
+  };
+}
+
+const EMPTY_BOARD_INBOX_STATE: BoardInboxState = { snoozes: [], acknowledged: [] };
+
+const byItemKey = (a: { readonly itemKey: string }, b: { readonly itemKey: string }) =>
+  a.itemKey < b.itemKey ? -1 : a.itemKey > b.itemKey ? 1 : 0;
+
+/** Canonical order, so the fold, the projection and the client agree byte for byte. */
+export function normalizeBoardInboxState(state: BoardInboxState): BoardInboxState {
+  return {
+    // Spread-then-sort: Hermes (mobile) has no `Array#toSorted`.
+    snoozes: [...state.snoozes].sort(byItemKey),
+    acknowledged: [...state.acknowledged].sort(byItemKey),
+  };
+}
+
+const KEEP_STAGE = Symbol("keep");
+
+/** One card's entries pruned: a null stage (archived, deleted) drops them all. Returns the
+    same object when nothing changed. */
+export function pruneBoardInboxForCard(
+  state: BoardInboxState,
+  cardId: BoardCardId,
+  liveStage: string | null,
+): BoardInboxState {
+  return pruneBoardInboxState(state, (id) => (id === cardId ? liveStage : KEEP_STAGE));
+}
+
+/**
+ * Drops entries whose card left its stage, was archived or is gone. A snooze survives its
+ * item flickering within a stage; a stage change ends it. Returns the same object when
+ * nothing changed.
+ */
+function pruneBoardInboxState(
+  state: BoardInboxState,
+  liveStageOf: (cardId: BoardCardId) => string | null | typeof KEEP_STAGE,
+): BoardInboxState {
+  const keep = (entry: { readonly cardId: BoardCardId; readonly stageId: string }) => {
+    const stage = liveStageOf(entry.cardId);
+    return stage === KEEP_STAGE || stage === entry.stageId;
+  };
+  if (state.snoozes.every(keep) && state.acknowledged.every(keep)) return state;
+  return {
+    snoozes: state.snoozes.filter(keep),
+    acknowledged: state.acknowledged.filter(keep),
+  };
+}
+
+// ── Card items ──────────────────────────────────────────────────────────────
+
+/** Stalls the board ends by itself raise no item; these need a human. */
+const HUMAN_STALLS: ReadonlySet<BoardCardStepStalledReason> = new Set([
+  "gave-up",
+  "no-worktree",
+  "provider-not-on-worker",
+  "provider-disabled-for-project",
+  "worker-removed",
+]);
+
+/**
+ * A card at the merge-role stage with a pull request, nothing running and auto-merge off: a
+ * human merges it. Only meaningful once the card face shows no notice of its own.
+ */
+export function boardCardReadyForMerge(input: {
+  readonly card: Pick<BoardCardShell, "hasPr" | "threadState" | "stepRunning" | "queued" | "ci">;
+  readonly atMergeStage: boolean;
+  readonly autoMergeArmed: boolean;
+  readonly isGroup: boolean;
+  /** The card's thread is still inside `BOARD_ATTENTION_SETTLE_MS`. */
+  readonly settling: boolean;
+}): boolean {
+  const { card } = input;
+  return (
+    input.atMergeStage &&
+    card.hasPr &&
+    !input.autoMergeArmed &&
+    !input.isGroup &&
+    !isBoardCardWorking(card) &&
+    !card.stepRunning &&
+    !card.queued &&
+    !isBoardCardCiActive(card) &&
+    !input.settling
+  );
+}
+
+/**
+ * Whether a card is parked at the merge-role stage with no pull request. Uses the attention
+ * settle grace, since a card is briefly PR-less while the lookup runs; no idle timestamp
+ * fails open.
+ */
+export function boardCardNoPullRequest(input: {
+  readonly atMergeStage: boolean;
+  readonly hasPr: boolean;
+  readonly threadIdleSince?: string | null | undefined;
+  readonly now?: number | undefined;
+}): boolean {
+  if (!input.atMergeStage || input.hasPr) return false;
+  return !boardInboxSettling(input.threadIdleSince ?? null, input.now);
+}
+
+function boardInboxSettling(idleSince: string | null, now: number | undefined): boolean {
+  if (now === undefined || idleSince === null) return false;
+  const idleMs = Date.parse(idleSince);
+  return Number.isFinite(idleMs) && now - idleMs < BOARD_ATTENTION_SETTLE_MS;
+}
+
+/**
+ * When a card's wait began: the step's park stamp while it belongs to the current stage,
+ * otherwise the stage entry. The step row outlives a stage change, so a settle stamp from
+ * the previous stage must not leak into a stage with no step of its own.
+ */
+export function boardInboxWaitingSince(
+  card: Pick<BoardCardShell, "parkedAt" | "stageEnteredAt">,
+): string | null {
+  const parked = card.parkedAt ?? null;
+  const entered = card.stageEnteredAt ?? null;
+  if (parked === null) return entered;
+  if (entered === null) return parked;
+  return Date.parse(parked) >= Date.parse(entered) ? parked : entered;
+}
+
+export interface BoardCardInboxContext {
+  readonly stages: ReadonlyArray<BoardStageDefinition>;
+  /** Effective auto-merge (`boardShellAutoMergeArmedByCard`). */
+  readonly autoMergeArmed: boolean;
+  /** A group or split parent: it raises only its own gates. */
+  readonly isGroup: boolean;
+  /** When the card's active thread last finished a turn; drives the settle grace. */
+  readonly threadIdleSince: string | null;
+  /** Only Done cards that entered Done at or after this raise Info. Null: none do. */
+  readonly epoch: string | null;
+  /** Acknowledged card item keys. */
+  readonly acknowledged: ReadonlySet<string>;
+  /** C fills this: the card is the operator's focus. Tier 2 when true. */
+  readonly focus?: boolean | undefined;
+  /** C fills this: an early stall the supervisor detected, raised as Stalled. */
+  readonly stall?: { readonly since: string } | null | undefined;
+}
+
+/** The card shell plus the fields later cards add (A2's `suspension`). */
+export type BoardInboxCardInput = BoardCardShell & { readonly suspension?: unknown };
+
+/**
+ * The card's single inbox item, or null. Precedence lives here alone:
+ * Question > Approval > Plan > Sign-off > Failed > Stalled > Info.
+ */
+export function boardCardInboxItem(
+  card: BoardInboxCardInput,
+  ctx: BoardCardInboxContext,
+): BoardInboxCardItem | null {
+  if (card.archivedAt !== null) return null;
+  // A2: any suspension (and B's parks, which reuse it) raises nothing.
+  if (card.suspension != null) return null;
+  const stage = ctx.stages.find((entry) => entry.stageId === card.stage);
+  const role: BoardStageRole | null = stage === undefined ? null : effectiveBoardStageRole(stage);
+  const waitingSince = boardInboxWaitingSince(card);
+  const idleMs = ctx.threadIdleSince === null ? Number.NaN : Date.parse(ctx.threadIdleSince);
+  const graceEnd = Number.isFinite(idleMs) ? idleMs + BOARD_ATTENTION_SETTLE_MS : null;
+  const make = (
+    type: BoardInboxItemType,
+    reason: BoardInboxCardReason,
+    detail: string,
+    graced: boolean,
+  ): BoardInboxCardItem => ({
+    kind: "card",
+    key: `card:${card.cardId}:${type}:${card.stage}`,
+    type,
+    reason,
+    cardId: card.cardId,
+    cardKey: card.key,
+    projectId: card.projectId,
+    title: card.title,
+    stageId: card.stage,
+    priority: card.priority ?? "normal",
+    orderKey: card.orderKey,
+    threadId: card.activeThreadId,
+    prNumber: card.prNumber ?? null,
+    detail,
+    waitingSince,
+    settleUntil: graced ? graceEnd : null,
+  });
+
+  if (role === "done") {
+    // One Info per finished unit: a leaf outside any group, or the group parent itself.
+    if (card.parentCardId !== undefined) return null;
+    if (ctx.epoch === null || waitingSince === null) return null;
+    if (Date.parse(waitingSince) < Date.parse(ctx.epoch)) return null;
+    const item = make("info", "done", `Done: ${card.title}`, false);
+    return ctx.acknowledged.has(item.key) ? null : item;
+  }
+
+  // A parent with live children builds through them; its roll-up is their items.
+  const activeChildren =
+    card.planTotal !== undefined && card.planTotal > 0 && (card.planDone ?? 0) < card.planTotal;
+  const working = isBoardCardWorking(card);
+  const stepAwaiting = working ? null : card.stepAwaiting;
+
+  if (!activeChildren) {
+    if (card.awaitingInput || stepAwaiting === "question") {
+      return make("question", "input", "A thread on this card is waiting on your answer", false);
+    }
+    if (isBoardCardAwaitingPermission(card)) {
+      return make(
+        "approval",
+        "permission",
+        "A thread on this card is waiting for you to approve or deny a request",
+        false,
+      );
+    }
+  }
+  if (boardCardShellPendingSplit(card, ctx.stages) && card.splitApproved !== true) {
+    return make("plan", "split", "Planning proposed a split. Review and approve it", false);
+  }
+  if (activeChildren) return null;
+  const idle = !working && !card.stepRunning && !card.queued && !isBoardCardCiActive(card);
+  if (role === "plan" && card.held && idle && card.stepAwaiting == null) {
+    return make("plan", "plan", "The plan is ready for your sign-off", true);
+  }
+
+  const atMergeStage = role === "merge";
+  if (atMergeStage && card.autoMergeGaveUp === true) {
+    return make("sign-off", "merge-gave-up", "Auto-merge gave up. Merge it yourself", false);
+  }
+  if (
+    boardCardReadyForMerge({
+      card,
+      atMergeStage,
+      autoMergeArmed: ctx.autoMergeArmed,
+      isGroup: ctx.isGroup,
+      settling: false,
+    })
+  ) {
+    return make("sign-off", "ready", "Ready for merge", true);
+  }
+
+  if (card.ci?.phase === "stopped") {
+    return make(
+      "failed",
+      "ci-stopped",
+      card.ci.stopReason ?? "CI stopped: retry it, send it back, or skip it",
+      false,
+    );
+  }
+  if (card.stalled) {
+    if (!HUMAN_STALLS.has(card.stalledReason ?? "gave-up")) return null;
+    return make("failed", "stalled", "The step stalled and recovery gave up", false);
+  }
+  if (atMergeStage && idle && boardCardNoPullRequest({ atMergeStage, hasPr: card.hasPr })) {
+    return make("failed", "no-pr", "No pull request at the merge stage", true);
+  }
+
+  if (ctx.stall != null) {
+    return make("stalled", "stalled", "The step has gone quiet", false);
+  }
+  const attention = boardCardAttention({ card, stages: ctx.stages });
+  if (attention === null) return null;
+  switch (attention.reason) {
+    case "held":
+    case "stopped":
+      return make("stalled", attention.reason, attention.detail, true);
+    case "review-held":
+    case "review-stuck":
+      return make("stalled", attention.reason, attention.detail, false);
+    default:
+      return null;
+  }
+}
+
+/** Working-list membership: a queued, running or retrying step, or a dependency block. */
+export function boardCardInboxWorking(card: BoardInboxCardInput): boolean {
+  if (card.archivedAt !== null || card.suspension != null) return false;
+  return (
+    card.queued ||
+    card.stepRunning ||
+    isBoardCardWorking(card) ||
+    (card.stalled && !HUMAN_STALLS.has(card.stalledReason ?? "gave-up")) ||
+    (card.blocked && card.dependencyCount > 0)
+  );
+}
+
+// ── Thread items ────────────────────────────────────────────────────────────
+
+export type BoardInboxThreadShell = Pick<
+  OrchestrationV2ThreadShell,
+  | "id"
+  | "projectId"
+  | "title"
+  | "lineage"
+  | "delegatedFrom"
+  | "workflowRun"
+  | "archivedAt"
+  | "deletedAt"
+  | "settledOverride"
+  | "settledAt"
+  | "snoozedUntil"
+  | "snoozedAt"
+  | "status"
+  | "latestRunId"
+  | "latestRunCompletedAt"
+  | "pendingRuntimeRequest"
+  | "latestVisibleMessage"
+  | "lastVisitedAt"
+>;
+
+export interface BoardThreadInboxContext {
+  readonly environmentId: string;
+  /** Threads known to belong to cards. Always excluded, even while the set is incomplete. */
+  readonly cardThreadIds: ReadonlySet<string>;
+  /** False until the environment names its card threads: only pending requests show then. */
+  readonly cardThreadIdsComplete: boolean;
+  readonly epoch: string | null;
+}
+
+const toMs = (value: DateTime.Utc | null | undefined): number | null =>
+  value == null ? null : DateTime.toEpochMillis(value);
+const toIso = (value: DateTime.Utc | null | undefined): string | null =>
+  value == null ? null : DateTime.formatIso(value);
+
+const PREVIEW_MAX = 160;
+
+/** The first words of a message, on one line, for a row's second line. */
+function boardInboxPreview(text: string | null | undefined): string | null {
+  if (text == null) return null;
+  const flat = text.replace(/\s+/g, " ").trim();
+  if (flat === "") return null;
+  return flat.length > PREVIEW_MAX ? `${flat.slice(0, PREVIEW_MAX - 1)}…` : flat;
+}
+
+/** The thread's snooze, unless something newer than the snooze woke it (as the server reads it). */
+function effectiveSnoozedUntil(thread: BoardInboxThreadShell): number | null {
+  const until = toMs(thread.snoozedUntil);
+  if (until === null) return null;
+  const snoozedAt = toMs(thread.snoozedAt);
+  if (snoozedAt === null) return until;
+  const requestAt = toMs(thread.pendingRuntimeRequest?.createdAt);
+  const completedAt = toMs(thread.latestRunCompletedAt);
+  if (
+    (requestAt !== null && requestAt > snoozedAt) ||
+    (completedAt !== null && completedAt > snoozedAt)
+  ) {
+    return null;
+  }
+  return until;
+}
+
+/** Whether a thread is a plain thread: top level, not a card's, not delegated, live. */
+function isBoardInboxPlainThread(
+  thread: BoardInboxThreadShell,
+  cardThreadIds: ReadonlySet<string>,
+): boolean {
+  if (!isListedThreadLineage(thread.lineage)) return false;
+  if (thread.delegatedFrom != null || thread.workflowRun != null) return false;
+  if (thread.archivedAt !== null || thread.deletedAt !== null) return false;
+  if (thread.settledOverride === "settled") return false;
+  return !cardThreadIds.has(thread.id);
+}
+
+/** A plain thread's inbox item, or null. */
+export function boardThreadInboxItem(
+  thread: BoardInboxThreadShell,
+  ctx: BoardThreadInboxContext,
+): BoardInboxThreadItem | null {
+  if (!isBoardInboxPlainThread(thread, ctx.cardThreadIds)) return null;
+  const base = {
+    kind: "thread" as const,
+    environmentId: ctx.environmentId,
+    threadId: thread.id,
+    projectId: thread.projectId,
+    title: thread.title,
+    preview: boardInboxPreview(thread.latestVisibleMessage?.text),
+    snoozedUntil: effectiveSnoozedUntil(thread),
+  };
+  const request = thread.pendingRuntimeRequest;
+  if (request !== null) {
+    const question = request.kind === "user_input" || request.kind === "mcp-elicitation";
+    return {
+      ...base,
+      key: `thread:${ctx.environmentId}:${thread.id}:${request.id}`,
+      type: question ? "question" : "approval",
+      reason: "request",
+      requestId: request.id,
+      waitingSince: toIso(request.createdAt),
+    };
+  }
+  // Not yet known which threads are cards': a card's thread must never flash in as Info.
+  if (!ctx.cardThreadIdsComplete) return null;
+  const runKey = `thread:${ctx.environmentId}:${thread.id}:${thread.latestRunId ?? "none"}`;
+  const completedAt = toIso(thread.latestRunCompletedAt);
+  if (thread.status === "failed") {
+    return {
+      ...base,
+      key: runKey,
+      type: "failed",
+      reason: "failed",
+      requestId: null,
+      waitingSince: completedAt,
+    };
+  }
+  if (thread.status !== "completed" || completedAt === null) return null;
+  if (ctx.epoch === null || Date.parse(completedAt) < Date.parse(ctx.epoch)) return null;
+  const text = thread.latestVisibleMessage?.text ?? "";
+  if (thread.latestVisibleMessage?.role === "assistant" && boardTextEndsWithQuestion(text)) {
+    return {
+      ...base,
+      key: runKey,
+      type: "question",
+      reason: "question",
+      requestId: null,
+      waitingSince: completedAt,
+    };
+  }
+  // Absent visit or completion means unknown, which raises nothing.
+  const visited = toMs(thread.lastVisitedAt);
+  const completedMs = Date.parse(completedAt);
+  if (visited === null || visited >= completedMs) return null;
+  return {
+    ...base,
+    key: runKey,
+    type: "info",
+    reason: "completed",
+    requestId: null,
+    waitingSince: completedAt,
+  };
+}
+
+/** How many completed runs the epoch hides: the header's one-time note. */
+export function boardInboxOlderThreadCount(
+  threads: ReadonlyArray<BoardInboxThreadShell>,
+  ctx: BoardThreadInboxContext,
+): number {
+  if (ctx.epoch === null || !ctx.cardThreadIdsComplete) return 0;
+  const epochMs = Date.parse(ctx.epoch);
+  let count = 0;
+  for (const thread of threads) {
+    if (thread.pendingRuntimeRequest !== null || thread.status !== "completed") continue;
+    const completed = toMs(thread.latestRunCompletedAt);
+    if (completed === null || completed >= epochMs) continue;
+    if (isBoardInboxPlainThread(thread, ctx.cardThreadIds)) count += 1;
+  }
+  return count;
+}
+
+// ── Recommendation ─────────────────────────────────────────────────────────
+
+const RECOMMENDED_SUFFIX = /\s*\(recommended\)\s*$/i;
+
+/**
+ * The option an agent recommends: the first whose label ends in `(recommended)`,
+ * case-insensitive, with the suffix stripped for display.
+ */
+export function boardInboxRecommendedOption(
+  labels: ReadonlyArray<string>,
+): { readonly index: number; readonly label: string } | null {
+  const index = labels.findIndex((label) => RECOMMENDED_SUFFIX.test(label));
+  if (index < 0) return null;
+  return { index, label: (labels[index] as string).replace(RECOMMENDED_SUFFIX, "") };
+}
+
+// ── Ranking ────────────────────────────────────────────────────────────────
+
+const BOARD_INBOX_TIERS = ["urgent", "focus", "blocked", "info", "review"] as const;
+export type BoardInboxTier = (typeof BOARD_INBOX_TIERS)[number];
+
+export interface BoardInboxRankContext {
+  readonly stages: ReadonlyArray<BoardStageDefinition>;
+  /** C fills this: card ids the operator focuses. Empty until then. */
+  readonly focusCardIds?: ReadonlySet<string> | undefined;
+}
+
+function boardInboxItemTier(
+  item: BoardInboxItem,
+  ctx: Pick<BoardInboxRankContext, "focusCardIds">,
+): BoardInboxTier {
+  if (item.kind === "card" && item.priority === "urgent") return "urgent";
+  if (item.kind === "card" && ctx.focusCardIds?.has(item.cardId) === true) return "focus";
+  // B adds the review tier.
+  return BOARD_INBOX_BLOCKING_TYPES.has(item.type) ? "blocked" : "info";
+}
+
+const PRIORITY_RANK: Record<BoardCardPriority, number> = { urgent: 0, high: 1, normal: 2, low: 4 };
+/** Plain threads sort after normal-priority cards and before low ones. */
+const THREAD_RANK = 3;
+
+/**
+ * The items in inbox order: tier, then card priority, then board position (later stage
+ * first, then the card's drag order), then longest wait. The first item is Next.
+ */
+export function rankBoardInboxItems<T extends BoardInboxItem>(
+  items: ReadonlyArray<T>,
+  ctx: BoardInboxRankContext,
+): ReadonlyArray<T> {
+  const stageIndex = new Map(
+    [...ctx.stages]
+      .sort((a, b) => (a.orderKey < b.orderKey ? -1 : a.orderKey > b.orderKey ? 1 : 0))
+      .map((stage, index) => [stage.stageId as string, index] as const),
+  );
+  const keyed = items.map((item) => ({
+    item,
+    tier: BOARD_INBOX_TIERS.indexOf(boardInboxItemTier(item, ctx)),
+    priority: item.kind === "card" ? PRIORITY_RANK[item.priority] : THREAD_RANK,
+    stage: item.kind === "card" ? (stageIndex.get(item.stageId) ?? -1) : -1,
+    order: item.kind === "card" ? item.orderKey : "",
+    since: item.waitingSince === null ? Number.POSITIVE_INFINITY : Date.parse(item.waitingSince),
+  }));
+  keyed.sort(
+    (a, b) =>
+      a.tier - b.tier ||
+      a.priority - b.priority ||
+      b.stage - a.stage ||
+      (a.order < b.order ? -1 : a.order > b.order ? 1 : 0) ||
+      a.since - b.since ||
+      (a.item.key < b.item.key ? -1 : a.item.key > b.item.key ? 1 : 0),
+  );
+  return keyed.map((entry) => entry.item);
+}
+
+// ── Clock pass ─────────────────────────────────────────────────────────────
+
+export interface BoardInboxSnoozedEntry<T extends BoardInboxItem> {
+  readonly item: T;
+  readonly until: number;
+  /** Card snoozes count returns; threads have none. */
+  readonly count: number | null;
+}
+
+export interface BoardInboxClockResult<T extends BoardInboxItem> {
+  readonly needsYou: ReadonlyArray<T>;
+  readonly snoozed: ReadonlyArray<BoardInboxSnoozedEntry<T>>;
+  /** Card snooze counts for items back from a snooze, keyed by item key. */
+  readonly returnCounts: ReadonlyMap<string, number>;
+  /** The next instant the pass's answer changes; re-run it then. Null: never. */
+  readonly nextBoundary: number | null;
+}
+
+/**
+ * Applies the clock to ranked items: hides those still settling and those snoozed. Cheap
+ * and order-preserving, so one timer set to `nextBoundary` re-runs only this.
+ */
+export function boardInboxClockPass<T extends BoardInboxItem>(
+  ranked: ReadonlyArray<T>,
+  input: {
+    readonly now: number;
+    readonly cardSnoozes: ReadonlyArray<BoardInboxCardSnooze>;
+  },
+): BoardInboxClockResult<T> {
+  const { now } = input;
+  const snoozeByKey = new Map(input.cardSnoozes.map((snooze) => [snooze.itemKey, snooze]));
+  const needsYou: Array<T> = [];
+  const snoozed: Array<BoardInboxSnoozedEntry<T>> = [];
+  const returnCounts = new Map<string, number>();
+  let nextBoundary: number | null = null;
+  const boundary = (at: number) => {
+    if (at > now && (nextBoundary === null || at < nextBoundary)) nextBoundary = at;
+  };
+  for (const item of ranked) {
+    if (item.kind === "card") {
+      if (item.settleUntil !== null && now < item.settleUntil) {
+        boundary(item.settleUntil);
+        continue;
+      }
+      const snooze = snoozeByKey.get(item.key);
+      const until = snooze === undefined ? Number.NaN : Date.parse(snooze.until);
+      if (snooze !== undefined && Number.isFinite(until)) {
+        if (now < until) {
+          boundary(until);
+          snoozed.push({ item, until, count: snooze.count });
+          continue;
+        }
+        returnCounts.set(item.key, snooze.count);
+      }
+    } else if (item.snoozedUntil !== null && now < item.snoozedUntil) {
+      boundary(item.snoozedUntil);
+      snoozed.push({ item, until: item.snoozedUntil, count: null });
+      continue;
+    }
+    needsYou.push(item);
+  }
+  return { needsYou, snoozed, returnCounts, nextBoundary };
+}
+
+// ── Commands ───────────────────────────────────────────────────────────────
+
+export type BoardInboxCommand =
+  | BoardInboxSnoozeCommand
+  | BoardInboxUnsnoozeCommand
+  | BoardInboxAcknowledgeCommand
+  | BoardInboxUnacknowledgeCommand;
+
+/**
+ * The inbox state a snooze or acknowledgement leaves, and the card it is recorded against,
+ * or why it is refused. Pure, so the decider stays a thin wrapper. A snooze counts how many
+ * times its item has been snoozed; acknowledging skips keys whose card moved on, so
+ * Acknowledge all survives a race with one card.
+ */
+export function decideBoardInboxCommand(
+  board: Pick<BoardState, "cards" | "inbox">,
+  command: BoardInboxCommand,
+): { readonly state: BoardInboxState; readonly cardId: BoardCardId } | { readonly error: string } {
+  const inbox = board.inbox ?? EMPTY_BOARD_INBOX_STATE;
+  const liveCardAt = (key: string) => {
+    const parsed = parseBoardInboxCardItemKey(key);
+    if (parsed === null) return null;
+    const card = board.cards.find((entry) => entry.id === parsed.cardId);
+    if (card === undefined || card.archivedAt !== null || card.stage !== parsed.stageId) {
+      return null;
+    }
+    return parsed;
+  };
+  switch (command.type) {
+    case "board.inbox.snooze": {
+      const parsed = liveCardAt(command.itemKey);
+      if (parsed === null) {
+        return { error: `'${command.itemKey}' is not a live card item; nothing to snooze.` };
+      }
+      if (Date.parse(command.until) <= Date.parse(command.createdAt)) {
+        return { error: "A snooze must end in the future." };
+      }
+      const previous = inbox.snoozes.find((entry) => entry.itemKey === command.itemKey);
+      const snooze: BoardInboxSnooze = {
+        itemKey: command.itemKey,
+        cardId: parsed.cardId,
+        stageId: parsed.stageId,
+        until: command.until,
+        count: (previous?.count ?? 0) + 1,
+      };
+      return {
+        cardId: parsed.cardId,
+        state: normalizeBoardInboxState({
+          snoozes: [...inbox.snoozes.filter((entry) => entry.itemKey !== snooze.itemKey), snooze],
+          acknowledged: inbox.acknowledged,
+        }),
+      };
+    }
+    case "board.inbox.unsnooze": {
+      const previous = inbox.snoozes.find((entry) => entry.itemKey === command.itemKey);
+      if (previous === undefined) {
+        return { error: `'${command.itemKey}' is not snoozed.` };
+      }
+      return {
+        cardId: previous.cardId,
+        state: {
+          snoozes: inbox.snoozes.filter((entry) => entry !== previous),
+          acknowledged: inbox.acknowledged,
+        },
+      };
+    }
+    case "board.inbox.acknowledge": {
+      const known = new Set(inbox.acknowledged.map((entry) => entry.itemKey));
+      const added: Array<BoardInboxAcknowledgement> = [];
+      for (const itemKey of new Set(command.itemKeys)) {
+        const parsed = liveCardAt(itemKey);
+        if (parsed === null || parsed.type !== "info" || known.has(itemKey)) continue;
+        added.push({ itemKey, cardId: parsed.cardId, stageId: parsed.stageId });
+      }
+      const first = added[0];
+      if (first === undefined) {
+        return { error: "None of these items is a live card Info item to acknowledge." };
+      }
+      return {
+        cardId: first.cardId,
+        state: normalizeBoardInboxState({
+          snoozes: inbox.snoozes,
+          acknowledged: [...inbox.acknowledged, ...added],
+        }),
+      };
+    }
+    case "board.inbox.unacknowledge": {
+      const keys = new Set(command.itemKeys);
+      const removed = inbox.acknowledged.filter((entry) => keys.has(entry.itemKey));
+      const first = removed[0];
+      if (first === undefined) {
+        return { error: "None of these items is acknowledged." };
+      }
+      return {
+        cardId: first.cardId,
+        state: {
+          snoozes: inbox.snoozes,
+          acknowledged: inbox.acknowledged.filter((entry) => !keys.has(entry.itemKey)),
+        },
+      };
+    }
+  }
+}

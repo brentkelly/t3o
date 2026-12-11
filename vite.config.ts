@@ -678,7 +678,7 @@ export default defineConfig({
           "apps/web/src/board/**",
           "apps/web/src/components/t3o/**",
           "apps/web/src/components/settings/{Board,T3o,board}*",
-          "apps/web/src/routes/{board,board_.*,_chat.settings.board*}.tsx",
+          "apps/web/src/routes/{board,board_.*,inbox,_chat.settings.board*}.tsx",
           "apps/web/src/state/board*.ts",
           "packages/client-runtime/src/{state,operations}/board*.ts",
         ],

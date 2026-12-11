@@ -3,11 +3,12 @@
  * mode's last location so toggling returns to where you were.
  */
 import { useRouter, useRouterState } from "@tanstack/react-router";
-import { Columns3Icon, ListTreeIcon, MessageSquareIcon } from "lucide-react";
+import { Columns3Icon, InboxIcon, ListTreeIcon, MessageSquareIcon } from "lucide-react";
 import { useEffect } from "react";
 
 import { cn } from "../lib/utils";
 import { isModeTabDestination, useBoardUiStore, type WorkspaceMode } from "./boardUiStore";
+import { useBoardInbox } from "./inbox/useBoardInbox";
 
 /**
  * A mode's last-seen location, or its root. Only a stored location that belongs
@@ -18,7 +19,8 @@ function locationForMode(
   mode: WorkspaceMode,
   lastLocationByMode: Partial<Record<WorkspaceMode, string>>,
 ): string {
-  const fallback = mode === "board" ? "/board" : mode === "list" ? "/list" : "/";
+  const fallback =
+    mode === "board" ? "/board" : mode === "list" ? "/list" : mode === "inbox" ? "/inbox" : "/";
   const stored = lastLocationByMode[mode];
   return stored !== undefined && isModeTabDestination(mode, stored) ? stored : fallback;
 }
@@ -135,6 +137,16 @@ export function BoardModeTabs({
       >
         <ListTreeIcon />
       </ModeTab>
+      {/* T3o: everything waiting on a human (T3O-158). */}
+      <ModeTab
+        active={mode === "inbox"}
+        href={hrefFor("inbox")}
+        label="Inbox"
+        onSelect={() => switchTo("inbox")}
+        trailing={<InboxCount />}
+      >
+        <InboxIcon />
+      </ModeTab>
       <ModeTab
         active={mode === "threads"}
         href={hrefFor("threads")}
@@ -159,12 +171,14 @@ function ModeTab({
   label,
   onSelect,
   children,
+  trailing,
 }: {
   readonly active: boolean;
   readonly href: string;
   readonly label: string;
   readonly onSelect: () => void;
   readonly children: React.ReactNode;
+  readonly trailing?: React.ReactNode;
 }) {
   return (
     <a
@@ -183,6 +197,21 @@ function ModeTab({
     >
       {children}
       <span className="max-sm:sr-only">{label}</span>
+      {trailing}
     </a>
+  );
+}
+
+/** How many items need the operator: violet when any do, absent when none. */
+function InboxCount() {
+  const count = useBoardInbox()?.clock.needsYou.length ?? 0;
+  if (count === 0) return null;
+  return (
+    <span
+      aria-label={`${count} waiting`}
+      className="rounded-full bg-attention/16 px-1.5 font-semibold text-attention-foreground text-board-10-5 tabular-nums"
+    >
+      {count}
+    </span>
   );
 }

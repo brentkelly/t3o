@@ -116,6 +116,10 @@ export const STATIC_KEYBINDING_COMMANDS = [
   "usage.period.week",
   "usage.period.month",
   "usage.period.quarter",
+  // T3o: the operator inbox's triage keys (T3O-158).
+  "inbox.answer",
+  "inbox.snooze",
+  "inbox.eliminate",
   ...MODEL_PICKER_KEYBINDING_COMMANDS,
   ...THREAD_KEYBINDING_COMMANDS,
 ] as const;
