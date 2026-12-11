@@ -55,8 +55,8 @@ describe("createBoardInboxDeriver", () => {
   it("hands back the same arrays for the same shells, without reading the clock", () => {
     const now = vi.spyOn(Date, "now");
     const derive = createBoardInboxDeriver();
-    const waiting = shell("building", { awaitingInput: true, stepAwaiting: "input" });
-    const running = shell("review", { stepRunning: true, threadState: "running" });
+    const waiting = shell("building", { awaitingInput: true, stepAwaiting: "question" });
+    const running = shell("review", { stepRunning: true, threadState: "working" });
     const first = derive(sources([waiting, running]));
     const second = derive(sources([waiting, running]));
     expect(first.ranked).toHaveLength(1);
@@ -78,14 +78,17 @@ describe("inbox agrees with the card face", () => {
   const quiet = iso(T0 - 10 * 60_000);
   const INBOX_ONLY = new Set(["plan awaiting sign-off"]);
   const cases: ReadonlyArray<readonly [string, BoardCardShell]> = [
-    ["input", shell("building", { awaitingInput: true, stepAwaiting: "input" })],
-    ["permission", shell("building", { awaitingInput: true, stepAwaiting: "permission" })],
+    ["input", shell("building", { awaitingInput: true, stepAwaiting: "question" })],
+    ["stopped for a human", shell("building", { stepAwaiting: "stopped" })],
     ["plan awaiting sign-off", shell("planning", { held: true })],
     ["stalled, gave up", shell("building", { stalled: true })],
-    ["ci stopped", shell("ci", { ci: { phase: "stopped" } as BoardCardShell["ci"] })],
+    [
+      "ci stopped",
+      shell("ci", { ci: { phase: "stopped" } as unknown as NonNullable<BoardCardShell["ci"]> }),
+    ],
     ["ready for merge", shell("merge", { hasPr: true, held: true })],
     ["no pull request at merge", shell("merge", { hasPr: false, held: true })],
-    ["running", shell("building", { stepRunning: true, threadState: "running" })],
+    ["running", shell("building", { stepRunning: true, threadState: "working" })],
     ["queued", shell("building", { queued: true })],
     ["idle in backlog", shell("backlog", { activeThreadId: null })],
   ];

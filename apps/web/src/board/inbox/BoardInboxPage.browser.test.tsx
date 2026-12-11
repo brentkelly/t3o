@@ -1,0 +1,140 @@
+import "~/index.css";
+
+import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
+import {
+  BOARD_SEED_STAGES,
+  BoardCardId,
+  DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
+  type BoardInboxCardItem,
+  type BoardInboxThreadItem,
+} from "@t3tools/contracts";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
+
+import { render } from "../../../test/render";
+import { showThreadUndoNotice } from "../../hooks/showThreadUndoNotice";
+import type { BoardInboxView } from "./useBoardInbox";
+
+const ENVIRONMENT = EnvironmentId.make("env-inbox-test");
+
+const cardItem: BoardInboxCardItem = {
+  kind: "card",
+  key: "card:card-1:plan:planning",
+  type: "plan",
+  reason: "plan",
+  cardId: BoardCardId.make("card-1"),
+  cardKey: "T3-7",
+  projectId: "project-1",
+  title: "Paginate the audit log",
+  stageId: "planning",
+  priority: "normal",
+  orderKey: "m",
+  threadId: null,
+  prNumber: null,
+  detail: "",
+  waitingSince: null,
+  settleUntil: null,
+};
+
+const threadItem: BoardInboxThreadItem = {
+  kind: "thread",
+  key: "thread:env-inbox-test:thread-9:run-1",
+  type: "info",
+  reason: "completed",
+  environmentId: ENVIRONMENT,
+  threadId: "thread-9",
+  projectId: "project-1",
+  title: "Tidy the changelog",
+  requestId: null,
+  preview: "Done: the changelog is tidy.",
+  waitingSince: null,
+  snoozedUntil: null,
+};
+
+const view = (items: BoardInboxView["ranked"]): BoardInboxView => ({
+  boardEnvironmentId: ENVIRONMENT,
+  inbox: null,
+  stages: BOARD_SEED_STAGES,
+  ranked: items,
+  working: [],
+  olderThreadCount: 0,
+  now: Date.parse("2026-11-11T00:00:00.000Z"),
+  clock: { needsYou: items, snoozed: [], returnCounts: new Map(), nextBoundary: null },
+});
+
+const state = vi.hoisted(() => ({ view: null as BoardInboxView | null }));
+const actions = vi.hoisted(() => ({
+  snooze: vi.fn(),
+  unsnooze: vi.fn(),
+  acknowledge: vi.fn(),
+  eliminateThread: vi.fn(),
+  retry: vi.fn(),
+  merge: vi.fn(),
+  answerApproval: vi.fn(),
+  answerQuestion: vi.fn(),
+  sendInstruction: vi.fn(),
+}));
+
+vi.mock("./useBoardInbox", () => ({ useBoardInbox: () => state.view }));
+vi.mock("./useBoardInboxActions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./useBoardInboxActions")>()),
+  useBoardInboxActions: () => actions,
+}));
+vi.mock("../useBoardEnvironmentId", () => ({
+  useBoardEnvironment: () => ({ kind: "ready", environmentId: ENVIRONMENT }),
+  useBoardSettings: (select: (settings: typeof DEFAULT_SERVER_SETTINGS) => unknown) =>
+    select(DEFAULT_SERVER_SETTINGS),
+}));
+
+const { default: BoardInboxPage } = await import("./BoardInboxPage");
+
+describe("BoardInboxPage", () => {
+  it("lists the items, snoozes the selected one, and undoes the snooze", async () => {
+    vi.clearAllMocks();
+    await page.viewport(1280, 800);
+    state.view = view([cardItem, threadItem]);
+    actions.snooze.mockImplementation(async () => {
+      showThreadUndoNotice({
+        action: "Snoozed",
+        claim: ThreadUndo.begin("inbox-snooze", cardItem.key),
+        undo: async () => {
+          actions.unsnooze(cardItem);
+          return { _tag: "Success", value: undefined } as never;
+        },
+        failureTitle: "The snooze was not undone",
+        inbox: { summary: "Snoozed T3-7", undone: "T3-7 is back", expiresMs: 8_000 },
+      });
+    });
+    await using screen = await render(<BoardInboxPage />, { router: "/inbox" });
+
+    const row = screen.getByRole("button", { name: /T3-7.*Paginate the audit log/ });
+    await expect.element(row).toBeVisible();
+    expect(row.element().textContent).toContain("Next");
+    const threadRow = screen.getByRole("button", { name: /Tidy the changelog/ });
+    await expect.element(threadRow).toBeVisible();
+    expect(threadRow.element().textContent).toContain("Done: the changelog is tidy.");
+
+    await screen.getByRole("button", { name: "Snooze" }).click();
+    await page.getByRole("button", { name: "Tomorrow morning" }).click();
+    expect(actions.snooze).toHaveBeenCalledWith(cardItem, expect.any(Number));
+
+    await expect.element(screen.getByText("Snoozed T3-7")).toBeVisible();
+    await screen.getByRole("button", { name: /undo/i }).click();
+    expect(actions.unsnooze).toHaveBeenCalledWith(cardItem);
+  });
+
+  it("archives a plain thread only on the second press", async () => {
+    vi.clearAllMocks();
+    await page.viewport(1280, 800);
+    state.view = view([threadItem]);
+    await using screen = await render(<BoardInboxPage />, { router: "/inbox" });
+
+    await screen.getByRole("button", { name: /^Archive/ }).click();
+    expect(actions.eliminateThread).not.toHaveBeenCalled();
+    const confirm = screen.getByRole("button", { name: /Press again to archive/ });
+    await expect.element(confirm).toBeVisible();
+    await confirm.click();
+    expect(actions.eliminateThread).toHaveBeenCalledWith(threadItem);
+  });
+});
