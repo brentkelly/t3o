@@ -228,7 +228,6 @@ describe("boardCardInboxItemsForServer", () => {
       parked: "question",
       plan: "plan",
       "gave-up": "failed",
-      retrying: "stalled",
     });
   });
 

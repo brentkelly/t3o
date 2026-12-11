@@ -60,18 +60,6 @@ const HUMAN_STALLS: ReadonlySet<BoardCardStepStalledReason> = new Set([
   "worker-removed",
 ]);
 
-/**
- * When a stall episode alerts. Like the inbox's rule, except that a step waiting on the board's
- * own retry stays quiet: the alert is for a stall the retry did not fix.
- */
-function boardCardStallAlertAt(
-  card: BoardCardShell,
-  silence: BoardCardStallSilence | null,
-): number | null {
-  if (card.stalled && card.stalledReason === "waiting-retry") return null;
-  return boardCardStallNeedsHumanAt(card, silence);
-}
-
 const WAITING_REASONS: ReadonlySet<BoardCardAttentionReason> = new Set([
   "approval",
   "input",
@@ -168,7 +156,8 @@ function boardCardNotificationVerdict(
     card.ci?.phase !== "stopped" &&
     !(card.stalled && HUMAN_STALLS.has(card.stalledReason ?? "gave-up")) &&
     !(card.blocked && card.dependencyCount > 0) &&
-    (boardCardStallAlertAt(card, input.stallSilence ?? null) ?? Number.POSITIVE_INFINITY) <= now
+    (boardCardStallNeedsHumanAt(card, input.stallSilence ?? null) ?? Number.POSITIVE_INFINITY) <=
+      now
   ) {
     const episode = reasonOf("needsHuman", "stalled", card.stage);
     return verdict({ ...episode, key: `${episode.key}:${card.stallSince}` });
@@ -437,7 +426,7 @@ export function createBoardCardNotificationGate() {
               ? null
               : new Date(firstSeenAt).toISOString();
         }
-        const stallAt = boardCardStallAlertAt(card, observation.stallSilence ?? null);
+        const stallAt = boardCardStallNeedsHumanAt(card, observation.stallSilence ?? null);
         const reusable =
           cached != null &&
           cached.idle === idle &&

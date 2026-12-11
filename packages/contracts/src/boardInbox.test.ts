@@ -819,10 +819,16 @@ describe("Stalled card items", () => {
   const since = Date.parse(EPOCH);
 
   it("raises Stalled from the stall episode, waiting since it began", () => {
-    const item = boardCardInboxItem(
-      shell({ stallSince: EPOCH, stalled: true, stalledReason: "waiting-retry", retryAt: LATER }),
-      ctx(),
-    );
+    // The board's own retry is Working's; the episode is the operator's once it is queued again.
+    const retrying = shell({
+      stallSince: EPOCH,
+      stalled: true,
+      stalledReason: "waiting-retry",
+      retryAt: LATER,
+    });
+    expect(boardCardInboxItem(retrying, ctx())).toBeNull();
+    expect(boardCardInboxWorking(retrying)).toBe(true);
+    const item = boardCardInboxItem(shell({ stallSince: EPOCH, queued: true }), ctx());
     expect(item).toMatchObject({
       type: "stalled",
       reason: "stalled",

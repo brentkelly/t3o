@@ -296,8 +296,14 @@ export function boardCardStallNeedsHumanAt(
   >,
   silence: BoardCardStallSilence | null,
 ): number | null {
-  // A usage-limit wait inside an episode is the board's own: it resumes at `retryAt`.
-  if (card.stalled && card.stalledReason === "usage-limit") return null;
+  // A usage-limit wait or a retry inside an episode is the board's own: it resumes the step
+  // itself, and only a stall the retry did not fix needs a human.
+  if (
+    card.stalled &&
+    (card.stalledReason === "usage-limit" || card.stalledReason === "waiting-retry")
+  ) {
+    return null;
+  }
   // A human paused it: the pause is theirs to lift, not a stall to raise.
   if (card.stepAwaiting === "paused") return null;
   const sinceMs = card.stallSince == null ? Number.NaN : Date.parse(card.stallSince);
@@ -493,16 +499,16 @@ export function boardCardInboxItem(
     return make("failed", "no-pr", "No pull request at the merge stage", true);
   }
 
-  const usageLimitWait = card.stalled && card.stalledReason === "usage-limit";
+  // The episode's start is the wait. A running step is hidden by the clock pass until its
+  // thread has been silent past the timeout (`boardCardStallNeedsHuman`); a step the board is
+  // retrying or holding on a usage limit raises nothing.
+  const needsHumanAt = boardCardStallNeedsHumanAt(card, ctx.stallSilence ?? null);
   if (
     card.stallSince != null &&
-    !usageLimitWait &&
+    (card.stepRunning || needsHumanAt !== null) &&
     card.stepAwaiting !== "paused" &&
     !(card.blocked && card.dependencyCount > 0)
   ) {
-    // The episode's start is the wait. A running step is hidden by the clock pass until its
-    // thread has been silent past the timeout (`boardCardStallNeedsHuman`).
-    const needsHumanAt = boardCardStallNeedsHumanAt(card, ctx.stallSilence ?? null);
     return {
       ...make("stalled", "stalled", "The step has stalled and isn't making progress", false),
       waitingSince: card.stallSince,
