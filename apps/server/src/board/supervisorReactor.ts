@@ -14412,6 +14412,22 @@ const make = Effect.gen(function* () {
       yield* pauseStepNow({ card, state });
       return "reschedule" as const;
     }
+    // T3o: a park that paused the step while its worker was unreachable sent no interrupt; the
+    // agent's turn still running there is stopped now it is back (T3O-157).
+    if (
+      isBoardCardSuspended(card) &&
+      state.status === "paused" &&
+      state.threadId !== null &&
+      shell?.activeTurnRef != null
+    ) {
+      yield* logged(
+        "thread.interrupt",
+        threads.interrupt({
+          commandId: yield* commandId("interrupt-paused"),
+          threadId: state.threadId,
+        }),
+      );
+    }
     switch (decision.kind) {
       case "advance":
         yield* settleStep({ card, state, outcome: "succeeded" });
