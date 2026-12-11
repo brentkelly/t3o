@@ -128,17 +128,30 @@ const verdict = (shown: BoardCardNotificationReason | null): BoardCardNotificati
   masked: null,
 });
 
+/** Waits the inbox ranks above a stall episode (Question, Approval, Sign-off, Failed). */
+const OUTRANKS_STALL_EPISODE: ReadonlySet<BoardCardNotificationReason["reason"]> = new Set([
+  "approval",
+  "input",
+  "permission",
+  "ci-stopped",
+  "no-pr",
+  "merge-gave-up",
+  "ready",
+]);
+
 function boardCardNotificationVerdict(
   input: BoardCardNotificationInput & {
     readonly threadIdleSince: string | null;
     readonly now: number;
   },
-  withoutQuietNotices = false,
 ): BoardCardNotificationVerdict {
   const { card, now } = input;
   if (input.projectHidden || card.archivedAt != null) return verdict(null);
+  const face = boardCardFaceVerdict(input);
   // A stall episode the board could not end (T3O-161): once per episode, keyed by its start.
-  // CI that stopped on its time limit is CI's wait, as in the inbox.
+  // The inbox's precedence: a question or sign-off on the same card wins over it.
+  const faceReason = face.shown ?? face.masked;
+  if (faceReason !== null && OUTRANKS_STALL_EPISODE.has(faceReason.reason)) return face;
   if (
     card.stallSince != null &&
     card.ci?.phase !== "stopped" &&
@@ -149,6 +162,17 @@ function boardCardNotificationVerdict(
     const episode = reasonOf("needsHuman", "stalled", card.stage);
     return verdict({ ...episode, key: `${episode.key}:${card.stallSince}` });
   }
+  return face;
+}
+
+function boardCardFaceVerdict(
+  input: BoardCardNotificationInput & {
+    readonly threadIdleSince: string | null;
+    readonly now: number;
+  },
+  withoutQuietNotices = false,
+): BoardCardNotificationVerdict {
+  const { card, now } = input;
   const withIdle =
     input.threadIdleSince === null ? card : { ...card, threadIdleSince: input.threadIdleSince };
   const attention = boardCardAttention({ card: withIdle, stages: input.stages, now });
@@ -206,7 +230,7 @@ function boardCardNotificationVerdict(
       case "conflicts":
         // The board is on it, or the card's own panel says what to do. A wait they
         // outrank is still there, so the gate neither clears nor re-raises it.
-        return { shown: null, masked: boardCardNotificationVerdict(input, true).shown };
+        return { shown: null, masked: boardCardFaceVerdict(input, true).shown };
       default:
         return verdict(null);
     }

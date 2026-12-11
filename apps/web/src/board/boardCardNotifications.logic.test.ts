@@ -460,6 +460,26 @@ describe("createBoardCardNotificationGate", () => {
     ]);
   });
 
+  it("raises a question asked inside a stall episode as a question", () => {
+    const gate = createBoardCardNotificationGate();
+    const since = iso(T0 - 60_000);
+    const retrying = observe(
+      shell("building", { stalled: true, stalledReason: "waiting-retry", stallSince: since }),
+      QUIET,
+    );
+    const asking = observe(
+      shell("building", { stepAwaiting: "question", stallSince: since }),
+      QUIET,
+    );
+    run(gate, [observe(shell("building"), QUIET)]);
+    expect(run(gate, [retrying]).fired).toEqual([`needsHuman:stalled:building:${since}`]);
+    expect(run(gate, [asking])).toEqual({
+      fired: ["waiting:input:building"],
+      cleared: ["card-1"],
+      wakeAt: null,
+    });
+  });
+
   it("leaves a stall to CI when CI stopped on its time limit", () => {
     const stalledCi = shell("building", {
       stalled: true,

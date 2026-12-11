@@ -206,4 +206,58 @@ describe("inbox agrees with the card face", () => {
     const faceWaits = INBOX_ONLY.has(name) || (face !== null && face.category !== "blocked");
     expect(item !== null).toBe(faceWaits);
   });
+
+  it.each([
+    [
+      "a question asked inside a stall episode",
+      shell("building", { stepAwaiting: "question", stallSince: iso(T0 - 60_000) }),
+      "input",
+      "question",
+    ],
+    [
+      "an unanswered request on a silent running step",
+      shell("building", {
+        stepRunning: true,
+        awaitingInput: true,
+        stallSince: iso(T0 - 60_000),
+      }),
+      "input",
+      "question",
+    ],
+    [
+      "a stall waiting to retry",
+      shell("building", {
+        stalled: true,
+        stalledReason: "waiting-retry",
+        stallSince: iso(T0 - 60_000),
+      }),
+      "stalled",
+      "stalled",
+    ],
+  ] as const)("names the same wait for %s", (_name, card, reason, type) => {
+    const stallSilence = { lastActivityAt: iso(T0 - 60_000), timeoutMs: 1_000 };
+    const face = boardCardNotificationReason({
+      card,
+      stages: BOARD_SEED_STAGES,
+      mergeStageId: "merge",
+      autoMergeArmed: false,
+      isGroup: false,
+      projectHidden: false,
+      workers: EMPTY_BOARD_WORKERS_STATE,
+      threadIdleSince: quiet,
+      stallSilence,
+      now: T0,
+    });
+    const item = boardCardInboxItem(card, {
+      stages: BOARD_SEED_STAGES,
+      autoMergeArmed: false,
+      isGroup: false,
+      threadIdleSince: quiet,
+      epoch: null,
+      acknowledged: new Set(),
+      stallSilence,
+    });
+    expect(face?.reason).toBe(reason);
+    expect(item?.type).toBe(type);
+  });
 });
