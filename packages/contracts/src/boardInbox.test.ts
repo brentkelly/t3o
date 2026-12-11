@@ -433,8 +433,8 @@ describe("rankBoardInboxItems", () => {
       boardThreadInboxItem(thread({ status: "failed" }), threadCtx),
     ].filter((item): item is BoardInboxItem => item !== null);
     const ranked = rankBoardInboxItems(items, { stages: BOARD_SEED_STAGES });
+    // A "for information" item blocks no work, so even an Urgent card's ranks with the others.
     expect(ranked.map((item) => (item.kind === "card" ? item.cardId : "thread"))).toEqual([
-      "urgent-info",
       "high",
       "normal-review",
       "normal-a-old",
@@ -442,6 +442,7 @@ describe("rankBoardInboxItems", () => {
       "normal-b",
       "thread",
       "low",
+      "urgent-info",
       "info",
     ]);
   });

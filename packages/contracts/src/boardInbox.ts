@@ -749,10 +749,12 @@ function boardInboxItemTier(
   item: BoardInboxItem,
   ctx: Pick<BoardInboxRankContext, "focusCardIds">,
 ): BoardInboxTier {
+  // An item that blocks no work never interrupts, whatever its card's rank.
+  if (!BOARD_INBOX_BLOCKING_TYPES.has(item.type)) return "info";
   if (item.kind === "card" && item.priority === "urgent") return "urgent";
   if (item.kind === "card" && ctx.focusCardIds?.has(item.cardId) === true) return "focus";
   // B's review reminders are their own items, listed after every ranked one (tier 5).
-  return BOARD_INBOX_BLOCKING_TYPES.has(item.type) ? "blocked" : "info";
+  return "blocked";
 }
 
 const PRIORITY_RANK: Record<BoardCardPriority, number> = { urgent: 0, high: 1, normal: 2, low: 4 };
