@@ -65,6 +65,7 @@ export function BoardInboxParkedList({
   environmentId,
   accentNameFor,
   inScope,
+  scoped,
 }: {
   readonly list: BoardParkList;
   readonly parked: BoardInboxParkedList;
@@ -73,6 +74,8 @@ export function BoardInboxParkedList({
   readonly environmentId: EnvironmentId;
   readonly accentNameFor: (projectId: ProjectId) => ProjectIconColor | null;
   readonly inScope: (projectId: string) => boolean;
+  /** A project filter is on: the review still covers every project, so it says so. */
+  readonly scoped: boolean;
 }) {
   const navigate = useNavigate();
   const { promote } = useBoardCardParkActions(environmentId);
@@ -91,7 +94,7 @@ export function BoardInboxParkedList({
             onClick={() => void navigate({ to: "/inbox/review/$list", params: { list } })}
             type="button"
           >
-            Review
+            {scoped ? "Review all projects" : "Review"}
           </button>
         ) : null}
       </div>
@@ -137,10 +140,13 @@ export function BoardInboxReviewRow({
   item,
   environmentId,
   now,
+  scoped,
 }: {
   readonly item: BoardInboxReviewItem;
   readonly environmentId: EnvironmentId;
   readonly now: number;
+  /** A project filter is on; the reminder counts every project, so it says so. */
+  readonly scoped: boolean;
 }) {
   const navigate = useNavigate();
   const snooze = useAtomCommand(boardEnvironment.snoozeInboxReview);
@@ -165,7 +171,8 @@ export function BoardInboxReviewRow({
         type="button"
       >
         Review {BOARD_PARK_LIST_LABELS[item.list]}: {item.count}{" "}
-        {item.count === 1 ? "card" : "cards"}, oldest parked {days} {days === 1 ? "day" : "days"}{" "}
+        {item.count === 1 ? "card" : "cards"}
+        {scoped ? " across all projects" : ""}, oldest parked {days} {days === 1 ? "day" : "days"}{" "}
         ago
       </button>
       <button
@@ -192,9 +199,11 @@ export function BoardInboxReviewRow({
 export function BoardInboxOverdueReviewChip({
   overdue,
   now,
+  scoped,
 }: {
   readonly overdue: ReadonlyArray<BoardInboxReviewItem>;
   readonly now: number;
+  readonly scoped: boolean;
 }) {
   const navigate = useNavigate();
   return overdue.map((item) => {
@@ -208,6 +217,7 @@ export function BoardInboxOverdueReviewChip({
       >
         {BOARD_PARK_LIST_LABELS[item.list]} review overdue · {item.count}{" "}
         {item.count === 1 ? "card" : "cards"}
+        {scoped ? " in all projects" : null}
         {Number.isFinite(oldest) ? `, oldest ${boardInboxAge(oldest, now)}` : null}
       </button>
     );

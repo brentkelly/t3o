@@ -471,7 +471,11 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
           ))}
         </div>
         <span className="flex-1" />
-        <BoardInboxOverdueReviewChip now={view.now} overdue={view.reviews.overdue} />
+        <BoardInboxOverdueReviewChip
+          now={view.now}
+          overdue={view.reviews.overdue}
+          scoped={selection.length > 0}
+        />
         <BoardProjectFilter
           accentNameFor={accentNameFor}
           isHidden={(projectId) => isBoardProjectHidden(boardSettings, projectId)}
@@ -529,6 +533,7 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
                       item={item}
                       key={item.key}
                       now={view.now}
+                      scoped={selection.length > 0}
                     />
                   ))}
                 </div>
@@ -553,6 +558,7 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
           environmentId={environmentId}
           inScope={inScope}
           list={list}
+          scoped={selection.length > 0}
           now={view.now}
           parked={view.parked[list]}
           stages={view.stages}
