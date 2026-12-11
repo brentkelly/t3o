@@ -208,7 +208,9 @@ const fullyPopulatedShell = {
   autoPlanPending: true,
   splitApproved: true,
   // T3o: within A2's allowance (T3O-159).
-  suspension: "eliminating",
+  suspension: "someday",
+  // T3o: within B's allowance (T3O-160): a dated park, its largest form.
+  park: ["2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z"],
   // Populated for the same reason: the budget is measured
   // against a card whose merge is held, not only against the absent-key case
   // every healthy card sends.
@@ -431,6 +433,13 @@ describe("BoardCardShell payload discipline", () => {
         const ids = value as unknown[];
         expect(ids.length).toBeLessThanOrEqual(BOARD_CARD_LABELS_MAX);
         for (const id of ids) expect(typeof id).toBe("string");
+        continue;
+      }
+      // T3o (T3O-160): the park's fixed pair, a start and a return date or null.
+      if (field === "park") {
+        expect(Array.isArray(value) && value.length === 2).toBe(true);
+        for (const at of value as unknown[])
+          expect(at === null || typeof at === "string").toBe(true);
         continue;
       }
       expect(
@@ -3569,13 +3578,12 @@ describe("automation (T3O-38)", () => {
       expect(due({ card, step: step(card), plans: 1 })).toBe("sign-off");
     });
 
-    it("a suspended card holds every gate but merged-done (T3O-159)", () => {
-      const suspension = {
-        kind: "eliminating" as const,
-        at: NOW,
-        commitAt: NOW,
-        resumeStep: false,
-      };
+    it.each([
+      { kind: "eliminating" as const, at: NOW, commitAt: NOW, resumeStep: false },
+      // T3o (T3O-160): a park holds the same gates.
+      { kind: "later" as const, at: NOW, until: null, resumeStep: false },
+      { kind: "someday" as const, at: NOW, until: NOW, resumeStep: true },
+    ])("a suspended card ($kind) holds every gate but merged-done (T3O-159)", (suspension) => {
       const asked: Partial<BoardCardStepState> = {
         status: "awaiting-input",
         awaitingReason: "question",
