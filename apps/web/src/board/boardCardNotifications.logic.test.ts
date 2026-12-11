@@ -439,6 +439,21 @@ describe("createBoardCardNotificationGate", () => {
     });
   });
 
+  it("leaves a stall to CI when CI stopped on its time limit", () => {
+    const stalledCi = shell("building", {
+      stalled: true,
+      stalledReason: "waiting-retry",
+      stallSince: iso(T0 - 60_000),
+    });
+    expect(reasonOf(stalledCi, QUIET)).toBe(`needsHuman:stalled:building:${iso(T0 - 60_000)}`);
+    expect(
+      reasonOf(
+        { ...stalledCi, ci: { phase: "stopped" } as NonNullable<BoardCardShell["ci"]> },
+        QUIET,
+      ),
+    ).not.toMatch(/stalled/);
+  });
+
   it("keeps a board stall with no episode quiet: the board is ending it", () => {
     expect(
       reasonOf(shell("building", { stalled: true, stalledReason: "waiting-retry" }), QUIET),

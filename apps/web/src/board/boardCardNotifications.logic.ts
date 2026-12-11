@@ -138,8 +138,10 @@ function boardCardNotificationVerdict(
   const { card, now } = input;
   if (input.projectHidden || card.archivedAt != null) return verdict(null);
   // A stall episode the board could not end (T3O-161): once per episode, keyed by its start.
+  // CI that stopped on its time limit is CI's wait, as in the inbox.
   if (
     card.stallSince != null &&
+    card.ci?.phase !== "stopped" &&
     !(card.stalled && HUMAN_STALLS.has(card.stalledReason ?? "gave-up")) &&
     !(card.blocked && card.dependencyCount > 0) &&
     boardCardStallNeedsHuman(card, input.stallSilence ?? null, now)

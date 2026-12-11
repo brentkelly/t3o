@@ -15,17 +15,25 @@ Each card raises at most one item, the most pressing of:
 - **Sign-off**: a pull request is ready to merge and auto-merge is off, or auto-merge gave up.
 - **Failed**: CI stopped, recovery gave up, or the card reached the merge stage with no pull
   request.
-- **Stalled**: a stage stopped without moving the card on, or the review loop needs your call.
+- **Stalled**: a stage stopped without moving the card on, the review loop needs your call, or
+  a step stopped making progress and the board's own retry did not fix it.
 - **Info**: the card reached Done.
 
 A group raises only its own gates; its children raise theirs. Cards that are queued, running,
 retrying or waiting on a dependency are in the **Working** list instead, quietest first.
 
-Plain threads raise an item for a pending question or approval, a failed run, or a finished run
-you have not opened since. Card threads never appear on their own: their card speaks for them.
+A step that stops making progress is retried by the board first, and the card shows **stalled**
+in amber in the Working list. It becomes a Stalled item once the board has given up waiting: at
+once if the step is not running, or when a running agent has been silent past the stage's time
+limit. An agent that starts making progress again ends the stall by itself. CI that ran past its
+time limit shows as Failed, not Stalled.
 
-Items rank by urgency first, then by card priority, then the card furthest along the board, then
-the longest wait. The top item is marked **Next**. When you first open the inbox, runs that
+Plain threads raise an item for a pending question or approval, a failed run, or a finished run
+you have not opened since, and a Stalled item when a run has gone 30 minutes with no new output.
+Card threads never appear on their own: their card speaks for them.
+
+Items rank by urgency first, then your focus cards, then by card priority, then the card furthest
+along the board, then the longest wait. The top item is marked **Next**. When you first open the inbox, runs that
 finished before it existed are hidden, with a one-time note saying how many.
 
 ## Dealing with an item
@@ -44,6 +52,10 @@ read: only opening the thread or **Acknowledge** clears an Info item.
 - **Acknowledge** clears an Info item. **Acknowledge all Info** clears every one at once.
 - **Archive** (plain threads only) archives the thread. It needs a second press to confirm and
   never deletes anything.
+- **Nudge** (stalled items) tells the agent to continue, or sends what you wrote in the reply
+  box. A stalled step with no live agent goes back in the queue instead. If the same stall is
+  still listed after your nudge, the item says so. **Restart step** starts the stage again on a
+  new thread.
 
 Snooze, acknowledge and archive can be undone for a few seconds with the toast's undo or
 <kbd>Ctrl</kbd>+<kbd>Z</kbd> (<kbd>⌘</kbd>+<kbd>Z</kbd> on a Mac). An answer cannot be undone: the
@@ -51,6 +63,21 @@ agent has it.
 
 If someone answers an item on another device while you have it open, the inbox says so and the
 next item is one key away.
+
+## Focus
+
+Focus marks the cards you are working through. Their items rank first after urgent ones, with a
+target mark and a blue tint. The inbox header lists the focus cards: **Add focus card** picks
+another, and the cross on a chip clears it. You can also set or clear focus from a card's
+**More actions** menu, the **Focus** pill on an open card, and the target button on a Working
+row. Focus is shared by everyone using the board, and ends on its own when the card is done or
+archived.
+
+To hear only about your focus cards, turn on **Quiet while focused** in
+[notifications](./board-notifications.md).
+
+The header also shows how long card requests waited on a person over the last 7 days: the median
+wait and the total.
 
 ## Keys
 
@@ -75,5 +102,5 @@ Swipe right to snooze.
 
 ## Agents
 
-An agent can snooze, bring back or acknowledge a card's inbox item when you ask it to. Answering
-stays in the item's own thread.
+An agent can read your inbox, set or clear a card's focus, and snooze, bring back or acknowledge a
+card's inbox item when you ask it to. Answering stays in the item's own thread.
