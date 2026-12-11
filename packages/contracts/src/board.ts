@@ -3365,8 +3365,15 @@ export const BoardCardSuspensionChange = Schema.Struct({
     "changed",
     "returned",
   ]),
+  /** T3o: when the lifted suspension began (T3O-160), so a promote can say how long it was parked. */
+  since: Schema.optionalKey(IsoDateTime),
 });
 export type BoardCardSuspensionChange = typeof BoardCardSuspensionChange.Type;
+
+/** T3o: whether a suspension change ended it (T3O-160); `changed` and `returned` re-park. */
+export function isBoardSuspensionLift(change: BoardCardSuspensionChange["change"]): boolean {
+  return change !== "started" && change !== "changed" && change !== "returned";
+}
 
 export const BoardCardEditSummary = Schema.Struct({
   briefEdit: Schema.optionalKey(Schema.Literals(["appended", "section-replaced"])),

@@ -2033,7 +2033,7 @@ const rawBoardHandlers = {
       input.planReview,
       input.size,
     ].some((value) => value !== undefined);
-    if (updatesFields || input.pullRequest === undefined) {
+    if (updatesFields || (input.pullRequest === undefined && input.park === undefined)) {
       const command: BoardCardUpdateCommand = {
         type: "board.card.update",
         commandId: yield* mintCommandId,
@@ -2058,6 +2058,28 @@ const rawBoardHandlers = {
         createdAt: yield* nowIso,
       };
       yield* dispatch(deps, command, "details");
+    }
+    // T3o: park or promote the card (T3O-160), after its field edits.
+    if (input.park !== undefined) {
+      const park = input.park;
+      yield* dispatch(
+        deps,
+        park === null
+          ? {
+              type: "board.card.promote",
+              commandId: yield* mintCommandId,
+              cardId,
+              createdAt: yield* nowIso,
+            }
+          : {
+              type: "board.card.park",
+              commandId: yield* mintCommandId,
+              cardId,
+              list: park.list,
+              ...(park.until === undefined ? {} : { until: park.until }),
+              createdAt: yield* nowIso,
+            },
+      );
     }
     if (pullRequest !== undefined) {
       // When the field changes have already landed, a failure here must say

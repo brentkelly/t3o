@@ -151,6 +151,8 @@ import {
   type BoardMergeFixKind,
   isBoardCardScheduleDue,
   isBoardCardSuspended,
+  isBoardSuspensionLift,
+  boardCardPark,
   boardSuspensionPausesStep,
   isBoardParkedStepStatus,
   isBoardTerminalStepStatus,
@@ -303,6 +305,7 @@ import {
 } from "./worktree.ts";
 import {
   BOARD_STEP_RESUME_NUDGE,
+  boardParkRecheckNudge,
   BOARD_STEP_USAGE_LIMIT_RESUME_NUDGE,
   boardBackgroundCheckInCharged,
   boardBackgroundCheckInDueMs,
@@ -12904,6 +12907,36 @@ const make = Effect.gen(function* () {
     }
   });
 
+  /**
+   * T3o: a park whose date has passed returns to Later (T3O-160). It does not resume: the card
+   * waits there, reviewable again, until a person promotes it.
+   */
+  const fireDueParkReturns = Effect.fn("board-supervisor-fireDueParkReturns")(function* () {
+    const board = yield* readBoard;
+    const now = yield* nowIso;
+    const nowMs = Date.parse(now);
+    for (const card of board.cards) {
+      const park = boardCardPark(card);
+      if (card.archivedAt !== null || park === null || park.until === null) continue;
+      if (Date.parse(park.until) > nowMs) continue;
+      yield* dispatchOptional({
+        type: "board.card.set-park",
+        commandId: yield* commandId("park-return"),
+        cardId: card.id,
+        returned: true,
+        createdAt: now,
+      });
+    }
+  });
+
+  const sweepParkReturns = fireDueParkReturns().pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("board supervisor: park return sweep failed", {
+        cause: Cause.pretty(cause),
+      }),
+    ),
+  );
+
   const sweepEliminations = fireDueEliminations().pipe(
     Effect.catchCause((cause) =>
       Effect.logWarning("board supervisor: eliminate sweep failed", {
@@ -13096,7 +13129,14 @@ const make = Effect.gen(function* () {
     const suspensionChange = event.payload.suspensionChange?.change;
     if (suspensionChange === "started") {
       yield* pauseSuspendedStep(event.payload.cardId);
-    } else if (suspensionChange !== undefined) {
+    } else if (suspensionChange !== undefined && isBoardSuspensionLift(suspensionChange)) {
+      // T3o: a promote first asks a question left open before the park to be re-checked (T3O-160).
+      if (suspensionChange === "promoted") {
+        yield* recheckQuestionAfterPromote(
+          event.payload.cardId,
+          event.payload.suspensionChange?.since ?? null,
+        );
+      }
       yield* steerAutoPlanAfterLift(event.payload.cardId);
       yield* advanceCiPassedWhileSuspended(event.payload.cardId);
     }
@@ -13115,6 +13155,35 @@ const make = Effect.gen(function* () {
     // now, a busy one at its turn end (T3O-104).
     yield* steerPlanReviewPolicy(event.payload.cardId, { idleOnly: true });
   });
+
+  /**
+   * T3o: a promoted card's step still waiting on a question asked in prose before the park
+   * (T3O-160). The board, not a person, sends the re-check turn, so it lifts nothing and counts
+   * as no human turn. A structured request is left pending: its pane offers the re-check.
+   */
+  const recheckQuestionAfterPromote = Effect.fn("board-supervisor-recheckQuestionAfterPromote")(
+    function* (cardId: BoardCardId, parkedAt: string | null) {
+      const board = yield* readBoard;
+      const card = board.cards.find((candidate) => candidate.id === cardId);
+      const state = boardCardStepState(board, cardId);
+      if (card === undefined || card.archivedAt !== null || isBoardCardSuspended(card)) return;
+      if (state === null || state.threadId === null) return;
+      if (state.status !== "awaiting-input" || state.awaitingReason !== "question") return;
+      const thread = yield* liveThread(state.threadId).pipe(
+        Effect.catchCause(() => Effect.succeed(null)),
+      );
+      if (thread == null || thread.awaitingUserInput) return;
+      const now = Date.parse(yield* nowIso);
+      const since = parkedAt === null ? Number.NaN : Date.parse(parkedAt);
+      const days = Number.isFinite(since) ? Math.max(0, Math.floor((now - since) / 86_400_000)) : 0;
+      yield* sendTurn({
+        threadId: state.threadId,
+        text: boardParkRecheckNudge(days),
+        runtimeMode: state.runtimeMode,
+      });
+      yield* resumeParkedStep(state.threadId);
+    },
+  );
 
   /** T3o: pause the step a suspension stops, releasing its slot (T3O-159). */
   const pauseSuspendedStep = Effect.fn("board-supervisor-pauseSuspendedStep")(function* (
@@ -15320,6 +15389,8 @@ const make = Effect.gen(function* () {
       Effect.andThen(sweepAutoArchives),
       // T3o: Eliminate's undo window ends here (T3O-159).
       Effect.andThen(sweepEliminations),
+      // T3o: a park whose date passed returns to Later (T3O-160).
+      Effect.andThen(sweepParkReturns),
       // T3o: worker capacity's phase rule, settling and sync, then the upgrade (T3O-86).
       Effect.andThen(sweepCapacity),
       // T3o: a pending or queued row whose spawn was lost is `schedule()`'s, not a gate's;

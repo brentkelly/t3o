@@ -4238,7 +4238,7 @@ function loadBoardState(
         projectStageConfigRows,
         inboxRows,
       ]) => {
-        const { snoozes, acknowledged } = boardInboxShellFromRows(inboxRows);
+        const { snoozes, acknowledged, reviews } = boardInboxShellFromRows(inboxRows);
         // Canonical ordering comes from the shared JS comparators — the same
         // ones the replay path uses — never from SQL collation.
         const labels = labelRows
@@ -4415,8 +4415,8 @@ function loadBoardState(
             counterRows.map((row) => [row.projectId, row.maxCardNumber + 1]),
           ),
           // T3o: absent when empty, as the fold leaves it (T3O-158).
-          ...(snoozes.length > 0 || acknowledged.length > 0
-            ? { inbox: { snoozes, acknowledged } }
+          ...(snoozes.length > 0 || acknowledged.length > 0 || reviews !== undefined
+            ? { inbox: { snoozes, acknowledged, ...(reviews === undefined ? {} : { reviews }) } }
             : {}),
         };
       },

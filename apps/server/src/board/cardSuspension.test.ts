@@ -1,7 +1,7 @@
 /**
  * T3o: card suspension and Eliminate in the decider (T3O-159). One suspension lifecycle: it is
  * recorded once, held through the undo window, and ended by its own command, a stage change, an
- * archive or a person's turn, never by the board's own resumes.
+ * archive or a person's turn, never by the board's own resumes. B's parks (T3O-160) share it.
  */
 import {
   BOARD_SEED_STAGES,
@@ -185,6 +185,15 @@ const eliminate = (createdAt = NOW) =>
   command("board.card.eliminate", { cardId, confirmCardKey: "T3-1", createdAt });
 const uneliminate = (createdAt = IN_WINDOW) =>
   command("board.card.uneliminate", { cardId, createdAt });
+const park = (list: "later" | "someday", fields: { until?: string; createdAt?: string } = {}) =>
+  command("board.card.park", { cardId, list, ...fields });
+const promote = (createdAt = IN_WINDOW) => command("board.card.promote", { cardId, createdAt });
+/** Each kind of suspension, started on a card: the lifecycle tests run once per kind. */
+const SUSPENSIONS = [
+  ["eliminating", () => eliminate()],
+  ["later", () => park("later")],
+  ["someday", () => park("someday")],
+] as const;
 const commit = (createdAt = AFTER_WINDOW) =>
   command("board.card.archive", { cardId, eliminate: true, createdAt });
 
@@ -390,10 +399,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("card suspension"
     );
   });
 
-  describe("ending a suspension", () => {
+  describe.each(SUSPENSIONS)("ending a suspension (%s)", (_kind, suspend) => {
     it.effect("a person's turn or answer lifts it with the resume; the board's own does not", () =>
       Effect.gen(function* () {
-        const asked = yield* run(board({ step: step("awaiting-input") }), eliminate());
+        const asked = yield* run(board({ step: step("awaiting-input") }), suspend());
         // Board-answered input, a limit resume, a policy delivery: none of them lift it.
         expect(
           yield* refused(
@@ -425,7 +434,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("card suspension"
 
     it.effect("a person's turn into the paused step lifts it too", () =>
       Effect.gen(function* () {
-        const started = yield* run(board({ step: step("running") }), eliminate());
+        const started = yield* run(board({ step: step("running") }), suspend());
         const paused = yield* run(
           started.model,
           command("board.card.pause-step", { cardId, stepId: "building" }),
@@ -455,7 +464,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("card suspension"
           ["cancel-work", command("board.card.cancel-work", { cardId, confirmCardKey: "T3-1" })],
         ];
         for (const [label, path] of paths) {
-          const started = yield* run(board({}), eliminate());
+          const started = yield* run(board({}), suspend());
           const { model, events } = yield* run(started.model, {
             ...path,
             createdAt: IN_WINDOW,
@@ -473,13 +482,195 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("card suspension"
 
     it.effect("an ordinary archive clears it", () =>
       Effect.gen(function* () {
-        const started = yield* run(board({}), eliminate());
+        const started = yield* run(board({}), suspend());
         const { model } = yield* run(
           started.model,
           command("board.card.archive", { cardId, createdAt: IN_WINDOW }),
         );
         assert.isUndefined(cardOf(model).suspension);
         assert.isUndefined(cardOf(model).worktree?.removal);
+      }),
+    );
+  });
+
+  describe("park (T3O-160)", () => {
+    const LATER_ON = "2026-01-08T00:00:00.000Z";
+    const snooze = (id: string) => ({
+      itemKey: `card:${id}:question:building`,
+      cardId: BoardCardId.make(id),
+      stageId: BoardStageId.make("building"),
+      until: LATER_ON,
+      count: 1,
+    });
+
+    it.effect("parks where the card stands, clearing its scheduled start and its snoozes", () =>
+      Effect.gen(function* () {
+        const start = board({
+          cards: [
+            makeCard({ id: "card-1", scheduledStartAt: LATER_ON }),
+            makeCard({ id: "card-2" }),
+          ],
+          step: step("running"),
+        });
+        const withSnoozes: BoardReadModel = {
+          board: {
+            ...start.board!,
+            inbox: { snoozes: [snooze("card-1"), snooze("card-2")], acknowledged: [] },
+          },
+        };
+        const { model, events } = yield* run(withSnoozes, park("someday", { until: LATER_ON }));
+        expect(cardOf(model).suspension).toEqual({
+          kind: "someday",
+          at: NOW,
+          until: LATER_ON,
+          resumeStep: true,
+        });
+        assert.strictEqual(cardOf(model).stage, "building");
+        assert.strictEqual(cardOf(model).scheduledStartAt, null);
+        expect(model.board?.inbox?.snoozes.map((entry) => entry.cardId)).toEqual(["card-2"]);
+        expect(events.map((event) => event.type)).toEqual([
+          "board.card-updated",
+          "board.inbox-changed",
+        ]);
+        const [updated] = events;
+        if (updated?.type === "board.card-updated") {
+          expect(updated.payload.suspensionChange).toEqual({ kind: "someday", change: "started" });
+        }
+      }),
+    );
+
+    it.effect("a park replaces a park, keeping the first one's resume", () =>
+      Effect.gen(function* () {
+        const first = yield* run(board({ step: step("running") }), park("later"));
+        const paused = yield* run(
+          first.model,
+          command("board.card.pause-step", { cardId, stepId: "building" }),
+        );
+        const { model, events } = yield* run(
+          paused.model,
+          park("someday", { createdAt: IN_WINDOW }),
+        );
+        expect(cardOf(model).suspension).toEqual({
+          kind: "someday",
+          at: IN_WINDOW,
+          until: null,
+          resumeStep: true,
+        });
+        const [updated] = events;
+        if (updated?.type === "board.card-updated") {
+          expect(updated.payload.suspensionChange?.change).toBe("changed");
+        }
+      }),
+    );
+
+    it.effect(
+      "is refused while eliminating, on a parent with live children, and for a past date",
+      () =>
+        Effect.gen(function* () {
+          const going = yield* run(board({}), eliminate());
+          expect(yield* refused(going.model, park("later"))).toContain("eliminated");
+          const parent = board({
+            cards: [
+              makeCard({ id: "card-1" }),
+              makeCard({ id: "card-child", parentCardId: cardId }),
+            ],
+          });
+          expect(yield* refused(parent, park("later"))).toContain("park the children instead");
+          expect(yield* refused(board({}), park("later", { until: NOW }))).toContain("future");
+        }),
+    );
+
+    it.effect("promote requeues the step the park paused, on the same thread", () =>
+      Effect.gen(function* () {
+        const parked = yield* run(board({ step: step("running") }), park("later"));
+        const paused = yield* run(
+          parked.model,
+          command("board.card.pause-step", { cardId, stepId: "building" }),
+        );
+        const { model, events } = yield* run(paused.model, promote());
+        assert.isUndefined(cardOf(model).suspension);
+        assert.strictEqual(stepOf(model)?.status, "queued");
+        assert.strictEqual(stepOf(model)?.threadId, "thread-1");
+        const [updated] = events;
+        if (updated?.type === "board.card-updated") {
+          expect(updated.payload.suspensionChange).toEqual({
+            kind: "later",
+            change: "promoted",
+            since: NOW,
+          });
+        }
+      }),
+    );
+
+    it.effect("promote leaves a queued or awaiting-input step as it was", () =>
+      Effect.gen(function* () {
+        for (const state of [step("queued", { slotHeld: false }), step("awaiting-input")]) {
+          const parked = yield* run(board({ step: state }), park("someday"));
+          const { model, events } = yield* run(parked.model, promote());
+          assert.isUndefined(cardOf(model).suspension);
+          // Queued: the schedule skip no longer holds it, so it is simply admitted.
+          assert.strictEqual(stepOf(model)?.status, state.status);
+          expect(events.map((event) => event.type)).toEqual(["board.card-updated"]);
+        }
+      }),
+    );
+
+    it.effect("promote is refused on a card that is not parked", () =>
+      Effect.gen(function* () {
+        expect(yield* refused(board({}), promote())).toContain("not parked");
+        const going = yield* run(board({}), eliminate());
+        expect(yield* refused(going.model, promote())).toContain("not parked");
+      }),
+    );
+
+    it.effect("set-park moves between lists and changes or clears the date", () =>
+      Effect.gen(function* () {
+        const parked = yield* run(board({}), park("later"));
+        const moved = yield* run(
+          parked.model,
+          command("board.card.set-park", { cardId, list: "someday", until: LATER_ON }),
+        );
+        expect(cardOf(moved.model).suspension).toMatchObject({
+          kind: "someday",
+          at: NOW,
+          until: LATER_ON,
+        });
+        const cleared = yield* run(
+          moved.model,
+          command("board.card.set-park", { cardId, until: null }),
+        );
+        expect(cardOf(cleared.model).suspension).toMatchObject({ kind: "someday", until: null });
+        expect(
+          yield* refused(board({}), command("board.card.set-park", { cardId, list: "later" })),
+        ).toContain("not parked");
+      }),
+    );
+
+    it.effect("once its date passes, the card returns to Later without resuming", () =>
+      Effect.gen(function* () {
+        const parked = yield* run(
+          board({ step: step("running") }),
+          park("someday", { until: LATER_ON }),
+        );
+        const paused = yield* run(
+          parked.model,
+          command("board.card.pause-step", { cardId, stepId: "building" }),
+        );
+        const returned = (createdAt: string) =>
+          command("board.card.set-park", { cardId, returned: true, createdAt });
+        expect(yield* refused(paused.model, returned(IN_WINDOW))).toContain("not due back");
+        const { model, events } = yield* run(paused.model, returned(LATER_ON));
+        expect(cardOf(model).suspension).toEqual({
+          kind: "later",
+          at: NOW,
+          until: null,
+          resumeStep: true,
+        });
+        assert.strictEqual(stepOf(model)?.status, "paused");
+        const [updated] = events;
+        if (updated?.type === "board.card-updated") {
+          expect(updated.payload.suspensionChange?.change).toBe("returned");
+        }
       }),
     );
   });

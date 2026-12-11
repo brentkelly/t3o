@@ -6,6 +6,8 @@
  */
 import {
   boardEliminateCommitAt,
+  boardCardPark,
+  type BoardCardParkSuspension,
   BOARD_SEED_STAGE_IDS,
   EMPTY_BOARD_CARD_RESOURCES,
   type BoardCardSuspension,
@@ -265,7 +267,12 @@ export function boardCommandAggregateRef(command: BoardCommand): {
     return { aggregateKind: "stage", aggregateId: command.stageId };
   }
   if (isBoardInboxCommand(command)) {
-    const itemKey = "itemKey" in command ? command.itemKey : (command.itemKeys[0] ?? "");
+    const itemKey =
+      "itemKey" in command
+        ? command.itemKey
+        : "itemKeys" in command
+          ? (command.itemKeys[0] ?? "")
+          : "";
     return {
       aggregateKind: "card",
       aggregateId: parseBoardInboxCardItemKey(itemKey)?.cardId ?? BoardCardId.make("inbox"),
@@ -322,13 +329,17 @@ function withoutSuspension(card: BoardCard): BoardCard {
 function applyCardSuspension(input: {
   readonly board: BoardState;
   readonly card: BoardCard;
-  readonly suspension: Omit<BoardCardSuspension, "resumeStep">;
+  readonly suspension: DistributiveOmit<BoardCardSuspension, "resumeStep">;
   readonly at: string;
 }): { readonly card: BoardCard; readonly change: BoardCardSuspensionChange } {
   const state = boardCardStepState(input.board, input.card.id);
   const resumeStep = state !== null && boardSuspensionPausesStep(state);
   return {
-    card: { ...input.card, suspension: { ...input.suspension, resumeStep }, updatedAt: input.at },
+    card: {
+      ...input.card,
+      suspension: { ...input.suspension, resumeStep } as BoardCardSuspension,
+      updatedAt: input.at,
+    },
     change: { kind: input.suspension.kind, change: "started" },
   };
 }
@@ -359,7 +370,7 @@ const liftCardSuspensionEvents = Effect.fn("liftCardSuspensionEvents")(function*
       payload: {
         cardId: card.id,
         card: { ...withoutSuspension(card), updatedAt: command.createdAt },
-        suspensionChange: { kind: suspension.kind, change: input.change },
+        suspensionChange: { kind: suspension.kind, change: input.change, since: suspension.at },
       },
     },
   ];
@@ -4007,6 +4018,120 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
       });
     }
 
+    // T3o: parking a card in Later or Someday/Maybe (T3O-160), a suspension like Eliminate's.
+    case "board.card.park": {
+      const card = yield* requireActiveBoardCard({ board, command });
+      if (isBoardCardEliminating(card)) return yield* invariant(command, ELIMINATING_REFUSAL);
+      if (boardCardLiveChildren(board, card.id).length > 0) {
+        return yield* invariant(
+          command,
+          `Card '${card.key}' has live child cards, whose progress moves it; park the children instead.`,
+        );
+      }
+      if (
+        command.until !== undefined &&
+        Date.parse(command.until) <= Date.parse(command.createdAt)
+      ) {
+        return yield* invariant(command, "A park date must be in the future.");
+      }
+      const previous = boardCardPark(card);
+      const suspension = {
+        kind: command.list,
+        at: command.createdAt,
+        until: command.until ?? null,
+      };
+      // A park replacing a park keeps the first one's resume: its pause is still in force.
+      const applied =
+        previous === null
+          ? applyCardSuspension({ board, card, suspension, at: command.createdAt })
+          : {
+              card: {
+                ...card,
+                suspension: { ...suspension, resumeStep: previous.resumeStep },
+                updatedAt: command.createdAt,
+              },
+              change: { kind: command.list, change: "changed" as const },
+            };
+      // A scheduled start and a park never coexist: a park until a date replaces it.
+      const parkedCard: BoardCard = { ...applied.card, scheduledStartAt: null };
+      const events: Array<PlannedBoardEvent> = [
+        {
+          ...(yield* makeBoardEventBase({
+            cardId: card.id,
+            occurredAt: command.createdAt,
+            commandId: command.commandId,
+          })),
+          type: "board.card-updated",
+          payload: { cardId: card.id, card: parkedCard, suspensionChange: applied.change },
+        },
+      ];
+      // Its snoozed items leave the Snoozed list; a promote re-derives them with a fresh wait.
+      const inbox = board.inbox;
+      if (inbox !== undefined && inbox.snoozes.some((entry) => entry.cardId === card.id)) {
+        events.push({
+          ...(yield* makeBoardEventBase({
+            cardId: card.id,
+            occurredAt: command.createdAt,
+            commandId: command.commandId,
+          })),
+          type: "board.inbox-changed",
+          payload: {
+            state: { ...inbox, snoozes: inbox.snoozes.filter((entry) => entry.cardId !== card.id) },
+          },
+        });
+      }
+      return events;
+    }
+
+    case "board.card.promote": {
+      const card = yield* requireActiveBoardCard({ board, command });
+      if (boardCardPark(card) === null) {
+        return yield* invariant(command, `Card '${card.key}' is not parked.`);
+      }
+      return yield* liftCardSuspensionEvents({
+        board,
+        card,
+        command,
+        change: "promoted",
+        requeue: true,
+      });
+    }
+
+    case "board.card.set-park": {
+      const card = yield* requireActiveBoardCard({ board, command });
+      const park = boardCardPark(card);
+      if (park === null) return yield* invariant(command, `Card '${card.key}' is not parked.`);
+      let next: BoardCardParkSuspension;
+      if (command.returned === true) {
+        if (park.until === null || Date.parse(park.until) > Date.parse(command.createdAt)) {
+          return yield* invariant(command, `Card '${card.key}' is not due back yet.`);
+        }
+        next = { ...park, kind: "later", until: null };
+      } else {
+        const until = command.until === undefined ? park.until : command.until;
+        if (until !== null && Date.parse(until) <= Date.parse(command.createdAt)) {
+          return yield* invariant(command, "A park date must be in the future.");
+        }
+        next = { ...park, kind: command.list ?? park.kind, until };
+      }
+      return {
+        ...(yield* makeBoardEventBase({
+          cardId: card.id,
+          occurredAt: command.createdAt,
+          commandId: command.commandId,
+        })),
+        type: "board.card-updated",
+        payload: {
+          cardId: card.id,
+          card: { ...card, suspension: next, updatedAt: command.createdAt },
+          suspensionChange: {
+            kind: next.kind,
+            change: command.returned === true ? "returned" : "changed",
+          },
+        },
+      };
+    }
+
     case "board.card.cancel-work": {
       const card = yield* requireActiveBoardCard({ board, command });
       if (command.confirmCardKey !== card.key) {
@@ -4850,7 +4975,9 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
     case "board.inbox.snooze":
     case "board.inbox.unsnooze":
     case "board.inbox.acknowledge":
-    case "board.inbox.unacknowledge": {
+    case "board.inbox.unacknowledge":
+    case "board.inbox.review-done":
+    case "board.inbox.snooze-review": {
       const decided = decideBoardInboxCommand(board, command);
       if ("error" in decided) return yield* invariant(command, decided.error);
       return {

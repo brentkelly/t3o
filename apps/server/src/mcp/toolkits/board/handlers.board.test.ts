@@ -2712,6 +2712,36 @@ it.layer(makeLayer("t3o-board-mcp-test-"))("board mcp toolkit", (it) => {
     }),
   );
 
+  it.effect("board_update_card parks a card and promotes it with park null (T3O-160)", () =>
+    Effect.gen(function* () {
+      const { ownCard } = yield* seedOwnCard("park");
+      const suspensionOf = Effect.map(
+        (yield* BoardEngine).getReadModel,
+        (model) => model.board?.cards.find((card) => card.id === ownCard)?.suspension,
+      );
+      yield* boardHandlers
+        .board_update_card({
+          cardId: ownCard,
+          park: { list: "someday", until: "2099-01-01T09:00:00.000Z" },
+        })
+        .pipe(withScope(orphanThread));
+      assert.deepInclude(yield* suspensionOf, {
+        kind: "someday",
+        until: "2099-01-01T09:00:00.000Z",
+      });
+      yield* boardHandlers
+        .board_update_card({ cardId: ownCard, park: null })
+        .pipe(withScope(orphanThread));
+      assert.isUndefined(yield* suspensionOf);
+      // Promoting a card that is not parked is refused.
+      yield* Effect.flip(
+        boardHandlers
+          .board_update_card({ cardId: ownCard, park: null })
+          .pipe(withScope(orphanThread)),
+      );
+    }),
+  );
+
   it.effect(
     "board_archive_card takes the card off the board, board_unarchive_card puts it back",
     () =>

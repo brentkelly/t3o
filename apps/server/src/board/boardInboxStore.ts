@@ -1,10 +1,12 @@
 /**
  * T3o: the operator inbox's persisted state (T3O-158), `board_inbox_state` (migration 088).
- * One key -> JSON row per entry: `epoch`, `snooze:<itemKey>`, `ack:<itemKey>`. Entry rows
- * carry their card so a stage change or archive prunes them with one statement.
+ * One key -> JSON row per entry: `epoch`, `snooze:<itemKey>`, `ack:<itemKey>`, and B's
+ * `review:<list>` (T3O-160). Entry rows carry their card so a stage change or archive prunes
+ * them with one statement; review rows have none and are never pruned.
  */
 import {
   BoardInboxAcknowledgement,
+  BoardInboxReview,
   BoardInboxSnooze,
   IsoDateTime,
   normalizeBoardInboxState,
@@ -19,6 +21,7 @@ import * as SqlSchema from "effect/sql/SqlSchema";
 
 const SNOOZE_PREFIX = "snooze:";
 const ACK_PREFIX = "ack:";
+const REVIEW_PREFIX = "review:";
 const EPOCH_KEY = "epoch";
 
 const BoardInboxStateDbRow = Schema.Struct({
@@ -31,6 +34,8 @@ const decodeAck = Schema.decodeUnknownOption(Schema.fromJsonString(BoardInboxAck
 const decodeEpoch = Schema.decodeUnknownOption(Schema.fromJsonString(IsoDateTime));
 const encodeSnooze = Schema.encodeSync(Schema.fromJsonString(BoardInboxSnooze));
 const encodeAck = Schema.encodeSync(Schema.fromJsonString(BoardInboxAcknowledgement));
+const decodeReview = Schema.decodeUnknownOption(Schema.fromJsonString(BoardInboxReview));
+const encodeReview = Schema.encodeSync(Schema.fromJsonString(BoardInboxReview));
 
 /** The inbox slice from its rows; an unreadable row is skipped rather than failing the board. */
 export function boardInboxShellFromRows(
@@ -39,6 +44,7 @@ export function boardInboxShellFromRows(
   let epoch: string | null = null;
   const snoozes: Array<BoardInboxSnooze> = [];
   const acknowledged: Array<BoardInboxAcknowledgement> = [];
+  const reviews: Array<BoardInboxReview> = [];
   for (const row of rows) {
     if (row.key === EPOCH_KEY) {
       const decoded = decodeEpoch(row.value);
@@ -49,9 +55,12 @@ export function boardInboxShellFromRows(
     } else if (row.key.startsWith(ACK_PREFIX)) {
       const decoded = decodeAck(row.value);
       if (decoded._tag === "Some") acknowledged.push(decoded.value);
+    } else if (row.key.startsWith(REVIEW_PREFIX)) {
+      const decoded = decodeReview(row.value);
+      if (decoded._tag === "Some") reviews.push(decoded.value);
     }
   }
-  return { epoch, ...normalizeBoardInboxState({ snoozes, acknowledged }) };
+  return { epoch, ...normalizeBoardInboxState({ snoozes, acknowledged, reviews }) };
 }
 
 export function makeBoardInboxQueries(sql: SqlClient.SqlClient) {
@@ -66,11 +75,16 @@ export function makeBoardInboxQueries(sql: SqlClient.SqlClient) {
     execute: () => sql`
       DELETE FROM board_inbox_state
       WHERE key LIKE ${`${SNOOZE_PREFIX}%`} OR key LIKE ${`${ACK_PREFIX}%`}
+        OR key LIKE ${`${REVIEW_PREFIX}%`}
     `,
   });
 
   const insertEntry = SqlSchema.void({
-    Request: Schema.Struct({ key: Schema.String, cardId: Schema.String, value: Schema.String }),
+    Request: Schema.Struct({
+      key: Schema.String,
+      cardId: Schema.NullOr(Schema.String),
+      value: Schema.String,
+    }),
     execute: (row) => sql`
       INSERT OR REPLACE INTO board_inbox_state (key, card_id, value)
       VALUES (${row.key}, ${row.cardId}, ${row.value})
@@ -104,6 +118,13 @@ export function makeBoardInboxQueries(sql: SqlClient.SqlClient) {
           key: `${ACK_PREFIX}${ack.itemKey}`,
           cardId: ack.cardId,
           value: encodeAck(ack),
+        });
+      }
+      for (const review of state.reviews ?? []) {
+        yield* insertEntry({
+          key: `${REVIEW_PREFIX}${review.list}`,
+          cardId: null,
+          value: encodeReview(review),
         });
       }
     }),

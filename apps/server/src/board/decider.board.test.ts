@@ -2416,6 +2416,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("board decider", 
         stage: "ready",
         suspension: { kind: "eliminating", at: NOW, commitAt: NOW, resumeStep: false },
       });
+      const parkedCard = makeCard({
+        id: "card-parked",
+        stage: "ready",
+        suspension: { kind: "later", at: NOW, until: null, resumeStep: false },
+      });
       const linkedCard = makeCard({
         id: "card-linked",
         stage: "ready",
@@ -2618,6 +2623,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("board decider", 
             readyCard,
             archivedCard,
             eliminatingCard,
+            parkedCard,
             linkedCard,
             buildingCard,
             provisioningCard,
@@ -2839,6 +2845,26 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("board decider", 
           cardId: BoardCardId.make("card-eliminating"),
           createdAt: NOW,
         },
+        "board.card.park": {
+          type: "board.card.park",
+          commandId: CommandId.make("cmd-park"),
+          cardId: BoardCardId.make("card-ready"),
+          list: "someday",
+          createdAt: NOW,
+        },
+        "board.card.promote": {
+          type: "board.card.promote",
+          commandId: CommandId.make("cmd-promote"),
+          cardId: BoardCardId.make("card-parked"),
+          createdAt: NOW,
+        },
+        "board.card.set-park": {
+          type: "board.card.set-park",
+          commandId: CommandId.make("cmd-set-park"),
+          cardId: BoardCardId.make("card-parked"),
+          list: "someday",
+          createdAt: NOW,
+        },
         // Delete removes the card and rewrites the edges pointing at it —
         // `board.card-updated` on the dependents, never a move.
         "board.card.delete": {
@@ -2947,6 +2973,19 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("board decider", 
           type: "board.inbox.unacknowledge",
           commandId: CommandId.make("cmd-inbox-unacknowledge"),
           itemKeys: ["card:card-ready:info:ready"],
+          createdAt: NOW,
+        },
+        "board.inbox.review-done": {
+          type: "board.inbox.review-done",
+          commandId: CommandId.make("cmd-inbox-review-done"),
+          list: "later",
+          createdAt: NOW,
+        },
+        "board.inbox.snooze-review": {
+          type: "board.inbox.snooze-review",
+          commandId: CommandId.make("cmd-inbox-snooze-review"),
+          list: "later",
+          until: "2099-01-01T00:00:00.000Z",
           createdAt: NOW,
         },
         "board.split.cancel-approval": {
