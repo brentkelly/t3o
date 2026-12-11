@@ -426,38 +426,39 @@ describe("createBoardCardNotificationGate", () => {
       `needsHuman:stalled:building:${since}`,
     ]);
     expect(run(gate, [running], needsHumanAt + 60_000).fired).toEqual([]);
-    // The next episode is a new wait, raised at once while the step waits to retry.
+    // The next episode waits on the board's own retry: no alert until the retry fails too.
     const next = iso(needsHumanAt + 120_000);
     const retrying = observe(
       shell("building", { stalled: true, stalledReason: "waiting-retry", stallSince: next }),
       QUIET,
     );
     expect(run(gate, [retrying], needsHumanAt + 120_000)).toEqual({
-      fired: [`needsHuman:stalled:building:${next}`],
+      fired: [],
       cleared: ["card-1"],
       wakeAt: null,
     });
   });
 
-  it("raises one stall episode once across the board's nudge cycles", () => {
+  it("keeps the board's first retry quiet, and raises the episode once the retry fails", () => {
     const gate = createBoardCardNotificationGate();
     const since = iso(T0 - 60_000);
+    const silence = { lastActivityAt: since, timeoutMs: 600_000 };
     const retrying = observe(
       shell("building", { stalled: true, stalledReason: "waiting-retry", stallSince: since }),
       QUIET,
     );
     const nudged = observe(
       shell("building", { stepRunning: true, threadState: "working", stallSince: since }),
-      QUIET,
+      { ...QUIET, stallSilence: silence },
     );
+    const needsHumanAt = T0 - 60_000 + 600_000;
     run(gate, [observe(shell("building"), QUIET)]);
-    expect(run(gate, [retrying]).fired).toEqual([`needsHuman:stalled:building:${since}`]);
-    expect(run(gate, [nudged])).toEqual({ fired: [], cleared: [], wakeAt: null });
-    expect(run(gate, [retrying]).fired).toEqual([]);
-    // Real progress clears the episode, and only then is the wait reported over.
-    expect(run(gate, [observe(shell("building", { stepRunning: true }), QUIET)]).cleared).toEqual([
-      "card-1",
+    expect(run(gate, [retrying])).toEqual({ fired: [], cleared: [], wakeAt: null });
+    expect(run(gate, [nudged]).fired).toEqual([]);
+    expect(run(gate, [nudged], needsHumanAt).fired).toEqual([
+      `needsHuman:stalled:building:${since}`,
     ]);
+    expect(run(gate, [retrying], needsHumanAt + 1).fired).toEqual([]);
   });
 
   it("raises a question asked inside a stall episode as a question", () => {
@@ -472,20 +473,16 @@ describe("createBoardCardNotificationGate", () => {
       QUIET,
     );
     run(gate, [observe(shell("building"), QUIET)]);
-    expect(run(gate, [retrying]).fired).toEqual([`needsHuman:stalled:building:${since}`]);
+    expect(run(gate, [retrying]).fired).toEqual([]);
     expect(run(gate, [asking])).toEqual({
       fired: ["waiting:input:building"],
-      cleared: ["card-1"],
+      cleared: [],
       wakeAt: null,
     });
   });
 
   it("leaves a stall to CI when CI stopped on its time limit", () => {
-    const stalledCi = shell("building", {
-      stalled: true,
-      stalledReason: "waiting-retry",
-      stallSince: iso(T0 - 60_000),
-    });
+    const stalledCi = shell("building", { stallSince: iso(T0 - 60_000) });
     expect(reasonOf(stalledCi, QUIET)).toBe(`needsHuman:stalled:building:${iso(T0 - 60_000)}`);
     expect(
       reasonOf(

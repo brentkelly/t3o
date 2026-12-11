@@ -151,30 +151,36 @@ export function startBoardCardNotifications(
     return pathname.startsWith("/board") && (search as { card?: string }).card === cardId;
   };
   // T3o: the operator already sees a request on the thread they have open (T3O-161).
-  // Matched on the thread id alone: a worker's thread is routed under the worker's environment.
+  // Matched on the thread id alone: a worker's thread is routed under the worker's environment,
+  // or through the linked-thread route.
   const cardThreadOpen = (threadId: ThreadId | null) => {
     if (threadId === null) return false;
-    const params = (router.state.matches.at(-1)?.params ?? {}) as { threadId?: string };
-    return params.threadId === threadId;
+    const params = (router.state.matches.at(-1)?.params ?? {}) as {
+      threadId?: string;
+      linkedThreadId?: string;
+    };
+    return params.threadId === threadId || params.linkedThreadId === threadId;
   };
 
   const present = (environmentId: EnvironmentId, { card, reason }: BoardCardNotificationFiring) => {
     const { notificationMode: mode, inAppNotificationsEnabled } = getClientSettings();
     const body = `${card.key}: ${card.title}`;
+    const focused = document.visibilityState === "visible" && document.hasFocus();
+    // Only a question or permission prompt shows on the thread; every other alert is the card's.
+    const onThread = reason.reason === "input" || reason.reason === "permission";
+    if (
+      focused &&
+      (cardDetailOpen(card.cardId) || (onThread && cardThreadOpen(card.activeThreadId)))
+    ) {
+      return;
+    }
     if (hasNotificationSound(mode)) {
       void playNotificationSound("input", () =>
         hasNotificationSound(getClientSettings().notificationMode),
       );
     }
-    const focused = document.visibilityState === "visible" && document.hasFocus();
     if (focused) {
-      if (
-        !inAppNotificationsEnabled ||
-        cardDetailOpen(card.cardId) ||
-        cardThreadOpen(card.activeThreadId)
-      ) {
-        return;
-      }
+      if (!inAppNotificationsEnabled) return;
       const toastId: ToastId = toastManager.add({
         onRemove: (): void => {
           const remaining = (openToasts.get(card.cardId) ?? []).filter((id) => id !== toastId);

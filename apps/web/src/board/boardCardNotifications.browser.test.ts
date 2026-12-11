@@ -264,10 +264,14 @@ function setup() {
   stack.use(vi.spyOn(document, "hasFocus").mockImplementation(() => focused));
   const navigate = vi.fn();
   const location = { pathname: "/", search: {} as Record<string, string> };
-  const router = { state: { location }, navigate } as unknown as AnyRouter;
+  const matches: Array<{ params: Record<string, string> }> = [];
+  const router = { state: { location, matches }, navigate } as unknown as AnyRouter;
   return {
     navigate,
     location,
+    openRoute: (params: Record<string, string>) => {
+      matches.splice(0, matches.length, { params });
+    },
     focus: (value: boolean) => {
       focused = value;
     },
@@ -320,6 +324,22 @@ it("toasts in the app, except while that card is open", async () => {
   app.location.pathname = "/board";
   app.location.search = { card: "card-1" };
   app.setBoard("one", [card({ awaitingInput: true })]);
+  expect(state.toast).toHaveBeenCalledTimes(1);
+});
+
+it("quiets only a request on the open thread, before any sound", async () => {
+  await using app = setup();
+  state.inApp = true;
+  state.mode = "sound";
+  app.focus(true);
+  const onThread = { activeThreadId: "thread-1" as never };
+  app.setBoard("one", [card(onThread)]);
+  app.start();
+  app.openRoute({ linkedThreadId: "thread-1" });
+  app.setBoard("one", [card({ ...onThread, awaitingInput: true })]);
+  expect(state.toast).not.toHaveBeenCalled();
+  expect(state.sound).not.toHaveBeenCalled();
+  app.setBoard("one", [card({ ...onThread, stalled: true, stalledReason: "gave-up" })]);
   expect(state.toast).toHaveBeenCalledTimes(1);
 });
 

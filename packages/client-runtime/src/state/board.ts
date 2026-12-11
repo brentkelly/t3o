@@ -319,24 +319,31 @@ function withDerivedThreadFields(
       ? undefined
       : boardThreadStateSourceWithSubagents(thread, subagentRequests);
   });
-  const { threadState, awaitingInput, waitingOnBackground, awaitingSubagent } =
+  const { threadState, awaitingInput, waitingOnBackground, awaitingSubagent, awaitingSince } =
     deriveBoardCardThreadState(threads);
   if (
     card.threadState === threadState &&
     card.awaitingInput === awaitingInput &&
     (card.waitingOnBackground ?? false) === waitingOnBackground &&
-    (card.awaitingSubagent ?? false) === awaitingSubagent
+    (card.awaitingSubagent ?? false) === awaitingSubagent &&
+    (card.awaitingSince ?? null) === awaitingSince
   ) {
     return card;
   }
   // The key is omitted when false, matching the server's shell.
-  const { waitingOnBackground: _previous, awaitingSubagent: _previousSubagent, ...rest } = card;
+  const {
+    waitingOnBackground: _previous,
+    awaitingSubagent: _previousSubagent,
+    awaitingSince: _previousSince,
+    ...rest
+  } = card;
   return {
     ...rest,
     threadState,
     awaitingInput,
     ...(waitingOnBackground ? { waitingOnBackground: true } : {}),
     ...(awaitingSubagent ? { awaitingSubagent: true } : {}),
+    ...(awaitingSince === null ? {} : { awaitingSince }),
   };
 }
 

@@ -431,16 +431,20 @@ export function boardCardInboxItem(
   const stepAwaiting = working ? null : card.stepAwaiting;
 
   if (!activeChildren) {
+    // A thread's request is its own wait: a stage can raise several, one after another.
+    const raised = card.awaitingSince ?? null;
     if (card.awaitingInput || stepAwaiting === "question") {
-      return make("question", "input", "A thread on this card is waiting on your answer", false);
+      const item = make("question", "input", "A thread on this card is waiting on your answer", false);
+      return card.awaitingInput && raised !== null ? { ...item, waitingSince: raised } : item;
     }
     if (isBoardCardAwaitingPermission(card)) {
-      return make(
+      const item = make(
         "approval",
         "permission",
         "A thread on this card is waiting for you to approve or deny a request",
         false,
       );
+      return raised === null ? item : { ...item, waitingSince: raised };
     }
   }
   if (boardCardShellPendingSplit(card, ctx.stages) && card.splitApproved !== true) {
@@ -1052,13 +1056,17 @@ export function decideBoardInboxCommand(
       if (Date.parse(command.until) <= Date.parse(command.createdAt)) {
         return { error: "A snooze must end in the future." };
       }
+      // The wait the item showed. Without one, read it from the board as the card shell
+      // does (`boardStepShellFields`): a stall's episode start, else the park or stage entry.
       const card = board.cards.find((entry) => entry.id === parsed.cardId);
       const step = (board.stepStates ?? []).find((entry) => entry.cardId === parsed.cardId);
-      // The wait start the item shows, read as the card shell reads it (`boardStepShellFields`).
-      const waitingSince = boardInboxWaitingSince({
-        ...(step?.parkedAt === undefined ? {} : { parkedAt: step.parkedAt }),
-        ...(card?.stageEnteredAt === undefined ? {} : { stageEnteredAt: card.stageEnteredAt }),
-      });
+      const waitingSince =
+        command.waitingSince ??
+        (parsed.type === "stalled" ? step?.stallSince : undefined) ??
+        boardInboxWaitingSince({
+          ...(step?.parkedAt === undefined ? {} : { parkedAt: step.parkedAt }),
+          ...(card?.stageEnteredAt === undefined ? {} : { stageEnteredAt: card.stageEnteredAt }),
+        });
       const previous = inbox.snoozes.find((entry) => entry.itemKey === command.itemKey);
       const sameWait =
         previous !== undefined && previous.waitingSince === (waitingSince ?? undefined);
