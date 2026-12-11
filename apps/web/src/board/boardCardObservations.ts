@@ -22,9 +22,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 
-import * as DateTime from "effect/DateTime";
-
-import { deriveBoardThreadIdleSince } from "./boardAttentionSettle";
+import { boardCardStallSilence, deriveBoardThreadIdleSince } from "./boardAttentionSettle";
 import type { BoardCardNotificationObservation } from "./boardCardNotifications.logic";
 import { boardShellGroup } from "./boardGroups";
 
@@ -103,18 +101,8 @@ export function createBoardCardObserver(): (
           : false,
     });
     const idleByCard = deriveBoardThreadIdleSince({ cards, threadOf: sources.threadOf });
-    // Only a running step's stall reads the silence; the rest skip the thread lookup.
-    const stallSilenceOf = (card: BoardCardShell): BoardCardStallSilence | null => {
-      if (card.stallSince == null || !card.stepRunning) return null;
-      const thread =
-        card.activeThreadId === null ? undefined : sources.threadOf(card.activeThreadId);
-      const execution = resolveBoardStageExecution(boardSettings, card.stage);
-      return {
-        lastActivityAt:
-          thread?.updatedAt === undefined ? null : DateTime.formatIso(thread.updatedAt),
-        timeoutMs: "timeoutMs" in execution ? execution.timeoutMs : null,
-      };
-    };
+    const stallSilenceOf = (card: BoardCardShell): BoardCardStallSilence | null =>
+      boardCardStallSilence(card, sources.threadOf, boardSettings);
     const observations: Array<BoardCardNotificationObservation> = cards.map((card) => ({
       card,
       stages,
