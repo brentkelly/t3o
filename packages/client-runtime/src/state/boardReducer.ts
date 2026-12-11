@@ -282,8 +282,12 @@ export function applyBoardShellStreamEvent(
       const nextCards = cards.some((entry) => entry.cardId === card.cardId)
         ? Arr.map(cards, (entry) => (entry.cardId === card.cardId ? card : entry))
         : Arr.append(cards, card);
-      // T3o: a stage change ends the card's snoozes, as the server's fold does (T3O-158).
-      return withInboxPruned({ ...snapshot, cards: nextCards }, card.cardId, card.stage);
+      // T3o: a stage change or archive ends the card's snoozes, as the server's fold does (T3O-158).
+      return withInboxPruned(
+        { ...snapshot, cards: nextCards },
+        card.cardId,
+        card.archivedAt == null ? card.stage : null,
+      );
     }
     case "card-queued": {
       // The authoritative live flip of `queued`, `stepRunning` and the holding limit (absent

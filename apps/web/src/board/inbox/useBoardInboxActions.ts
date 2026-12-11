@@ -20,6 +20,7 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 
+import { boardInboxRetryAction } from "./boardInboxPresentation";
 import { showThreadUndoNotice } from "../../hooks/showThreadUndoNotice";
 import { useThreadActions } from "../../hooks/useThreadActions";
 import { newMessageId } from "../../lib/utils";
@@ -32,17 +33,6 @@ import { boardToast } from "../boardToast";
 const INBOX_UNDO_MS = 8_000;
 
 const isoOf = (ms: number) => new Date(ms).toISOString();
-
-/** What Retry runs for a failed card: what the card's own failure panel would choose. */
-export function boardInboxRetryAction(
-  item: BoardInboxCardItem,
-): "retry-ci" | "continue-step" | null {
-  if (item.reason === "ci-stopped") return "retry-ci";
-  if (item.reason === "stalled" || item.reason === "held" || item.reason === "stopped") {
-    return "continue-step";
-  }
-  return null;
-}
 
 export type BoardInboxThreadModes = Pick<
   OrchestrationV2ThreadShell,
@@ -62,6 +52,9 @@ export function useBoardInboxActions(boardEnvironmentId: EnvironmentId) {
   });
   const requeueStep = useAtomCommand(boardEnvironment.requeueStep, { reportFailure: false });
   const retryCi = useAtomCommand(boardEnvironment.retryCi, { reportFailure: false });
+  const startStageThread = useAtomCommand(boardEnvironment.startStageThread, {
+    reportFailure: false,
+  });
   const mergeCard = useAtomCommand(boardEnvironment.mergeCardPullRequest, {
     reportFailure: false,
   });
@@ -173,9 +166,11 @@ export function useBoardInboxActions(boardEnvironmentId: EnvironmentId) {
     const action = boardInboxRetryAction(item);
     if (action === null) return false;
     const input = { environmentId: boardEnvironmentId, input: { cardId: item.cardId } };
-    return action === "retry-ci"
-      ? report("CI could not be retried")(await retryCi(input))
-      : report("The step could not be continued")(await requeueStep(input));
+    if (action === "retry-ci") return report("CI could not be retried")(await retryCi(input));
+    if (action === "restart-stage") {
+      return report("The stage could not be restarted")(await startStageThread(input));
+    }
+    return report("The step could not be continued")(await requeueStep(input));
   };
 
   const merge = async (item: BoardInboxCardItem): Promise<boolean> =>

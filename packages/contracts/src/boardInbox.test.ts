@@ -257,7 +257,12 @@ const thread = (overrides: Partial<BoardInboxThreadShell> = {}): BoardInboxThrea
   ...overrides,
 });
 
-const threadCtx = { environmentId: "env-1", cardThreadIds: new Set<string>(), epoch: EPOCH };
+const threadCtx = {
+  environmentId: "env-1",
+  cardThreadIds: new Set<string>(),
+  cardThreadIdsComplete: true,
+  epoch: EPOCH,
+};
 
 describe("boardThreadInboxItem", () => {
   it("raises Info for an unvisited completed run, and nothing once visited", () => {
@@ -337,8 +342,8 @@ describe("boardThreadInboxItem", () => {
     expect(boardInboxOlderThreadCount([old, thread()], threadCtx)).toBe(1);
   });
 
-  it("shows only pending requests while the card-thread set is unknown", () => {
-    const unknown = { ...threadCtx, cardThreadIds: null };
+  it("shows only pending requests while the card-thread set is incomplete", () => {
+    const unknown = { ...threadCtx, cardThreadIdsComplete: false };
     expect(boardThreadInboxItem(thread(), unknown)).toBeNull();
     expect(boardThreadInboxItem(thread({ status: "failed" }), unknown)).toBeNull();
     expect(
@@ -350,6 +355,19 @@ describe("boardThreadInboxItem", () => {
         unknown,
       )?.type,
     ).toBe("approval");
+  });
+
+  it("never lists a known card thread's request, even while the set is incomplete", () => {
+    const waiting = thread({
+      status: "waiting",
+      pendingRuntimeRequest: { id: "req" as never, kind: "user_input", createdAt: utc(LATER) },
+    });
+    const linkedOnly = {
+      ...threadCtx,
+      cardThreadIds: new Set(["thread-a"]),
+      cardThreadIdsComplete: false,
+    };
+    expect(boardThreadInboxItem(waiting, linkedOnly)).toBeNull();
   });
 
   it("drops a snooze that newer activity woke", () => {

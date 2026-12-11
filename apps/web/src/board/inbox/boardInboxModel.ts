@@ -30,8 +30,10 @@ export interface BoardInboxCardObservation {
 export interface BoardInboxEnvironmentThreads {
   readonly environmentId: string;
   readonly threads: ReadonlyArray<BoardInboxThreadShell>;
-  /** The threads that belong to cards; null while this environment has not said. */
-  readonly cardThreadIds: ReadonlySet<string> | null;
+  /** The threads known to belong to cards: always excluded. */
+  readonly cardThreadIds: ReadonlySet<string>;
+  /** False until this environment names its card threads. */
+  readonly cardThreadIdsComplete: boolean;
 }
 
 export interface BoardInboxSources {
@@ -63,7 +65,8 @@ const sameItems = <T>(left: ReadonlyArray<T>, right: ReadonlyArray<T>) =>
  * and the ranked output while its items hold. One per mounted consumer.
  */
 export function createBoardInboxDeriver(): (sources: BoardInboxSources) => BoardInboxDerived {
-  const cardMemo = new WeakMap<BoardCardShell, Memo<BoardInboxCardItem | null>>();
+  let cardMemo = new WeakMap<BoardCardShell, Memo<BoardInboxCardItem | null>>();
+  let cardMemoStages: ReadonlyArray<BoardStageDefinition> | null = null;
   const threadMemo = new WeakMap<BoardInboxThreadShell, Memo<BoardInboxThreadItem | null>>();
   let previousItems: ReadonlyArray<BoardInboxItem> = [];
   let previousStages: ReadonlyArray<BoardStageDefinition> | null = null;
@@ -74,8 +77,7 @@ export function createBoardInboxDeriver(): (sources: BoardInboxSources) => Board
   // The card-thread set's identity in the memo key: the hook keeps it while its contents hold.
   const setIds = new WeakMap<ReadonlySet<string>, number>();
   let nextSetId = 0;
-  const setIdOf = (set: ReadonlySet<string> | null) => {
-    if (set === null) return "?";
+  const setIdOf = (set: ReadonlySet<string>) => {
     let id = setIds.get(set);
     if (id === undefined) {
       id = ++nextSetId;
@@ -90,6 +92,11 @@ export function createBoardInboxDeriver(): (sources: BoardInboxSources) => Board
     const ackKey = [...acknowledged].join(",");
     const items: Array<BoardInboxItem> = [];
     const working: Array<BoardCardShell> = [];
+    // A card's item reads the stage roles, so new stages re-derive every card.
+    if (cardMemoStages !== sources.stages) {
+      cardMemo = new WeakMap();
+      cardMemoStages = sources.stages;
+    }
 
     for (const observation of sources.observations) {
       if (observation.projectHidden) continue;
@@ -119,9 +126,10 @@ export function createBoardInboxDeriver(): (sources: BoardInboxSources) => Board
       const ctx = {
         environmentId: environment.environmentId,
         cardThreadIds: environment.cardThreadIds,
+        cardThreadIdsComplete: environment.cardThreadIdsComplete,
         epoch,
       };
-      const key = `${environment.environmentId}|${setIdOf(environment.cardThreadIds)}|${epoch}`;
+      const key = `${environment.environmentId}|${setIdOf(environment.cardThreadIds)}|${environment.cardThreadIdsComplete}|${epoch}`;
       for (const thread of environment.threads) {
         let memo = threadMemo.get(thread);
         if (memo?.key !== key) {

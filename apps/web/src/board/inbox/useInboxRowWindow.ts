@@ -2,7 +2,7 @@
  * T3o: the inbox lists render only their visible rows, windowed the way the board's List view
  * windows its rows (`boardListRowWindow`). Rows have one fixed height so the window is exact.
  */
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 
 import { observeResize } from "../../lib/observeResize";
 import { boardListRowWindow } from "../boardList";
@@ -14,10 +14,10 @@ const OVERSCAN = 8;
 const INITIAL_HEIGHT = 20 * BOARD_INBOX_ROW_HEIGHT;
 
 export function useInboxRowWindow(rowCount: number) {
-  const ref = useRef<HTMLDivElement | null>(null);
+  const elementRef = useRef<HTMLDivElement | null>(null);
   const [viewport, setViewport] = useState({ scrollTop: 0, height: INITIAL_HEIGHT });
   const measure = () => {
-    const element = ref.current;
+    const element = elementRef.current;
     if (element === null) return;
     const { scrollTop, clientHeight: height } = element;
     setViewport((current) =>
@@ -26,13 +26,18 @@ export function useInboxRowWindow(rowCount: number) {
         : { scrollTop, height },
     );
   };
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- observes the scroller's size to window the rows
-  useEffect(() => {
-    measure();
-    const element = ref.current;
+  // A callback ref, not an effect: the scroller remounts (a list switch, a phone opening an
+  // item), and each new element must be measured from its own scroll offset and observed.
+  const ref = (element: HTMLDivElement | null) => {
+    elementRef.current = element;
     if (element === null) return;
-    return observeResize(element, measure);
-  }, [measure]);
+    measure();
+    const stop = observeResize(element, measure);
+    return () => {
+      stop();
+      if (elementRef.current === element) elementRef.current = null;
+    };
+  };
   const { start, end } = boardListRowWindow({
     scrollTop: viewport.scrollTop,
     viewportHeight: viewport.height,
@@ -42,7 +47,7 @@ export function useInboxRowWindow(rowCount: number) {
   });
   /** Scrolls the list just enough to show row `index`. */
   const reveal = (index: number) => {
-    const element = ref.current;
+    const element = elementRef.current;
     if (element === null) return;
     const top = index * BOARD_INBOX_ROW_HEIGHT;
     if (top < element.scrollTop) element.scrollTop = top;

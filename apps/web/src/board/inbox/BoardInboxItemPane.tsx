@@ -23,8 +23,8 @@ import { BoardHint } from "../BoardHint";
 import { useEnvironmentThread } from "../../state/threads";
 import { BoardInboxSnoozePopover } from "./BoardInboxSnoozePopover";
 import { BoardInboxTag, BoardInboxTypeLabel, boardInboxThreadRef } from "./BoardInboxRow";
-import { boardInboxPrompt, boardInboxWait } from "./boardInboxPresentation";
-import { boardInboxRetryAction, type useBoardInboxActions } from "./useBoardInboxActions";
+import { boardInboxPrompt, boardInboxRetryAction, boardInboxWait } from "./boardInboxPresentation";
+import type { useBoardInboxActions } from "./useBoardInboxActions";
 
 type Actions = ReturnType<typeof useBoardInboxActions>;
 
@@ -417,7 +417,13 @@ export function BoardInboxItemPane({
         {retry !== null && card !== null && gone === null ? (
           <TriageButton
             disabled={sending}
-            effect={retry === "retry-ci" ? "Runs CI again" : "Continues the stalled step"}
+            effect={
+              retry === "retry-ci"
+                ? "Runs CI again"
+                : retry === "restart-stage"
+                  ? "Restarts the stage with a new thread"
+                  : "Continues the stalled step"
+            }
             label="Retry"
             onClick={() => run(() => actions.retry(card))}
           />

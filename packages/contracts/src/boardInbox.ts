@@ -443,8 +443,10 @@ export type BoardInboxThreadShell = Pick<
 
 export interface BoardThreadInboxContext {
   readonly environmentId: string;
-  /** Threads that belong to cards. Null while unknown: only pending requests show then. */
-  readonly cardThreadIds: ReadonlySet<string> | null;
+  /** Threads known to belong to cards. Always excluded, even while the set is incomplete. */
+  readonly cardThreadIds: ReadonlySet<string>;
+  /** False until the environment names its card threads: only pending requests show then. */
+  readonly cardThreadIdsComplete: boolean;
   readonly epoch: string | null;
 }
 
@@ -483,13 +485,13 @@ function effectiveSnoozedUntil(thread: BoardInboxThreadShell): number | null {
 /** Whether a thread is a plain thread: top level, not a card's, not delegated, live. */
 function isBoardInboxPlainThread(
   thread: BoardInboxThreadShell,
-  cardThreadIds: ReadonlySet<string> | null,
+  cardThreadIds: ReadonlySet<string>,
 ): boolean {
   if (!isListedThreadLineage(thread.lineage)) return false;
   if (thread.delegatedFrom != null || thread.workflowRun != null) return false;
   if (thread.archivedAt !== null || thread.deletedAt !== null) return false;
   if (thread.settledOverride === "settled") return false;
-  return cardThreadIds === null || !cardThreadIds.has(thread.id);
+  return !cardThreadIds.has(thread.id);
 }
 
 /** A plain thread's inbox item, or null. */
@@ -520,7 +522,7 @@ export function boardThreadInboxItem(
     };
   }
   // Not yet known which threads are cards': a card's thread must never flash in as Info.
-  if (ctx.cardThreadIds === null) return null;
+  if (!ctx.cardThreadIdsComplete) return null;
   const runKey = `thread:${ctx.environmentId}:${thread.id}:${thread.latestRunId ?? "none"}`;
   const completedAt = toIso(thread.latestRunCompletedAt);
   if (thread.status === "failed") {
@@ -565,7 +567,7 @@ export function boardInboxOlderThreadCount(
   threads: ReadonlyArray<BoardInboxThreadShell>,
   ctx: BoardThreadInboxContext,
 ): number {
-  if (ctx.epoch === null || ctx.cardThreadIds === null) return 0;
+  if (ctx.epoch === null || !ctx.cardThreadIdsComplete) return 0;
   const epochMs = Date.parse(ctx.epoch);
   let count = 0;
   for (const thread of threads) {

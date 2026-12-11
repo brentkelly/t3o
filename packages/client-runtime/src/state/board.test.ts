@@ -438,6 +438,15 @@ describe("board shell reducer", () => {
     });
     expect(moved.inbox?.snoozes).toEqual([]);
     expect(moved.inbox?.epoch).toBe(NOW);
+    const archived = applyBoardShellStreamEvent(snoozed, {
+      kind: "card-upserted",
+      sequence: 3,
+      card: cardShell("card-1", {
+        stage: BOARD_SEED_STAGE_IDS.building,
+        archivedAt: "2026-01-01T12:00:00.000Z",
+      }),
+    });
+    expect(archived.inbox?.snoozes).toEqual([]);
   });
 
   it("a card that stalls out of the queue drops its queue badge with it", () => {

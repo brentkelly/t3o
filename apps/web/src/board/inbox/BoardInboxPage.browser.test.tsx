@@ -149,6 +149,16 @@ describe("BoardInboxPage", () => {
     await using screen = await render(<BoardInboxPage />, { router: "/inbox" });
 
     await expect.element(screen.getByRole("button", { name: /Approve plan/ })).toBeVisible();
+    // Typing: Option+A types a character on macOS, so it must not answer.
+    const field = document.createElement("textarea");
+    document.body.append(field);
+    field.focus();
+    field.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "a", code: "KeyA", altKey: true, bubbles: true }),
+    );
+    field.remove();
+    expect(actions.signOffPlan).not.toHaveBeenCalled();
+
     window.dispatchEvent(
       new KeyboardEvent("keydown", { key: "a", code: "KeyA", altKey: true, bubbles: true }),
     );
@@ -178,5 +188,30 @@ describe("BoardInboxPage", () => {
           .getByRole("button", { name: /Paginate the audit log/ }),
       )
       .toBeVisible();
+  });
+
+  it("windows the rows from a remounted list's own scroll offset", async () => {
+    vi.clearAllMocks();
+    await page.viewport(1280, 800);
+    const many = Array.from({ length: 60 }, (_, index) => ({
+      ...threadItem,
+      key: `thread:env-inbox-test:thread-${index}:run-1`,
+      threadId: `thread-${index}`,
+      title: `Thread number ${index}`,
+    }));
+    state.view = view(many);
+    await using screen = await render(<BoardInboxPage />, { router: "/inbox" });
+
+    const first = screen.getByRole("button", { name: /Thread number 2\b/ });
+    await expect.element(first).toBeVisible();
+    const scroller = first.element().closest<HTMLElement>(".overflow-y-auto")!;
+    scroller.scrollTop = 2_400;
+    scroller.dispatchEvent(new Event("scroll"));
+    await expect.element(first).not.toBeInTheDocument();
+
+    // The list unmounts and comes back at the top: its first rows must render, not padding.
+    await screen.getByRole("tab", { name: /Working/ }).click();
+    await screen.getByRole("tab", { name: /Needs you/ }).click();
+    await expect.element(screen.getByRole("button", { name: /Thread number 2\b/ })).toBeVisible();
   });
 });

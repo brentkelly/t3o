@@ -69,16 +69,19 @@ const boardInboxAtom = Atom.family((key: string) => {
       const threads = get(environmentThreadShells.environmentThreadsAtom(id));
       const named = get(olderSettledThreads.olderSettledAtom(id, true))?.boardCardThreadIds;
       const prior = previousEnvironments.find((entry) => entry.environmentId === id);
-      // Until a server names its card threads, only pending requests show from it.
+      // The board's own links always count; until a server names its card threads, only
+      // pending requests show from it.
+      const cardThreadIdsComplete = named != null;
+      const known = named ?? EMPTY_IDS;
       const cardThreadIds =
-        named == null
-          ? null
-          : prior?.cardThreadIds != null && sameUnion(prior.cardThreadIds, named, linked)
-            ? prior.cardThreadIds
-            : new Set<string>([...named, ...linked]);
-      return prior?.threads === threads && prior.cardThreadIds === cardThreadIds
+        prior !== undefined && sameUnion(prior.cardThreadIds, known, linked)
+          ? prior.cardThreadIds
+          : new Set<string>([...known, ...linked]);
+      return prior?.threads === threads &&
+        prior.cardThreadIds === cardThreadIds &&
+        prior.cardThreadIdsComplete === cardThreadIdsComplete
         ? prior
-        : { environmentId: id, threads, cardThreadIds };
+        : { environmentId: id, threads, cardThreadIds, cardThreadIdsComplete };
     });
     previousEnvironments = environments;
     const inbox = get(boardEnvironment.inboxAtom(environmentId));
@@ -97,6 +100,8 @@ const boardInboxAtom = Atom.family((key: string) => {
     return previous;
   }).pipe(Atom.withLabel(`t3o-board-inbox:${key}`));
 });
+
+const EMPTY_IDS: ReadonlySet<string> = new Set();
 
 function sameUnion(
   prior: ReadonlySet<string>,

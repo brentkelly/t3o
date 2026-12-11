@@ -98,11 +98,21 @@ describe("createBoardInboxDeriver", () => {
     });
     const threads = [waiting("thread-a"), waiting("thread-b")];
     const derive = createBoardInboxDeriver();
-    const withCardThreads = (ids: ReadonlyArray<string>): BoardInboxSources => ({
+    const withCardThreads = (ids: ReadonlyArray<string>, complete = true): BoardInboxSources => ({
       ...sources([]),
-      environments: [{ environmentId: "env-1", threads, cardThreadIds: new Set(ids) }],
+      environments: [
+        {
+          environmentId: "env-1",
+          threads,
+          cardThreadIds: new Set(ids),
+          cardThreadIdsComplete: complete,
+        },
+      ],
     });
     const titles = (derived: ReturnType<typeof derive>) => derived.ranked.map((item) => item.title);
+    // Before the environment names its card threads, a thread the board links is still a card's:
+    // its question is the card's item, never a second thread item.
+    expect(titles(derive(withCardThreads(["thread-a"], false)))).toEqual(["thread-b"]);
     expect(titles(derive(withCardThreads(["thread-a"])))).toEqual(["thread-b"]);
     // Same size, different members: thread-a is now plain.
     expect(titles(derive(withCardThreads(["thread-b"])))).toEqual(["thread-a"]);

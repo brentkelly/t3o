@@ -1,4 +1,4 @@
-import type { BoardCardShell } from "@t3tools/contracts";
+import type { BoardCardShell, BoardInboxCardItem } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -6,6 +6,7 @@ import {
   boardInboxAnsweredPhases,
   boardInboxWorkingRows,
   boardInboxCustomSnooze,
+  boardInboxRetryAction,
   boardInboxSnoozePresets,
 } from "./boardInboxPresentation";
 
@@ -101,5 +102,19 @@ describe("boardInboxWorkingRows", () => {
       timed: 60 * 60_000,
       unknown: 15 * 60_000,
     });
+  });
+});
+
+describe("boardInboxRetryAction", () => {
+  it("continues only a parked step and restarts a settled one", () => {
+    const retry = (reason: BoardInboxCardItem["reason"]) =>
+      boardInboxRetryAction({ reason } as BoardInboxCardItem);
+    expect(retry("ci-stopped")).toBe("retry-ci");
+    expect(retry("stalled")).toBe("continue-step");
+    expect(retry("stopped")).toBe("continue-step");
+    // `held` follows a terminal settle, which the server refuses to requeue.
+    expect(retry("held")).toBe("restart-stage");
+    expect(retry("no-pr")).toBeNull();
+    expect(retry("review-stuck")).toBeNull();
   });
 });

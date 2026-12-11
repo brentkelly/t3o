@@ -162,13 +162,20 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
   const [eliminateArmed, setEliminateArmed] = useState<string | null>(null);
   const replyRef = useRef<HTMLTextAreaElement | null>(null);
 
-  const activeKey = isPhone ? (search.item ?? null) : (selectedKey ?? needsYou[0]?.key ?? null);
+  // Gone means gone from the inbox, not hidden by the project filter: a filtered-out selection
+  // is dropped, never shown as answered elsewhere.
+  const waitingKeys = new Set(view.clock.needsYou.map((item) => item.key));
+  const chosen = isPhone ? (search.item ?? null) : selectedKey;
+  const filteredOut =
+    chosen !== null && waitingKeys.has(chosen) && !needsYou.some((item) => item.key === chosen);
+  const activeKey = isPhone
+    ? filteredOut
+      ? null
+      : chosen
+    : ((filteredOut ? null : chosen) ?? needsYou[0]?.key ?? null);
   const live =
     activeKey === null ? null : (needsYou.find((item) => item.key === activeKey) ?? null);
-  const nextAnswered = boardInboxAnsweredPhases(
-    answered,
-    new Set(needsYou.map((item) => item.key)),
-  );
+  const nextAnswered = boardInboxAnsweredPhases(answered, waitingKeys);
   if (nextAnswered !== answered) setAnswered(nextAnswered);
   if (live !== null && live !== shown) setShown(live);
   const current = live ?? (shown?.key === activeKey ? shown : null);
@@ -259,7 +266,8 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
     if (event.defaultPrevented || event.isComposing || event.repeat) return;
     const command = resolveShortcutCommand(event, keybindings, { context: { inboxFocus: true } });
     if (command === "inbox.answer" || command === "inbox.snooze" || command === "inbox.eliminate") {
-      if (list !== "needs-you" || current === null) return;
+      // Option+letter types a character on macOS, and an answer sent mid-reply has no undo.
+      if (list !== "needs-you" || current === null || isTypingTarget(event.target)) return;
       event.preventDefault();
       if (command === "inbox.snooze") setSnoozeOpen(true);
       else if (command === "inbox.eliminate") eliminate();

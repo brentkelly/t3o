@@ -5,6 +5,7 @@
 import type {
   BoardCardShell,
   BoardCardThreadShell,
+  BoardInboxCardItem,
   BoardInboxCardReason,
   BoardInboxItem,
   BoardInboxItemType,
@@ -203,4 +204,18 @@ export function boardInboxWorkingRows(input: {
     (a, b) =>
       (a.lastOutputAt ?? Number.POSITIVE_INFINITY) - (b.lastOutputAt ?? Number.POSITIVE_INFINITY),
   );
+}
+
+/**
+ * What Retry runs for a card: what the card's own recovery would choose. A parked step (a
+ * stall, or an agent that stopped without asking) is continued; `held` follows a terminal
+ * settle, which the server refuses to requeue, so its stage restarts.
+ */
+export function boardInboxRetryAction(
+  item: BoardInboxCardItem,
+): "retry-ci" | "continue-step" | "restart-stage" | null {
+  if (item.reason === "ci-stopped") return "retry-ci";
+  if (item.reason === "stalled" || item.reason === "stopped") return "continue-step";
+  if (item.reason === "held") return "restart-stage";
+  return null;
 }
