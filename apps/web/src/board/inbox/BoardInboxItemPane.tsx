@@ -25,6 +25,7 @@ import { BoardInboxSnoozePopover } from "./BoardInboxSnoozePopover";
 import { BoardInboxTag, BoardInboxTypeLabel, useBoardInboxThreadRef } from "./BoardInboxRow";
 import {
   BOARD_INBOX_NUDGE_TEXT,
+  boardInboxAge,
   boardInboxNudgeKey,
   boardInboxNudgeable,
   boardInboxPrompt,
@@ -44,8 +45,10 @@ export interface BoardInboxPaneHandle {
 
 const OPTION_ATTRIBUTE = "data-inbox-option";
 
-/** Stall episodes nudged this session; the same episode still listed shows the note. */
-const nudgedEpisodes = new Set<string>();
+/** When each stall episode was nudged this session; the same episode still listed shows the note. */
+const nudgedEpisodes = new Map<string, number>();
+/** How long a nudge gets to show progress before the pane says it had none. */
+const NUDGE_NOTE_AFTER_MS = 60_000;
 
 /** Up and Down move between the question's options while one has focus. */
 function moveOptionFocus(event: React.KeyboardEvent<HTMLButtonElement>) {
@@ -204,21 +207,24 @@ export function BoardInboxItemPane({
   const card: BoardInboxCardItem | null = item.kind === "card" ? item : null;
   const nudgeable = boardInboxNudgeable(item);
   const nudgeKey = boardInboxNudgeKey(item);
-  const [nudged, setNudged] = useState(() => nudgedEpisodes.has(nudgeKey));
+  const [nudgedAt, setNudgedAt] = useState(() => nudgedEpisodes.get(nudgeKey) ?? null);
   const retry = card === null || nudgeable ? null : boardInboxRetryAction(card);
-  // A live thread takes the nudge as a turn; a card step without one goes back in the queue.
-  const threadRunning = shell !== null && shell.source.activityRunStatus != null;
+  // The step's thread, idle or not, takes the nudge as a turn; a card step whose thread is gone
+  // goes back in the queue, which carries no message, so the operator's text stays to send.
   const nudge = () => {
     const text = reply.trim() === "" ? BOARD_INBOX_NUDGE_TEXT : reply.trim();
     const markNudged = () => {
-      nudgedEpisodes.add(nudgeKey);
-      setNudged(true);
-      setReply("");
+      const at = Date.now();
+      nudgedEpisodes.set(nudgeKey, at);
+      setNudgedAt(at);
     };
-    if (ref !== null && shell !== null && (threadRunning || card === null)) {
+    if (ref !== null && shell !== null) {
       run(
         () => actions.sendInstruction(ref.environmentId, ref.threadId as ThreadId, text, shell),
-        markNudged,
+        () => {
+          markNudged();
+          setReply("");
+        },
       );
     } else if (card !== null) {
       run(() => actions.requeue(card), markNudged);
@@ -345,9 +351,13 @@ export function BoardInboxItemPane({
           <ArrowUpRightIcon aria-hidden className="size-3" />
         </button>
         <h2 className="text-board-15 font-semibold text-foreground">{heading}</h2>
-        {nudgeable && nudged && gone === null ? (
+        {nudgeable &&
+        nudgedAt !== null &&
+        now - nudgedAt >= NUDGE_NOTE_AFTER_MS &&
+        gone === null ? (
           <p className="text-board-12-5 text-warning-foreground" role="status">
-            Still no progress after your nudge. Restart the step, or open the thread to look.
+            Still no progress after your nudge ({boardInboxAge(nudgedAt, now)} ago). Restart the
+            step, or open the thread to look.
           </p>
         ) : null}
         {primary}
@@ -472,9 +482,11 @@ export function BoardInboxItemPane({
           <TriageButton
             disabled={sending || (shell === null && card === null)}
             effect={
-              reply.trim() === ""
-                ? "Tells the agent to continue"
-                : "Sends your instruction to the agent"
+              shell === null
+                ? "Puts the step back in the queue; send your instruction once it starts"
+                : reply.trim() === ""
+                  ? "Tells the agent to continue"
+                  : "Sends your instruction to the agent"
             }
             label="Nudge"
             onClick={nudge}
