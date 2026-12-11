@@ -271,6 +271,8 @@ export interface BoardCardNotificationFiring {
 
 interface CardMemory {
   readonly key: string | null;
+  /** The stall episode (`stallSince`) the gate last raised, kept across the board's nudges. */
+  readonly stallSince: string | null;
   /** The card's raw (graceless) key and when the notifier first saw it. */
   readonly firstSeenKey: string | null;
   readonly firstSeenAt: number;
@@ -411,8 +413,15 @@ export function createBoardCardNotificationGate() {
         const priorKey = prior?.key ?? null;
         // A worker blip or a move hides a wait without ending it: an accepted one stays accepted.
         const accepted = silent || prior === undefined || computed.masked?.key === priorKey;
+        // A nudge runs the step again, so the episode's verdict lapses; one episode is one wait.
+        const episodeHeld =
+          computed.shown === null &&
+          computed.masked === null &&
+          priorKey !== null &&
+          card.stallSince != null &&
+          prior?.stallSince === card.stallSince;
         const reason = computed.shown ?? (accepted ? computed.masked : null);
-        const key = reason?.key ?? null;
+        const key = episodeHeld ? priorKey : (reason?.key ?? null);
         const atMergeStage =
           observation.mergeStageId !== null && card.stage === observation.mergeStageId;
         let mergeVisitAlerted = atMergeStage && (prior?.mergeVisitAlerted ?? false);
@@ -441,6 +450,10 @@ export function createBoardCardNotificationGate() {
         }
         next.set(card.cardId, {
           key,
+          stallSince:
+            card.stallSince != null && key === `needsHuman:stalled:${card.stage}:${card.stallSince}`
+              ? card.stallSince
+              : null,
           firstSeenKey,
           firstSeenAt,
           mergeVisitAlerted,

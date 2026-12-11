@@ -439,6 +439,27 @@ describe("createBoardCardNotificationGate", () => {
     });
   });
 
+  it("raises one stall episode once across the board's nudge cycles", () => {
+    const gate = createBoardCardNotificationGate();
+    const since = iso(T0 - 60_000);
+    const retrying = observe(
+      shell("building", { stalled: true, stalledReason: "waiting-retry", stallSince: since }),
+      QUIET,
+    );
+    const nudged = observe(
+      shell("building", { stepRunning: true, threadState: "working", stallSince: since }),
+      QUIET,
+    );
+    run(gate, [observe(shell("building"), QUIET)]);
+    expect(run(gate, [retrying]).fired).toEqual([`needsHuman:stalled:building:${since}`]);
+    expect(run(gate, [nudged])).toEqual({ fired: [], cleared: [], wakeAt: null });
+    expect(run(gate, [retrying]).fired).toEqual([]);
+    // Real progress clears the episode, and only then is the wait reported over.
+    expect(run(gate, [observe(shell("building", { stepRunning: true }), QUIET)]).cleared).toEqual([
+      "card-1",
+    ]);
+  });
+
   it("leaves a stall to CI when CI stopped on its time limit", () => {
     const stalledCi = shell("building", {
       stalled: true,
