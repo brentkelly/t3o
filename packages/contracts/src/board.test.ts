@@ -658,6 +658,7 @@ describe("board card shell derivation", () => {
       awaitingInput: true,
       waitingOnBackground: false,
       awaitingSubagent: false,
+      awaitingSince: null,
     });
     expect(
       deriveBoardCardThreadState({
@@ -670,6 +671,7 @@ describe("board card shell derivation", () => {
       awaitingInput: false,
       waitingOnBackground: false,
       awaitingSubagent: false,
+      awaitingSince: null,
     });
     // A session that died mid-prompt keeps its approval row, but nobody can
     // approve into it: the card reads failed, not Needs permission.
@@ -684,6 +686,7 @@ describe("board card shell derivation", () => {
       awaitingInput: false,
       waitingOnBackground: false,
       awaitingSubagent: false,
+      awaitingSince: null,
     });
     expect(
       deriveBoardCardThreadState({
@@ -1173,6 +1176,7 @@ describe("deriveBoardCardThreadState aggregates across live threads (t3o-18, D7)
       awaitingInput: false,
       waitingOnBackground: false,
       awaitingSubagent: false,
+      awaitingSince: null,
     });
   });
 
@@ -2157,6 +2161,7 @@ describe("cards that need a human (boardCardAttention)", () => {
         awaitingInput: false,
         waitingOnBackground: false,
         awaitingSubagent: true,
+        awaitingSince: null,
       });
       const flag = attention({
         threadState: derived.threadState,
