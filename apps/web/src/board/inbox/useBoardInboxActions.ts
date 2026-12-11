@@ -163,26 +163,29 @@ export function useBoardInboxActions(boardEnvironmentId: EnvironmentId) {
     ).then((results) => results.every(Boolean));
     if (cardKeys.length === 0) return settled;
     let ok = true;
+    // A failed batch still leaves the earlier ones acknowledged, and those keep their Undo.
+    const acknowledged: Array<string> = [];
     for (const itemKeys of keyBatches(cardKeys)) {
       ok = report("Not acknowledged")(
         await acknowledgeCards({ environmentId: boardEnvironmentId, input: { itemKeys } }),
       );
       if (!ok) break;
+      acknowledged.push(...itemKeys);
     }
-    if (!ok) {
+    if (acknowledged.length === 0) {
       await settled;
       return false;
     }
-    const only = items.find((item) => item.key === cardKeys[0]);
+    const only = items.find((item) => item.key === acknowledged[0]);
     const summary =
-      cardKeys.length === 1 && only?.kind === "card"
+      acknowledged.length === 1 && only?.kind === "card"
         ? `Acknowledged ${only.cardKey}`
-        : `Acknowledged ${cardKeys.length} items`;
+        : `Acknowledged ${acknowledged.length} items`;
     showThreadUndoNotice({
       action: "Settled",
-      claim: ThreadUndo.begin("inbox-acknowledge", cardKeys.join(",")),
+      claim: ThreadUndo.begin("inbox-acknowledge", acknowledged.join(",")),
       undo: async () => {
-        const [first = cardKeys, ...rest] = keyBatches(cardKeys);
+        const [first = acknowledged, ...rest] = keyBatches(acknowledged);
         const unacknowledge = (itemKeys: ReadonlyArray<string>) =>
           unacknowledgeCards({ environmentId: boardEnvironmentId, input: { itemKeys } });
         let result = await unacknowledge(first);
@@ -195,7 +198,7 @@ export function useBoardInboxActions(boardEnvironmentId: EnvironmentId) {
       failureTitle: "The acknowledgement was not undone",
       inbox: { summary, undone: "Back in the inbox", expiresMs: INBOX_UNDO_MS },
     });
-    return settled;
+    return (await settled) && ok;
   };
 
   /** Archives a plain thread; never deletes. Its undo is unarchive. A stalled thread is still

@@ -2386,10 +2386,18 @@ it.layer(makeLayer("t3o-board-mcp-test-"))("board mcp toolkit", (it) => {
         createdAt: t0,
       });
       assert.include((yield* Effect.flip(parkLeaf)).message, "the operator's call");
+      runPresence.set(own.ownThread, "unknown");
+      assert.include((yield* Effect.flip(parkLeaf)).message, "the operator's call");
       const cards = yield* readCards;
       const card = cards.find((candidate) => candidate.id === leaf.cardId);
       assert.isUndefined(card?.suspension);
       assert.isUndefined(card?.focusedAt);
+      // A person later driving that finished step's thread is the operator.
+      runPresence.set(own.ownThread, "yes");
+      yield* parkLeaf;
+      runPresence.delete(own.ownThread);
+      const parked = (yield* readCards).find((candidate) => candidate.id === leaf.cardId);
+      assert.isDefined(parked?.suspension);
     }),
   );
 

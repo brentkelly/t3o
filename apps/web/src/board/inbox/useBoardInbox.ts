@@ -177,6 +177,7 @@ export interface BoardInboxView extends BoardInboxSnapshot {
 }
 
 const DISPLAY_TICK_MS = 60_000;
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
 
 /**
  * The inbox for the board this device shows, with snoozes and the settle grace applied.
@@ -208,7 +209,16 @@ export function useBoardInbox(options?: { readonly displayTick?: boolean }): Boa
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a timer: re-runs the clock pass when a snooze ends or a settle grace runs out
   useEffect(() => {
     if (nextBoundary === null) return;
-    const timer = setTimeout(() => setNow(Date.now()), Math.max(0, nextBoundary - Date.now()) + 1);
+    let timer: ReturnType<typeof setTimeout>;
+    // setTimeout fires at once past 2^31-1 ms, so a far boundary is waited for in clamped legs.
+    const arm = () => {
+      const delay = Math.max(0, nextBoundary - Date.now()) + 1;
+      timer = setTimeout(
+        delay > MAX_TIMER_DELAY_MS ? arm : () => setNow(Date.now()),
+        Math.min(delay, MAX_TIMER_DELAY_MS),
+      );
+    };
+    arm();
     return () => clearTimeout(timer);
   }, [nextBoundary]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a timer: wait and quiet labels refresh once a minute

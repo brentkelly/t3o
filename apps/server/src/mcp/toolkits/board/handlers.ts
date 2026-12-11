@@ -1039,8 +1039,9 @@ const UNATTENDED_TRIAGE_REFUSAL =
 
 /**
  * T3o: refuse the operator's triage from a run with no person (T3O-157): everything
- * `refuseUnattendedApproval` refuses, plus a step agent that has already completed its step and
- * is finishing its turn, which no longer owns a live step row to be judged by.
+ * `refuseUnattendedApproval` refuses, plus a thread that ran an unattended step on the card and has
+ * finished it, unless a person took part in its in-flight run. The board's own turn that completed
+ * the step has none; a person later driving that thread does.
  */
 const refuseUnattendedTriage = Effect.fn("BoardToolkit.refuseUnattendedTriage")(function* (
   deps: BoardToolDeps,
@@ -1053,12 +1054,16 @@ const refuseUnattendedTriage = Effect.fn("BoardToolkit.refuseUnattendedTriage")(
   if (own === null) return;
   const state = boardCardStepState(board, own.id);
   const liveStep = state !== null && state.threadId === threadId;
-  const finishedStep =
-    !liveStep &&
-    (board.stepCompletions ?? []).some(
-      (completion) => completion.cardId === own.id && completion.threadId === threadId,
-    );
-  if ((liveStep && !state.humanInLoop) || finishedStep) {
+  const ranStep = liveStep
+    ? !state.humanInLoop
+    : (board.stepCompletions ?? []).some(
+        (completion) => completion.cardId === own.id && completion.threadId === threadId,
+      );
+  if (!ranStep) return;
+  const person = yield* deps.threads
+    .personInCurrentRun(threadId)
+    .pipe(Effect.orElseSucceed(() => "unknown" as const));
+  if (person !== "yes") {
     return yield* new BoardToolError({ code: "invalid-input", message: UNATTENDED_TRIAGE_REFUSAL });
   }
 });
