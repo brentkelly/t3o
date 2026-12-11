@@ -15063,9 +15063,9 @@ const make = Effect.gen(function* () {
   );
 
   /**
-   * T3o: the inbox wait log (T3O-161): one row per blocking card item, opened and closed as the
-   * server's own derivation lists it. A Stalled row ignores the silence clause, so one stall is
-   * one wait. A card whose thread can't be read this tick keeps its rows as they are.
+   * T3o: the inbox wait log (T3O-161), one row per blocking card item. A Stalled row ignores the
+   * silence clause, so one stall is one wait. Only a running step's thread can raise a request,
+   * so only those are read; a card whose thread can't be read keeps its rows as they are.
    */
   const sweepInboxLog = Effect.gen(function* () {
     const board = yield* readBoard;
@@ -15074,19 +15074,31 @@ const make = Effect.gen(function* () {
     const inbox = yield* boardQueries.boardInboxShell();
     const threadByCard = new Map<string, BoardThreadStateSource>();
     const uncertainCardIds = new Set<string>();
-    for (const card of board.cards) {
-      if (card.archivedAt !== null) continue;
-      const threadId = activeBoardCardThreadId(card.threadLinks);
-      if (threadId === null) continue;
-      const link = card.threadLinks.find((candidate) => candidate.threadId === threadId);
-      const workerId =
-        link === undefined ? boardCardEffectiveWorkerId(card) : boardThreadLinkWorkerId(link);
-      const state = paused(workerId)
-        ? UNKNOWN_THREAD_STATE
-        : yield* sweepThreadState(threadId).pipe(Effect.orElseSucceed(() => UNKNOWN_THREAD_STATE));
-      if (state === UNKNOWN_THREAD_STATE) uncertainCardIds.add(card.id);
-      else if (state !== null) threadByCard.set(card.id, boardThreadStateSource(state));
-    }
+    const runningCardIds = new Set(
+      (board.stepStates ?? [])
+        .filter((state) => state.status === "running")
+        .map((state) => String(state.cardId)),
+    );
+    yield* Effect.forEach(
+      board.cards,
+      (card) =>
+        Effect.gen(function* () {
+          if (card.archivedAt !== null || !runningCardIds.has(card.id)) return;
+          const threadId = activeBoardCardThreadId(card.threadLinks);
+          if (threadId === null) return;
+          const link = card.threadLinks.find((candidate) => candidate.threadId === threadId);
+          const workerId =
+            link === undefined ? boardCardEffectiveWorkerId(card) : boardThreadLinkWorkerId(link);
+          const state = paused(workerId)
+            ? UNKNOWN_THREAD_STATE
+            : yield* sweepThreadState(threadId).pipe(
+                Effect.orElseSucceed(() => UNKNOWN_THREAD_STATE),
+              );
+          if (state === UNKNOWN_THREAD_STATE) uncertainCardIds.add(card.id);
+          else if (state !== null) threadByCard.set(card.id, boardThreadStateSource(state));
+        }),
+      { concurrency: 4, discard: true },
+    );
     const items = boardCardInboxItemsForServer({
       board,
       boardWideAutoMerge: boardWideAutoMergeOn(board, settings),
@@ -15118,8 +15130,6 @@ const make = Effect.gen(function* () {
       Effect.andThen(sweepTimeouts),
       // T3o: a stall episode ends on real progress (T3O-161).
       Effect.andThen(sweepStallProgress),
-      // T3o: and the inbox wait log follows what the inbox lists (T3O-161).
-      Effect.andThen(sweepInboxLog),
       Effect.andThen(releaseFinishedThreads),
       Effect.andThen(sweepSchedules),
       Effect.andThen(sweepGates),
@@ -15139,6 +15149,8 @@ const make = Effect.gen(function* () {
       // T3o: a pending or queued row whose spawn was lost is `schedule()`'s, not a gate's;
       // without capacity admission nothing else on the tick reaches it (T3O-115).
       Effect.andThen(Effect.suspend(() => schedule())),
+      // T3o: telemetry last, so a slow worker's thread reads never hold up automation (T3O-161).
+      Effect.andThen(sweepInboxLog),
       // T3o: the timeout and capacity sweeps share one thread read per thread (T3O-108).
       withTickThreadStates,
     ),

@@ -2,8 +2,9 @@
  * T3o: the inbox header's second row (T3O-161): the focus cards, a picker to add one, and how
  * long card requests have waited on a person over the last week, from the server's wait log.
  */
-import { useAtomValue } from "@effect/atom-react";
+import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import {
+  BOARD_INBOX_BLOCKING_TYPES,
   type BoardCardId,
   type BoardCardShell,
   type EnvironmentId,
@@ -12,6 +13,7 @@ import {
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import { CrosshairIcon, XIcon } from "lucide-react";
+import { useEffect } from "react";
 
 import { boardEnvironment } from "../../state/board";
 import { BoardHint } from "../BoardHint";
@@ -19,6 +21,9 @@ import { BoardSearchAddPicker } from "../BoardSearchAddPicker";
 import { useBoardCardFocus } from "../useBoardCardFocus";
 import { boardInboxMeasuresLabel } from "./boardInboxPresentation";
 import type { BoardInboxView } from "./useBoardInbox";
+
+/** The server logs a request on its 30s tick, so the measures are re-read just after it. */
+const MEASURES_REFRESH_DELAY_MS = 35_000;
 
 export function BoardInboxFocusBar({
   view,
@@ -30,9 +35,20 @@ export function BoardInboxFocusBar({
   readonly inScope: (projectId: ProjectId) => boolean;
 }) {
   const board = useAtomValue(boardEnvironment.boardAtom(environmentId));
-  const measuresResult = useAtomValue(
-    boardEnvironment.inboxMeasuresAtom({ environmentId, input: {} }),
-  );
+  const measuresAtom = boardEnvironment.inboxMeasuresAtom({ environmentId, input: {} });
+  const measuresResult = useAtomValue(measuresAtom);
+  const refreshMeasures = useAtomRefresh(measuresAtom);
+  const requestKeys = view.ranked
+    .filter((item) => item.kind === "card" && BOARD_INBOX_BLOCKING_TYPES.has(item.type))
+    .map((item) => item.key)
+    .sort()
+    .join("|");
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a timer: re-reads the server's measures once its tick has logged a request opening or closing
+  useEffect(() => {
+    const timer = setTimeout(refreshMeasures, MEASURES_REFRESH_DELAY_MS);
+    return () => clearTimeout(timer);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- `requestKeys` is the trigger: a request opened or closed.
+  }, [requestKeys, refreshMeasures]);
   const measures = Option.getOrNull(AsyncResult.value(measuresResult));
   const toggleFocus = useBoardCardFocus(environmentId);
   const cards = board?.cards ?? [];

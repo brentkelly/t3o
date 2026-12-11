@@ -31,8 +31,4 @@ export default Effect.gen(function* () {
     CREATE INDEX IF NOT EXISTS boards.board_inbox_item_log_open
     ON board_inbox_item_log (closed_at, item_key)
   `;
-  yield* sql`
-    CREATE INDEX IF NOT EXISTS boards.board_inbox_item_log_closed
-    ON board_inbox_item_log (closed_at)
-  `;
 });

@@ -13,6 +13,7 @@ import {
 } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Ref from "effect/Ref";
 
 import {
   aliveThreadShell,
@@ -165,3 +166,49 @@ it.effect("a step that cannot progress is left alone", () =>
     OVERDUE,
   ),
 );
+
+it.effect("one stall is one wait in the inbox log, through a board stall and resume", () => {
+  const todos = new Map<string, { readonly advancedAt: string | null }>();
+  return withGovernor(
+    {
+      board: boardWithStep(stalledStep()),
+      settings: settingsWith({ building: [codexStep], globalMaxConcurrent: 3 }),
+      initialShells: aliveShells(),
+      threadTodos: todos,
+    },
+    ({ reactor, model, inboxLog }) =>
+      Effect.gen(function* () {
+        const setStep = (overrides: Partial<BoardCardStepState>) =>
+          Ref.update(model, (current) => ({
+            ...current,
+            board: {
+              ...current.board!,
+              stepStates: (current.board?.stepStates ?? []).map((state) =>
+                state.cardId === cardId ? { ...state, ...overrides } : state,
+              ),
+            },
+          }));
+        const openRows = (rows: ReadonlyArray<{ readonly closedAt: string | null }>) =>
+          rows.filter((row) => row.closedAt === null).length;
+
+        yield* reactor.tick;
+        const first = yield* inboxLog;
+        assert.strictEqual(first.length, 1);
+        assert.strictEqual(first[0]?.type, "stalled");
+        // The board stalls the step again and resumes it: the same episode, the same row.
+        yield* setStep({ status: "stalled", stalledReason: "waiting-retry", retryAt: OVERDUE });
+        yield* reactor.tick;
+        yield* setStep({ status: "running", stalledReason: "gave-up", retryAt: null });
+        yield* reactor.tick;
+        const during = yield* inboxLog;
+        assert.strictEqual(during.length, 1);
+        assert.strictEqual(openRows(during), 1);
+        // Real progress ends the episode through clear-stall, and the row closes.
+        todos.set(String(threadId), { advancedAt: FRESH });
+        yield* reactor.tick;
+        const after = yield* inboxLog;
+        assert.strictEqual(after.length, 1);
+        assert.strictEqual(openRows(after), 0);
+      }),
+  );
+});
