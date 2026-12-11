@@ -17,8 +17,8 @@ export function BoardTopBar({
   mode = "board",
 }: {
   readonly children?: ReactNode;
-  /** Which board-owned surface this bar heads: the board or the List view. */
-  readonly mode?: "board" | "list";
+  /** Which board-owned surface this bar heads: the board, the List view or the inbox. */
+  readonly mode?: "board" | "list" | "inbox";
 }) {
   return (
     <WorkspacePageHeader className="relative gap-2" electron={isElectron}>

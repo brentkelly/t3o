@@ -2,12 +2,22 @@
  * The settle grace's two inputs: when each card's thread went quiet,
  * and when the board next has to repaint because a grace expired.
  */
-import { BOARD_ATTENTION_SETTLE_MS, BoardCardId, ThreadId } from "@t3tools/contracts";
-import type { OrchestrationV2ThreadShell } from "@t3tools/contracts";
+import {
+  BOARD_ATTENTION_SETTLE_MS,
+  BOARD_SEED_STAGE_IDS,
+  BoardCardId,
+  ThreadId,
+} from "@t3tools/contracts";
+import type { BoardCardShell, OrchestrationV2ThreadShell } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import { deriveBoardThreadIdleSince, nextBoardAttentionSettleAt } from "./boardAttentionSettle";
+import {
+  boardCardAttentionWithStall,
+  boardStallDeadlines,
+  deriveBoardThreadIdleSince,
+  nextBoardAttentionSettleAt,
+} from "./boardAttentionSettle";
 
 const cardOf = (id: string, threadId: string | null) => ({
   cardId: BoardCardId.make(id),
@@ -92,5 +102,54 @@ describe("nextBoardAttentionSettleAt", () => {
       at("2026-09-09T12:00:01.000Z") + BOARD_ATTENTION_SETTLE_MS,
       at("2026-09-09T12:00:04.000Z") + BOARD_ATTENTION_SETTLE_MS,
     ]);
+  });
+});
+
+// T3o (T3O-161): the card face reads the inbox's stall rule.
+describe("boardCardAttentionWithStall", () => {
+  const since = "2026-01-01T00:00:00.000Z";
+  const sinceMs = Date.parse(since);
+  const stallCard = (overrides: Partial<BoardCardShell> = {}) => ({
+    ...cardOf("card-1", "thread-1"),
+    stage: BOARD_SEED_STAGE_IDS.building,
+    stallSince: since,
+    stepRunning: false,
+    stalled: false,
+    stepAwaiting: null,
+    blocked: false,
+    dependencyCount: 0,
+    ...overrides,
+  });
+  const silence = { lastActivityAt: since, timeoutMs: 60_000 };
+
+  it("shows Stalled for a queued step inside an episode, which the inbox raises", () => {
+    expect(boardCardAttentionWithStall(null, stallCard(), null, sinceMs)?.reason).toBe("stalled");
+  });
+
+  it("shows a running step's stall only once its thread is silent past the timeout", () => {
+    const card = stallCard({ stepRunning: true });
+    expect(boardCardAttentionWithStall(null, card, silence, sinceMs + 30_000)).toBeNull();
+    expect(boardCardAttentionWithStall(null, card, silence, sinceMs + 60_000)?.label).toBe(
+      "Stalled",
+    );
+    expect(boardStallDeadlines([card], () => silence)).toEqual([sinceMs + 60_000]);
+  });
+
+  it("keeps the face's own attention, a pause and a dependency block", () => {
+    const held = { reason: "held", tone: "warning", label: "Needs a human", detail: "" } as const;
+    expect(boardCardAttentionWithStall(held, stallCard(), null, sinceMs)).toBe(held);
+    expect(
+      boardCardAttentionWithStall(null, stallCard({ stepAwaiting: "paused" }), null, sinceMs),
+    ).toBeNull();
+    expect(
+      boardCardAttentionWithStall(
+        null,
+        stallCard({ blocked: true, dependencyCount: 1 }),
+        null,
+        sinceMs,
+      ),
+    ).toBeNull();
+    const { stallSince: _none, ...noEpisode } = stallCard();
+    expect(boardCardAttentionWithStall(null, noEpisode, null, sinceMs)).toBeNull();
   });
 });

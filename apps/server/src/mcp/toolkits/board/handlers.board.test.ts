@@ -2315,6 +2315,92 @@ it.layer(makeLayer("t3o-board-mcp-test-"))("board mcp toolkit", (it) => {
     }),
   );
 
+  it.effect("refuses the operator's triage from an unattended or delegated run (T3O-157)", () =>
+    Effect.gen(function* () {
+      yield* seed();
+      const own = yield* seedOwnCard("unattended-triage");
+      yield* startStep({ ...own, suffix: "unattended-triage" });
+      const leaf = yield* boardHandlers
+        .board_create_card({ projectId, title: "Other", stage: BoardStageId.make("backlog") })
+        .pipe(withScope(orphanThread));
+      for (const scope of [withScope(own.ownThread), withSubagentScope(orphanThread)]) {
+        const failures = [
+          yield* Effect.flip(
+            boardHandlers
+              .board_update_card({ cardId: leaf.cardId, park: { list: "later" } })
+              .pipe(scope),
+          ),
+          yield* Effect.flip(
+            boardHandlers.board_set_focus({ card: leaf.key, focus: true }).pipe(scope),
+          ),
+          yield* Effect.flip(
+            boardHandlers
+              .board_inbox_act({
+                itemKey: `card:${leaf.cardId}:failed:backlog`,
+                action: "snooze",
+                until: "2099-01-01T09:00:00.000Z",
+              })
+              .pipe(scope),
+          ),
+        ];
+        for (const failure of failures) {
+          assert.strictEqual(failure.code, "invalid-input");
+          assert.include(failure.message, "the operator's call");
+        }
+      }
+      // A step agent that completed its step keeps its turn, and is still refused: while its
+      // finished row stands, and once the card's next step has replaced it.
+      yield* boardHandlers
+        .board_complete_step({ outcome: "failed", summary: "Could not build" })
+        .pipe(withScope(own.ownThread));
+      const parkLeaf = boardHandlers
+        .board_update_card({ cardId: leaf.cardId, park: { list: "later" } })
+        .pipe(withScope(own.ownThread));
+      assert.include((yield* Effect.flip(parkLeaf)).message, "the operator's call");
+      const engine = yield* boardStackEngine;
+      yield* engine.dispatch({
+        type: "board.card.settle-step",
+        commandId: CommandId.make("cmd-settle-unattended-triage"),
+        cardId: own.ownCard,
+        stepId: "building",
+        outcome: "failed",
+        createdAt: t0,
+      });
+      assert.include((yield* Effect.flip(parkLeaf)).message, "the operator's call");
+      yield* engine.dispatch({
+        type: "board.card.select-step",
+        commandId: CommandId.make("cmd-select-unattended-triage-next"),
+        cardId: own.ownCard,
+        stepId: "review",
+        stepLabel: null,
+        stageLabel: "Building",
+        prompt: "",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-5-codex",
+        mode: "plan",
+        runtimeMode: "auto",
+        humanInLoop: false,
+        maxAttempts: 3,
+        timeoutMs: 60_000,
+        baseTipAtRoundStart: null,
+        createdAt: t0,
+      });
+      assert.include((yield* Effect.flip(parkLeaf)).message, "the operator's call");
+      runPresence.set(own.ownThread, "unknown");
+      assert.include((yield* Effect.flip(parkLeaf)).message, "the operator's call");
+      const cards = yield* readCards;
+      const card = cards.find((candidate) => candidate.id === leaf.cardId);
+      assert.isUndefined(card?.suspension);
+      assert.isUndefined(card?.focusedAt);
+      // A person later driving that finished step's thread is the operator.
+      runPresence.set(own.ownThread, "yes");
+      yield* parkLeaf;
+      runPresence.delete(own.ownThread);
+      const parked = (yield* readCards).find((candidate) => candidate.id === leaf.cardId);
+      assert.isDefined(parked?.suspension);
+    }),
+  );
+
   it.effect("regroups: create inside, indent, outdent, group into new, settings", () =>
     Effect.gen(function* () {
       yield* seed();
@@ -2667,6 +2753,105 @@ it.layer(makeLayer("t3o-board-mcp-test-"))("board mcp toolkit", (it) => {
 
   // The card lifecycle verbs take an explicit card id, so each case works on a card of its own
   // (`seedOwnCard`), never the shared `card-1` that earlier tests assert on.
+
+  it.effect("board_inbox_act snoozes a card's item and brings it back (T3O-158)", () =>
+    Effect.gen(function* () {
+      const { ownCard } = yield* seedOwnCard("inbox-act");
+      // An item the inbox does not list is refused: it would hide the card's next request.
+      const absent = yield* Effect.flip(
+        boardHandlers
+          .board_inbox_act({
+            // By id: every seeded card in this shared database is CARD-1 in its own project.
+            itemKey: `card:${ownCard}:plan:backlog`,
+            action: "snooze",
+            until: "2099-01-01T09:00:00.000Z",
+          })
+          .pipe(withScope(orphanThread)),
+      );
+      assert.strictEqual(absent.code, "rejected");
+      assert.include(absent.message, "is not in the inbox now");
+      // At the merge stage with no pull request, the card raises a Failed item.
+      yield* (yield* boardStackEngine).dispatch({
+        type: "board.card.pipeline-move",
+        commandId: CommandId.make("cmd-inbox-act-merge"),
+        cardId: ownCard,
+        toStage: BoardStageId.make("merge"),
+        override: true,
+        createdAt: t0,
+      });
+      const snoozed = yield* boardHandlers
+        .board_inbox_act({
+          itemKey: `card:${ownCard}:failed:merge`,
+          action: "snooze",
+          until: "2099-01-01T09:00:00.000Z",
+        })
+        .pipe(withScope(orphanThread));
+      assert.strictEqual(snoozed.itemKey, `card:${ownCard}:failed:merge`);
+      assert.strictEqual(snoozed.key, "CARD-1");
+      const inboxOf = Effect.map((yield* BoardEngine).getReadModel, (model) => model.board?.inbox);
+      assert.deepStrictEqual(
+        (yield* inboxOf)?.snoozes.map((entry) => [entry.itemKey, entry.count]),
+        [[snoozed.itemKey, 1]],
+      );
+
+      yield* boardHandlers
+        .board_inbox_act({ itemKey: snoozed.itemKey, action: "unsnooze" })
+        .pipe(withScope(orphanThread));
+      assert.isUndefined(yield* inboxOf);
+
+      const malformed = yield* Effect.flip(
+        boardHandlers
+          .board_inbox_act({ itemKey: "CARD-1", action: "acknowledge" })
+          .pipe(withScope(orphanThread)),
+      );
+      assert.strictEqual(malformed.code, "invalid-input");
+      // Only an Info item is acknowledged; a Failed item is refused.
+      const notInfo = yield* Effect.flip(
+        boardHandlers
+          .board_inbox_act({ itemKey: snoozed.itemKey, action: "acknowledge" })
+          .pipe(withScope(orphanThread)),
+      );
+      assert.include(notInfo.message, "None of these items is a live card Info item");
+    }),
+  );
+
+  it.effect("board_update_card parks a card and promotes it with park null (T3O-160)", () =>
+    Effect.gen(function* () {
+      const { ownCard } = yield* seedOwnCard("park");
+      const suspensionOf = Effect.map(
+        (yield* BoardEngine).getReadModel,
+        (model) => model.board?.cards.find((card) => card.id === ownCard)?.suspension,
+      );
+      yield* boardHandlers
+        .board_update_card({
+          cardId: ownCard,
+          park: { list: "someday", until: "2099-01-01T09:00:00.000Z" },
+        })
+        .pipe(withScope(orphanThread));
+      assert.deepInclude(yield* suspensionOf, {
+        kind: "someday",
+        until: "2099-01-01T09:00:00.000Z",
+      });
+      yield* boardHandlers
+        .board_update_card({ cardId: ownCard, park: null })
+        .pipe(withScope(orphanThread));
+      assert.isUndefined(yield* suspensionOf);
+      // Promoting a card that is not parked is refused.
+      yield* Effect.flip(
+        boardHandlers
+          .board_update_card({ cardId: ownCard, park: null })
+          .pipe(withScope(orphanThread)),
+      );
+      // A refusal after saved field edits says they landed, so a retry does not append twice.
+      const refused = yield* Effect.flip(
+        boardHandlers
+          .board_update_card({ cardId: ownCard, briefAppend: "More.", park: null })
+          .pipe(withScope(orphanThread)),
+      );
+      assert.include(refused.message, "were saved, but promoting it failed");
+      assert.include(refused.message, "do not repeat the other changes");
+    }),
+  );
 
   it.effect(
     "board_archive_card takes the card off the board, board_unarchive_card puts it back",

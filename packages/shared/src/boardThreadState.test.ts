@@ -90,4 +90,14 @@ describe("boardThreadStateSource (T3O-59)", () => {
       waitingOnBackground: false,
     });
   });
+
+  it("dates a card's wait from its pending request, not from an auth refresh", () => {
+    expect(
+      state({ activityRunStatus: "running", pendingRuntimeRequest: request("permission") }),
+    ).toMatchObject({ threadState: "waiting", awaitingSince: DateTime.formatIso(at) });
+    expect(
+      state({ activityRunStatus: "running", pendingRuntimeRequest: request("auth_refresh") })
+        .awaitingSince,
+    ).toBeNull();
+  });
 });

@@ -77,6 +77,8 @@ export * from "./t3oProjectFile.ts";
 export * from "./boardSchedules.ts";
 export * from "./boardProjectConfig.ts";
 export * from "./boardNotifications.ts";
+// T3o: the operator inbox (T3O-158).
+export * from "./boardInbox.ts";
 export * from "./commandOrigin.ts";
 export * from "./t3ProjectFile.ts";
 export * from "./editor.ts";

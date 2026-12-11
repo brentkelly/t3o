@@ -184,6 +184,42 @@ const atTheCeiling = (
   updatedAt: NOW,
 });
 
+it.effect("a park that paused a step while its worker was away stops the turn on return", () =>
+  withGovernor(
+    {
+      board: {
+        cards: [
+          {
+            ...makeBoardCard({
+              id: "parked-away",
+              stage: "building",
+              orderKey: "m",
+              worktree: readyWorktree("parked-away"),
+            }),
+            suspension: { kind: "later", at: NOW, until: null, resumeStep: true },
+          },
+        ],
+        stepStates: [atTheCeiling("parked-away", "paused")],
+        nextCardNumberByProject: {},
+      },
+      settings: settingsWith({ building: [codexStep], globalMaxConcurrent: 3 }),
+      initialShells: new Map([["thread-parked-away", aliveThreadShell("thread-parked-away")]]),
+    },
+    ({ board, commands, reactor }) =>
+      Effect.gen(function* () {
+        yield* reactor.reconcile;
+        yield* reactor.drain;
+        const interrupts = (yield* commands).filter(
+          (command) => command.type === "thread.interrupt",
+        );
+        // The harness reconciles at boot and again here; each finds the turn still running.
+        assert.isAbove(interrupts.length, 0);
+        const state = boardCardStepState(yield* board, BoardCardId.make("parked-away"));
+        assert.strictEqual(state?.status, "paused");
+      }),
+  ),
+);
+
 it.effect("a human stop still parks the card when an escalation won the ordering race", () =>
   withGovernor(
     {

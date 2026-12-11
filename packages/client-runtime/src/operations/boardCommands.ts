@@ -58,6 +58,15 @@ export type LinkBoardCardThreadInput = CommandInput<"board.card.link-thread">;
 export type UnlinkBoardCardThreadInput = CommandInput<"board.card.unlink-thread">;
 export type ArchiveBoardCardInput = CommandInput<"board.card.archive">;
 export type UnarchiveBoardCardInput = CommandInput<"board.card.unarchive">;
+// T3o: Eliminate and its Undo (T3O-159).
+export type EliminateBoardCardInput = CommandInput<"board.card.eliminate">;
+export type UneliminateBoardCardInput = CommandInput<"board.card.uneliminate">;
+// T3o: park, promote, re-park, and the parked lists' reviews (T3O-160).
+export type ParkBoardCardInput = CommandInput<"board.card.park">;
+export type PromoteBoardCardInput = CommandInput<"board.card.promote">;
+export type SetBoardCardParkInput = CommandInput<"board.card.set-park">;
+export type BoardInboxReviewDoneInput = CommandInput<"board.inbox.review-done">;
+export type SnoozeBoardInboxReviewInput = CommandInput<"board.inbox.snooze-review">;
 export type DeleteBoardCardInput = CommandInput<"board.card.delete">;
 export type CreateBoardLabelInput = CommandInput<"board.label.create">;
 export type UpdateBoardLabelInput = CommandInput<"board.label.update">;
@@ -96,6 +105,14 @@ export type ApproveBoardPlansInput = CommandInput<"board.plans.approve">;
 export type StartBoardPlanReviewInput = CommandInput<"board.plan-review.start">;
 export type ApproveBoardSplitAfterReviewInput = CommandInput<"board.split.approve-after-review">;
 export type CancelBoardSplitApprovalInput = CommandInput<"board.split.cancel-approval">;
+// T3o: operator inbox snoozes and acknowledgements (T3O-158).
+export type SnoozeBoardInboxItemInput = CommandInput<"board.inbox.snooze">;
+export type UnsnoozeBoardInboxItemInput = CommandInput<"board.inbox.unsnooze">;
+export type AcknowledgeBoardInboxItemsInput = CommandInput<"board.inbox.acknowledge">;
+export type UnacknowledgeBoardInboxItemsInput = CommandInput<"board.inbox.unacknowledge">;
+// T3o: the operator's focus cards (T3O-161).
+export type SetBoardCardFocusInput = CommandInput<"board.card.set-focus">;
+export type ClearBoardCardFocusInput = CommandInput<"board.card.clear-focus">;
 
 type DispatchTag = typeof BOARD_WS_METHODS.dispatchCommand;
 type CommandEffect = Effect.Effect<
@@ -433,6 +450,96 @@ export const unarchiveBoardCard: (input: UnarchiveBoardCardInput) => CommandEffe
   });
 });
 
+/** T3o: Eliminate a card: an undo window, then archive, close its PR and remove its worktree
+    (T3O-159). */
+export const eliminateBoardCard: (input: EliminateBoardCardInput) => CommandEffect = Effect.fn(
+  "BoardCommands.eliminateBoardCard",
+)(function* (input) {
+  const metadata = yield* commandMetadata(input);
+  return yield* dispatch({
+    ...input,
+    type: "board.card.eliminate",
+    commandId: metadata.commandId,
+    createdAt: metadata.createdAt,
+  });
+});
+
+/** T3o: Undo an Eliminate inside its window (T3O-159). */
+export const uneliminateBoardCard: (input: UneliminateBoardCardInput) => CommandEffect = Effect.fn(
+  "BoardCommands.uneliminateBoardCard",
+)(function* (input) {
+  const metadata = yield* commandMetadata(input);
+  return yield* dispatch({
+    ...input,
+    type: "board.card.uneliminate",
+    commandId: metadata.commandId,
+    createdAt: metadata.createdAt,
+  });
+});
+
+/** T3o: park a card in Later or Someday/Maybe (T3O-160). */
+export const parkBoardCard: (input: ParkBoardCardInput) => CommandEffect = Effect.fn(
+  "BoardCommands.parkBoardCard",
+)(function* (input) {
+  const metadata = yield* commandMetadata(input);
+  return yield* dispatch({
+    ...input,
+    type: "board.card.park",
+    commandId: metadata.commandId,
+    createdAt: metadata.createdAt,
+  });
+});
+
+/** T3o: lift a park; its paused step is requeued (T3O-160). */
+export const promoteBoardCard: (input: PromoteBoardCardInput) => CommandEffect = Effect.fn(
+  "BoardCommands.promoteBoardCard",
+)(function* (input) {
+  const metadata = yield* commandMetadata(input);
+  return yield* dispatch({
+    ...input,
+    type: "board.card.promote",
+    commandId: metadata.commandId,
+    createdAt: metadata.createdAt,
+  });
+});
+
+/** T3o: move a parked card between lists or change its date (T3O-160). */
+export const setBoardCardPark: (input: SetBoardCardParkInput) => CommandEffect = Effect.fn(
+  "BoardCommands.setBoardCardPark",
+)(function* (input) {
+  const metadata = yield* commandMetadata(input);
+  return yield* dispatch({
+    ...input,
+    type: "board.card.set-park",
+    commandId: metadata.commandId,
+    createdAt: metadata.createdAt,
+  });
+});
+
+/** T3o: a parked list's review is done (T3O-160). */
+export const markBoardInboxReviewDone: (input: BoardInboxReviewDoneInput) => CommandEffect =
+  Effect.fn("BoardCommands.markBoardInboxReviewDone")(function* (input) {
+    const metadata = yield* commandMetadata(input);
+    return yield* dispatch({
+      ...input,
+      type: "board.inbox.review-done",
+      commandId: metadata.commandId,
+      createdAt: metadata.createdAt,
+    });
+  });
+
+/** T3o: put a review reminder off, for at most a day (T3O-160). */
+export const snoozeBoardInboxReview: (input: SnoozeBoardInboxReviewInput) => CommandEffect =
+  Effect.fn("BoardCommands.snoozeBoardInboxReview")(function* (input) {
+    const metadata = yield* commandMetadata(input);
+    return yield* dispatch({
+      ...input,
+      type: "board.inbox.snooze-review",
+      commandId: metadata.commandId,
+      createdAt: metadata.createdAt,
+    });
+  });
+
 /** Purge a card — irreversible, and the caller is expected to have confirmed
     it with the user first (the server does not, and cannot, ask). */
 export const deleteBoardCard: (input: DeleteBoardCardInput) => CommandEffect = Effect.fn(
@@ -498,6 +605,82 @@ export const cancelBoardSplitApproval: (input: CancelBoardSplitApprovalInput) =>
       createdAt: metadata.createdAt,
     });
   });
+
+/** T3o: hide a card inbox item until a time (T3O-158). */
+export const snoozeBoardInboxItem: (input: SnoozeBoardInboxItemInput) => CommandEffect = Effect.fn(
+  "BoardCommands.snoozeBoardInboxItem",
+)(function* (input) {
+  const metadata = yield* commandMetadata(input);
+  return yield* dispatch({
+    ...input,
+    type: "board.inbox.snooze",
+    commandId: metadata.commandId,
+    createdAt: metadata.createdAt,
+  });
+});
+
+/** T3o: bring a snoozed card inbox item back now (T3O-158). */
+export const unsnoozeBoardInboxItem: (input: UnsnoozeBoardInboxItemInput) => CommandEffect =
+  Effect.fn("BoardCommands.unsnoozeBoardInboxItem")(function* (input) {
+    const metadata = yield* commandMetadata(input);
+    return yield* dispatch({
+      ...input,
+      type: "board.inbox.unsnooze",
+      commandId: metadata.commandId,
+      createdAt: metadata.createdAt,
+    });
+  });
+
+/** T3o: acknowledge card Info items (T3O-158). */
+export const acknowledgeBoardInboxItems: (input: AcknowledgeBoardInboxItemsInput) => CommandEffect =
+  Effect.fn("BoardCommands.acknowledgeBoardInboxItems")(function* (input) {
+    const metadata = yield* commandMetadata(input);
+    return yield* dispatch({
+      ...input,
+      type: "board.inbox.acknowledge",
+      commandId: metadata.commandId,
+      createdAt: metadata.createdAt,
+    });
+  });
+
+/** T3o: undo an inbox acknowledgement (T3O-158). */
+export const unacknowledgeBoardInboxItems: (
+  input: UnacknowledgeBoardInboxItemsInput,
+) => CommandEffect = Effect.fn("BoardCommands.unacknowledgeBoardInboxItems")(function* (input) {
+  const metadata = yield* commandMetadata(input);
+  return yield* dispatch({
+    ...input,
+    type: "board.inbox.unacknowledge",
+    commandId: metadata.commandId,
+    createdAt: metadata.createdAt,
+  });
+});
+
+/** T3o: make a card one of the operator's focus cards (T3O-161). */
+export const setBoardCardFocus: (input: SetBoardCardFocusInput) => CommandEffect = Effect.fn(
+  "BoardCommands.setBoardCardFocus",
+)(function* (input) {
+  const metadata = yield* commandMetadata(input);
+  return yield* dispatch({
+    ...input,
+    type: "board.card.set-focus",
+    commandId: metadata.commandId,
+    createdAt: metadata.createdAt,
+  });
+});
+
+/** T3o: stop focusing a card (T3O-161). */
+export const clearBoardCardFocus: (input: ClearBoardCardFocusInput) => CommandEffect = Effect.fn(
+  "BoardCommands.clearBoardCardFocus",
+)(function* (input) {
+  const metadata = yield* commandMetadata(input);
+  return yield* dispatch({
+    ...input,
+    type: "board.card.clear-focus",
+    commandId: metadata.commandId,
+    createdAt: metadata.createdAt,
+  });
+});
 
 export const createBoardLabel: (input: CreateBoardLabelInput) => CommandEffect = Effect.fn(
   "BoardCommands.createBoardLabel",

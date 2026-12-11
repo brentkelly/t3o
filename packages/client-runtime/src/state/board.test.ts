@@ -369,6 +369,116 @@ describe("board shell reducer", () => {
     expect(cleared.cards?.[0]?.stalled).toBe(false);
   });
 
+  it("parkedAt rides card-stalled and survives card upserts that cannot see it (T3O-158)", () => {
+    const parked = applyBoardShellStreamEvent(
+      snapshot({ cards: [cardShell("card-1", { stage: BOARD_SEED_STAGE_IDS.building })] }),
+      {
+        kind: "card-stalled",
+        sequence: 2,
+        cardId: BoardCardId.make("card-1"),
+        stalled: false,
+        stepRunning: false,
+        held: false,
+        stepAwaiting: "question",
+        stepConflictFix: false,
+        queued: false,
+        parkedAt: NOW,
+      },
+    );
+    expect(parked.cards?.[0]?.parkedAt).toBe(NOW);
+    const upserted = applyBoardShellStreamEvent(parked, {
+      kind: "card-upserted",
+      sequence: 3,
+      card: cardShell("card-1", { stage: BOARD_SEED_STAGE_IDS.building, title: "Renamed" }),
+    });
+    expect(upserted.cards?.[0]?.title).toBe("Renamed");
+    expect(upserted.cards?.[0]?.parkedAt).toBe(NOW);
+    const resumed = applyBoardShellStreamEvent(upserted, {
+      kind: "card-stalled",
+      sequence: 4,
+      cardId: BoardCardId.make("card-1"),
+      stalled: false,
+      stepRunning: true,
+      held: false,
+      stepAwaiting: null,
+      stepConflictFix: false,
+      queued: false,
+    });
+    expect(resumed.cards?.[0]?.parkedAt).toBeUndefined();
+  });
+
+  it("stallSince rides card-stalled on a running step and survives card upserts (T3O-161)", () => {
+    const running = {
+      kind: "card-stalled" as const,
+      cardId: BoardCardId.make("card-1"),
+      stalled: false,
+      stepRunning: true,
+      held: false,
+      stepAwaiting: null,
+      stepConflictFix: false,
+      queued: false,
+    };
+    const nudged = applyBoardShellStreamEvent(
+      snapshot({ cards: [cardShell("card-1", { stage: BOARD_SEED_STAGE_IDS.building })] }),
+      { ...running, sequence: 2, stallSince: NOW },
+    );
+    expect(nudged.cards?.[0]?.stallSince).toBe(NOW);
+    // The same delta again changes nothing.
+    const again = applyBoardShellStreamEvent(nudged, { ...running, sequence: 3, stallSince: NOW });
+    expect(again.cards?.[0]).toBe(nudged.cards?.[0]);
+    const upserted = applyBoardShellStreamEvent(nudged, {
+      kind: "card-upserted",
+      sequence: 3,
+      card: cardShell("card-1", { stage: BOARD_SEED_STAGE_IDS.building, title: "Renamed" }),
+    });
+    expect(upserted.cards?.[0]?.title).toBe("Renamed");
+    expect(upserted.cards?.[0]?.stallSince).toBe(NOW);
+    const cleared = applyBoardShellStreamEvent(upserted, { ...running, sequence: 4 });
+    expect(cleared.cards?.[0]?.stallSince).toBeUndefined();
+  });
+
+  it("inbox-changed replaces the state and keeps the epoch; a stage change prunes it (T3O-158)", () => {
+    const itemKey = `card:card-1:question:${BOARD_SEED_STAGE_IDS.building}`;
+    const start = snapshot({
+      cards: [cardShell("card-1", { stage: BOARD_SEED_STAGE_IDS.building })],
+      inbox: { snoozes: [], acknowledged: [], epoch: NOW },
+    });
+    const snoozed = applyBoardShellStreamEvent(start, {
+      kind: "inbox-changed",
+      sequence: 2,
+      state: {
+        snoozes: [
+          {
+            itemKey,
+            cardId: BoardCardId.make("card-1"),
+            stageId: BOARD_SEED_STAGE_IDS.building,
+            until: "2026-01-02T00:00:00.000Z",
+            count: 1,
+          },
+        ],
+        acknowledged: [],
+      },
+    });
+    expect(snoozed.inbox?.epoch).toBe(NOW);
+    expect(snoozed.inbox?.snoozes.map((entry) => entry.itemKey)).toEqual([itemKey]);
+    const moved = applyBoardShellStreamEvent(snoozed, {
+      kind: "card-upserted",
+      sequence: 3,
+      card: cardShell("card-1", { stage: BOARD_SEED_STAGE_IDS.review }),
+    });
+    expect(moved.inbox?.snoozes).toEqual([]);
+    expect(moved.inbox?.epoch).toBe(NOW);
+    const archived = applyBoardShellStreamEvent(snoozed, {
+      kind: "card-upserted",
+      sequence: 3,
+      card: cardShell("card-1", {
+        stage: BOARD_SEED_STAGE_IDS.building,
+        archivedAt: "2026-01-01T12:00:00.000Z",
+      }),
+    });
+    expect(archived.inbox?.snoozes).toEqual([]);
+  });
+
   it("a card that stalls out of the queue drops its queue badge with it", () => {
     // Both badges are views of one step status, so they cannot both be true.
     // A step whose slot was granted but whose spawn was refused escalates

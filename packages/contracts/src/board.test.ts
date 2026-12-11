@@ -139,12 +139,22 @@ const encodeCard = Schema.encodeSync(BoardCard);
 const utf8Bytes = (value: unknown): number =>
   new TextEncoder().encode(JSON.stringify(value)).length;
 
+// T3o (T3O-158): each inbox card's share, reserved so parallel builds pass alone and together.
+// A card that needs more than its share raises it with its own measurement.
+const INBOX_SHELL_ALLOWANCE = {
+  a1: 82, // stageEnteredAt (43, every card in a stage) and parkedAt (39), measured
+  a2: 64, // suspension
+  b: 64, // the park union keys
+  c: 79, // stallSince (40) and focusedAt (39), measured
+};
+
 /**
  * A hard ceiling, measured with every optional field populated. Past it, a change added bytes
  * to every card on every reconnect; raise it only for key-optional fields that cost an
  * ordinary card zero (the linear-growth test measures those).
  */
-const BOARD_CARD_SHELL_BYTE_BUDGET = 1504;
+const BOARD_CARD_SHELL_BYTE_BUDGET =
+  1504 + Object.values(INBOX_SHELL_ALLOWANCE).reduce((sum, bytes) => sum + bytes, 0);
 
 /** Five UUID-length label ids: a card at exactly `BOARD_CARD_LABELS_MAX`,
     the worst case the shell must lay out for. */
@@ -197,6 +207,10 @@ const fullyPopulatedShell = {
   autoMergeSetting: true,
   autoPlanPending: true,
   splitApproved: true,
+  // T3o: within A2's allowance (T3O-159).
+  suspension: "someday",
+  // T3o: within B's allowance (T3O-160): a dated park, its largest form.
+  park: ["2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z"],
   // Populated for the same reason: the budget is measured
   // against a card whose merge is held, not only against the absent-key case
   // every healthy card sends.
@@ -212,6 +226,12 @@ const fullyPopulatedShell = {
   issuesRejected: 90,
   issuesOpen: 12,
   issuesDisputed: 34,
+  // T3o (T3O-158): the inbox's wait anchors, populated like every other optional.
+  stageEnteredAt: "2026-01-01T00:00:00.000Z",
+  parkedAt: "2026-01-01T00:00:00.000Z",
+  // T3o: operator inbox C (T3O-161).
+  stallSince: "2026-01-01T00:00:00.000Z",
+  focusedAt: "2026-01-01T00:00:00.000Z",
 } satisfies BoardCardShell;
 
 const typicalCard = (index: number): BoardCard => ({
@@ -416,6 +436,13 @@ describe("BoardCardShell payload discipline", () => {
         const ids = value as unknown[];
         expect(ids.length).toBeLessThanOrEqual(BOARD_CARD_LABELS_MAX);
         for (const id of ids) expect(typeof id).toBe("string");
+        continue;
+      }
+      // T3o (T3O-160): the park's fixed pair, a start and a return date or null.
+      if (field === "park") {
+        expect(Array.isArray(value) && value.length === 2).toBe(true);
+        for (const at of value as unknown[])
+          expect(at === null || typeof at === "string").toBe(true);
         continue;
       }
       expect(
@@ -631,6 +658,7 @@ describe("board card shell derivation", () => {
       awaitingInput: true,
       waitingOnBackground: false,
       awaitingSubagent: false,
+      awaitingSince: null,
     });
     expect(
       deriveBoardCardThreadState({
@@ -643,6 +671,7 @@ describe("board card shell derivation", () => {
       awaitingInput: false,
       waitingOnBackground: false,
       awaitingSubagent: false,
+      awaitingSince: null,
     });
     // A session that died mid-prompt keeps its approval row, but nobody can
     // approve into it: the card reads failed, not Needs permission.
@@ -657,6 +686,7 @@ describe("board card shell derivation", () => {
       awaitingInput: false,
       waitingOnBackground: false,
       awaitingSubagent: false,
+      awaitingSince: null,
     });
     expect(
       deriveBoardCardThreadState({
@@ -1146,6 +1176,7 @@ describe("deriveBoardCardThreadState aggregates across live threads (t3o-18, D7)
       awaitingInput: false,
       waitingOnBackground: false,
       awaitingSubagent: false,
+      awaitingSince: null,
     });
   });
 
@@ -2130,6 +2161,7 @@ describe("cards that need a human (boardCardAttention)", () => {
         awaitingInput: false,
         waitingOnBackground: false,
         awaitingSubagent: true,
+        awaitingSince: null,
       });
       const flag = attention({
         threadState: derived.threadState,
@@ -3552,6 +3584,97 @@ describe("automation (T3O-38)", () => {
         autoBuildSetting: true,
       });
       expect(due({ card, step: step(card), plans: 1 })).toBe("sign-off");
+    });
+
+    it.each([
+      { kind: "eliminating" as const, at: NOW, commitAt: NOW, resumeStep: false },
+      // T3o (T3O-160): a park holds the same gates.
+      { kind: "later" as const, at: NOW, until: null, resumeStep: false },
+      { kind: "someday" as const, at: NOW, until: NOW, resumeStep: true },
+    ])("a suspended card ($kind) holds every gate but merged-done (T3O-159)", (suspension) => {
+      const asked: Partial<BoardCardStepState> = {
+        status: "awaiting-input",
+        awaitingReason: "question",
+        threadId: ThreadId.make("thread-asked"),
+      };
+      const approved = planning({
+        pendingSplitApproval: {
+          autoBuild: false,
+          mergeTarget: "own",
+          fingerprint: "fp",
+          approvedAt: NOW,
+        },
+      });
+      const reviewed = planning({
+        autoSignOffSetting: true,
+        planReview: { enabled: true, rounds: 1, unattended: false },
+      });
+      const cases: ReadonlyArray<readonly [string, Parameters<typeof due>[0]]> = [
+        ["plan", { card: planning({ autoPlanSetting: true }) }],
+        [
+          "answer",
+          {
+            card: planning({ autoPlanSetting: true }),
+            step: step(planning({ autoPlanSetting: true }), asked),
+          },
+        ],
+        ["review-start", { card: reviewed, step: step(reviewed), plans: 1 }],
+        [
+          "sign-off",
+          {
+            card: planning({ autoSignOffSetting: true }),
+            step: step(planning()),
+            plans: 1,
+          },
+        ],
+        [
+          "split-sign-off",
+          {
+            card: planning({ autoSignOffSetting: true }),
+            step: step(planning()),
+            plans: 2,
+          },
+        ],
+        ["split", { card: approved, step: step(approved), plans: 2 }],
+        ["build", { card: armed() }],
+        [
+          "merge",
+          {
+            card: waiting({
+              stage: BOARD_SEED_STAGE_IDS.merge,
+              autoMergeSetting: true,
+              pullRequest: {
+                number: 7,
+                url: "https://example.test/pull/7",
+                state: "open",
+                title: null,
+                headBranch: "board/card",
+                baseRef: "main",
+                checkedAt: NOW,
+              },
+            }),
+          },
+        ],
+      ];
+      for (const [gate, input] of cases) {
+        expect(due(input)).toBe(gate);
+        expect(due({ ...input, card: { ...input.card, suspension } })).toBe(null);
+      }
+      // A pull request merged outside the board still moves the card to Done.
+      const merged = waiting({
+        stage: BOARD_SEED_STAGE_IDS.merge,
+        suspension,
+        pullRequest: {
+          number: 7,
+          url: "https://example.test/pull/7",
+          state: "merged",
+          title: null,
+          headBranch: "board/card",
+          baseRef: "main",
+          checkedAt: NOW,
+        },
+      });
+      expect(due({ card: merged })).toBe("merged-done");
     });
   });
 

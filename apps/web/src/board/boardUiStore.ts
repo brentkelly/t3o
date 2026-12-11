@@ -3,6 +3,7 @@
  * per-column collapse. Board-owned because `uiStateStore.ts` is upstream's; same
  * persistence shape as the app's other stores so client-settings restore covers it.
  */
+import type { BoardCardId, BoardParkList } from "@t3tools/contracts";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
@@ -10,9 +11,9 @@ import { resolveStorage } from "../lib/storage";
 
 const BOARD_UI_STATE_STORAGE_KEY = "t3code:board-ui:v1";
 
-export type WorkspaceMode = "threads" | "board" | "list";
+export type WorkspaceMode = "threads" | "board" | "list" | "inbox";
 
-const WORKSPACE_MODES: ReadonlyArray<WorkspaceMode> = ["threads", "board", "list"];
+const WORKSPACE_MODES: ReadonlyArray<WorkspaceMode> = ["threads", "board", "list", "inbox"];
 
 /**
  * Routes that are not a workspace location. Filing one as a mode's last location
@@ -38,13 +39,19 @@ export function modeForHref(href: string): WorkspaceMode | null {
     return null;
   }
   if (pathname === "/list" || pathname.startsWith("/list/")) return "list";
+  if (pathname === "/inbox" || pathname.startsWith("/inbox/")) return "inbox";
   return pathname === "/board" || pathname.startsWith("/board/") ? "board" : "threads";
 }
 
-/** The board-owned, full-bleed surfaces: the board and the List view. */
+/** The operator inbox, which renders the thread undo notice itself. */
+export function isInboxPath(pathname: string): boolean {
+  return modeForHref(pathname) === "inbox";
+}
+
+/** The board-owned, full-bleed surfaces: the board, the List view and the inbox. */
 export function isBoardSurfacePath(pathname: string): boolean {
   const mode = modeForHref(pathname);
-  return mode === "board" || mode === "list";
+  return mode === "board" || mode === "list" || mode === "inbox";
 }
 
 /**
@@ -67,6 +74,13 @@ export function isTablessLocation(href: string): boolean {
  */
 export function isModeTabDestination(mode: WorkspaceMode, href: string): boolean {
   return modeForHref(href) === mode && !isTablessLocation(href);
+}
+
+/** T3o: the open card's park state, as the palette reads it (T3O-160). */
+export interface BoardPaletteParkCard {
+  readonly cardId: BoardCardId;
+  readonly key: string;
+  readonly park: BoardParkList | null;
 }
 
 /** One board action the command palette lists. */
@@ -120,6 +134,10 @@ interface BoardUiStore extends BoardUiState {
       so the palette never subscribes to the board itself. */
   paletteActions: ReadonlyArray<BoardPaletteAction>;
   setPaletteActions: (actions: ReadonlyArray<BoardPaletteAction>) => void;
+  /** T3o: the open card the palette offers Park and Promote for (T3O-160); null when no card
+      sheet is open or the card cannot be parked. Transient. */
+  paletteParkCard: BoardPaletteParkCard | null;
+  setPaletteParkCard: (card: BoardPaletteParkCard | null) => void;
   recordModeLocation: (mode: WorkspaceMode, href: string) => void;
   setColumnCollapsed: (stageKey: string, collapsed: boolean) => void;
   setUtilityMenuCollapsed: (collapsed: boolean) => void;
@@ -206,6 +224,22 @@ export const useBoardUiStore = create<BoardUiStore>()(
             ? state
             : { paletteActions: actions },
         ),
+      paletteParkCard: null,
+      setPaletteParkCard: (card) =>
+        set((state) => {
+          const current = state.paletteParkCard;
+          if (current === card) return state;
+          if (
+            current !== null &&
+            card !== null &&
+            current.cardId === card.cardId &&
+            current.key === card.key &&
+            current.park === card.park
+          ) {
+            return state;
+          }
+          return { paletteParkCard: card };
+        }),
       setBoardQuery: (boardKey, query) =>
         set((state) =>
           (state.queryByBoard[boardKey] ?? "") === query

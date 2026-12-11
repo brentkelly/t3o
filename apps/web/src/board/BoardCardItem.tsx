@@ -69,6 +69,11 @@ import { useBoardWorkersState } from "./workers/BoardWorkersContext";
 import { boardCardWorkerChip } from "./workers/cardWorker";
 import { BoardHint } from "./BoardHint";
 import { sameBoardCardItemProps } from "./boardCardItemProps";
+import { BoardCardEliminatingMark } from "./BoardCardEliminatingMark";
+import { BoardCardParkedMark } from "./BoardCardParkedMark";
+import { boardCardShellPark } from "./boardCardPark";
+import { useBoardCardParkMenu } from "./useBoardCardParkMenu";
+import { openContextMenuFromKeyboard } from "../contextMenuSource";
 import type { BoardQueueInfo } from "./boardQueueInfo";
 import type { BoardGroupCardVm } from "./boardGroups";
 import { BOARD_GROUP_PIP_CLASS } from "./boardGroupPips";
@@ -484,6 +489,8 @@ export function BoardCardContent({
   // row's chip — so it keys off `planTotal` alone and the drag ghost / archive
   // sheet keep the pile.
   const wearsStack = isGroup || (card.planTotal !== undefined && card.planTotal > 0);
+  // T3o: a parked card's mark (T3O-160).
+  const parked = boardCardShellPark(card);
   // The card's scheduled start. Null on a done card and on
   // one whose time has already passed — the server clears the field within a
   // tick, and a pill for a moment that has gone is a stale label.
@@ -589,6 +596,10 @@ export function BoardCardContent({
             </span>
           </BoardHint>
         ) : null}
+        {card.suspension === "eliminating" ? (
+          <BoardCardEliminatingMark cardId={card.cardId} />
+        ) : null}
+        {parked === null ? null : <BoardCardParkedMark park={parked} />}
         {notice === null ? null : (
           // The face has room for one status word; `boardCardNotice` ranks the
           // sources and, on a healthy parent, names the child with a problem.
@@ -815,6 +826,7 @@ function DraggableBoardCardView({
   readonly stageGone?: string | null | undefined;
 }) {
   const openSubBoard = onOpenSubBoard === undefined ? undefined : () => onOpenSubBoard(card);
+  const openParkMenu = useBoardCardParkMenu();
   return (
     // Keyboard path: the card is a focusable button-role element — Enter/Space
     // opens the detail dialog, whose stage actions are real buttons, so moving
@@ -829,7 +841,16 @@ function DraggableBoardCardView({
         dragging && "opacity-40",
       )}
       onClick={() => onSelect(card)}
+      // T3o: Park and Promote (T3O-160); a group or split parent parks its children instead.
+      onContextMenu={(event) =>
+        openParkMenu(event, card, {
+          parent: group !== null || (card.planTotal !== undefined && card.planTotal > 0),
+          done: atDoneStage === true,
+        })
+      }
       onKeyDown={(event) => {
+        openContextMenuFromKeyboard(event);
+        if (event.defaultPrevented) return;
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
           onSelect(card);

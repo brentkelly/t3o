@@ -15,7 +15,7 @@ import { BoardModeTabs } from "./BoardModeTabs";
 import { MODE_TABS_WIDTH } from "./modeTabsSlot";
 
 describe("BoardModeTabs", () => {
-  it("renders all three labelled tabs within MODE_TABS_WIDTH", async () => {
+  it("renders all four labelled tabs within MODE_TABS_WIDTH", async () => {
     // Wide enough that the labels show (they collapse to icons below `sm`).
     await page.viewport(1280, 800);
     // Mounted in a flex row, as both headers mount it, so it sizes to content.
@@ -25,7 +25,7 @@ describe("BoardModeTabs", () => {
       </div>,
     );
     const control = screen.getByRole("group", { name: "Workspace mode" });
-    await expect.element(control).toHaveTextContent("BoardListThreads");
+    await expect.element(control).toHaveTextContent("BoardListInboxThreads");
     await document.fonts.ready;
     const width = control.element().getBoundingClientRect().width;
     expect(width).toBeLessThanOrEqual(MODE_TABS_WIDTH);

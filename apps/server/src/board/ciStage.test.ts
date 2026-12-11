@@ -565,6 +565,56 @@ it.effect("a restart marks the cut-off pass interrupted and runs again from the 
   }),
 );
 
+it.effect("a restart leaves a parked card's pass for the lift, which runs it", () =>
+  Effect.gen(function* () {
+    const { runner, calls } = yield* scriptedRunner([{ result: "passed", failedIndex: null }]);
+    const subject = card("parked", ci, {
+      suspension: { kind: "later", at: NOW, until: null, resumeStep: false },
+      ci: {
+        runId: "ci-parked",
+        entry: 1,
+        fixAttempts: 0,
+        maxFixAttempts: 2,
+        phase: "running",
+        steps: STEPS.map((step) => ({
+          name: step.name,
+          status: "running" as const,
+          startedAt: NOW,
+          finishedAt: null,
+        })),
+      },
+    });
+    yield* withGovernor({ board: boardWith([subject]), settings }, (h) =>
+      Effect.gen(function* () {
+        yield* h.reactor.drainCi;
+        assert.strictEqual(yield* calls, 0);
+        const { suspension: _lifted, ...promoted } = yield* live(h, subject.id);
+        yield* Ref.update(h.model, (current) => ({
+          ...current,
+          board: {
+            ...current.board!,
+            cards: current.board!.cards.map((entry) =>
+              entry.id === subject.id ? promoted : entry,
+            ),
+          },
+        }));
+        yield* h.pumpDomain({
+          type: "board.card-updated",
+          sequence: 2,
+          payload: {
+            cardId: subject.id,
+            card: promoted,
+            suspensionChange: { kind: "later", change: "promoted", since: NOW },
+          },
+        } as unknown as HarnessEvent);
+        yield* h.reactor.drainCi;
+        assert.strictEqual(yield* calls, 1);
+        assert.strictEqual(cardStage(yield* h.board, subject.id), merge);
+      }),
+    ).pipe(Effect.provideService(BoardCiRunner, runner));
+  }),
+);
+
 it.effect("a restart leaves a held pass held for a human", () =>
   Effect.gen(function* () {
     const { runner, calls } = yield* scriptedRunner([{ result: "passed", failedIndex: null }]);
@@ -726,6 +776,51 @@ const setCard = (h: Harness, id: BoardCardId, next: BoardCard | null) =>
       ),
     },
   }));
+
+it.effect("a pass that goes green under a suspension holds the card in CI until the lift", () =>
+  Effect.gen(function* () {
+    const { runner } = yield* scriptedRunner([{ result: "passed", failedIndex: null }]);
+    const subject = card("suspended-pass", review);
+    const harness = yield* Ref.make<Harness | null>(null);
+    const suspension = {
+      kind: "eliminating",
+      at: NOW,
+      commitAt: "2099-01-01T00:00:00.000Z",
+      resumeStep: false,
+    } as const;
+    // T3O-159: Eliminate lands while the pass is running, which no step state holds.
+    const suspending: BoardCiRunnerShape = {
+      run: (request, emit) =>
+        Effect.gen(function* () {
+          const h = (yield* Ref.get(harness))!;
+          yield* setCard(h, subject.id, { ...(yield* live(h, subject.id)), suspension });
+          return yield* runner.run(request, emit);
+        }),
+    };
+    yield* withGovernor({ board: boardWith([subject]), settings }, (h) =>
+      Effect.gen(function* () {
+        yield* Ref.set(harness, h);
+        yield* enterCiAndRun(h, subject, 1);
+        const held = yield* live(h, subject.id);
+        assert.strictEqual(held.stage, ci);
+        assert.strictEqual(held.ci?.phase, "passed");
+        assert.isDefined(held.suspension);
+        const { suspension: _lifted, ...lifted } = held;
+        yield* setCard(h, subject.id, lifted);
+        yield* h.pumpDomain({
+          type: "board.card-updated",
+          sequence: 2,
+          payload: {
+            cardId: subject.id,
+            card: lifted,
+            suspensionChange: { kind: "eliminating", change: "undone" },
+          },
+        } as unknown as HarnessEvent);
+        assert.strictEqual(cardStage(yield* h.board, subject.id), merge);
+      }),
+    ).pipe(Effect.provideService(BoardCiRunner, suspending));
+  }),
+);
 
 it.effect("archiving a card in CI stops its pass and settles the row", () =>
   Effect.gen(function* () {

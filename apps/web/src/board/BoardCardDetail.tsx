@@ -251,6 +251,8 @@ export function BoardCardDetail({
   const requeueStep = useAtomCommand(boardEnvironment.requeueStep);
   const reopenStep = useAtomCommand(boardEnvironment.reopenStep);
   const archiveCard = useAtomCommand(boardEnvironment.archiveCard);
+  const setCardFocus = useAtomCommand(boardEnvironment.setCardFocus);
+  const clearCardFocus = useAtomCommand(boardEnvironment.clearCardFocus);
   const unarchiveCard = useAtomCommand(boardEnvironment.unarchiveCard);
   const deleteCard = useAtomCommand(boardEnvironment.deleteCard);
   const approvePlans = useAtomCommand(boardEnvironment.approvePlans);
@@ -935,6 +937,7 @@ export function BoardCardDetail({
       inDoneStage: doneStageId !== null && card.stage === doneStageId,
       worktreeAtDone: boardSettings.lifecycle.worktreeAtDone,
       cancelledWork: boardCardWorktreeIsCancelledWork(card),
+      keptReason: card.worktree.reclaimBlockedReason,
     })
       ? {
           reason: boardCardWorktreeKeptReason(card.worktree.reclaimBlockedReason),
@@ -1438,6 +1441,11 @@ export function BoardCardDetail({
             environmentId,
             input: { cardId: card.id, dependsOn: [...card.dependsOn, dependencyId] },
           }),
+        )
+      }
+      onFocusToggle={(focus) =>
+        runCommand(
+          (focus ? setCardFocus : clearCardFocus)({ environmentId, input: { cardId: card.id } }),
         )
       }
       onArchiveToggle={() =>

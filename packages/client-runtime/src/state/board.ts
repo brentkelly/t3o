@@ -84,6 +84,12 @@ import {
   startBoardPlanReview,
   approveBoardSplitAfterReview,
   cancelBoardSplitApproval,
+  snoozeBoardInboxItem,
+  unsnoozeBoardInboxItem,
+  acknowledgeBoardInboxItems,
+  unacknowledgeBoardInboxItems,
+  setBoardCardFocus,
+  clearBoardCardFocus,
   archiveBoardCard,
   createBoardCard,
   createBoardLabel,
@@ -133,6 +139,20 @@ import {
   checkBoardCardWorktree,
   submitBoardCardForMerge,
   unarchiveBoardCard,
+  eliminateBoardCard,
+  uneliminateBoardCard,
+  type EliminateBoardCardInput,
+  type UneliminateBoardCardInput,
+  parkBoardCard,
+  promoteBoardCard,
+  setBoardCardPark,
+  markBoardInboxReviewDone,
+  snoozeBoardInboxReview,
+  type ParkBoardCardInput,
+  type PromoteBoardCardInput,
+  type SetBoardCardParkInput,
+  type BoardInboxReviewDoneInput,
+  type SnoozeBoardInboxReviewInput,
   undeleteBoardLabel,
   unlinkBoardCardThread,
   updateBoardCard,
@@ -149,6 +169,12 @@ import {
   type StartBoardPlanReviewInput,
   type ApproveBoardSplitAfterReviewInput,
   type CancelBoardSplitApprovalInput,
+  type SnoozeBoardInboxItemInput,
+  type UnsnoozeBoardInboxItemInput,
+  type AcknowledgeBoardInboxItemsInput,
+  type UnacknowledgeBoardInboxItemsInput,
+  type SetBoardCardFocusInput,
+  type ClearBoardCardFocusInput,
   type ArchiveBoardCardInput,
   type CreateBoardCardInput,
   type CreateBoardLabelInput,
@@ -293,24 +319,31 @@ function withDerivedThreadFields(
       ? undefined
       : boardThreadStateSourceWithSubagents(thread, subagentRequests);
   });
-  const { threadState, awaitingInput, waitingOnBackground, awaitingSubagent } =
+  const { threadState, awaitingInput, waitingOnBackground, awaitingSubagent, awaitingSince } =
     deriveBoardCardThreadState(threads);
   if (
     card.threadState === threadState &&
     card.awaitingInput === awaitingInput &&
     (card.waitingOnBackground ?? false) === waitingOnBackground &&
-    (card.awaitingSubagent ?? false) === awaitingSubagent
+    (card.awaitingSubagent ?? false) === awaitingSubagent &&
+    (card.awaitingSince ?? null) === awaitingSince
   ) {
     return card;
   }
   // The key is omitted when false, matching the server's shell.
-  const { waitingOnBackground: _previous, awaitingSubagent: _previousSubagent, ...rest } = card;
+  const {
+    waitingOnBackground: _previous,
+    awaitingSubagent: _previousSubagent,
+    awaitingSince: _previousSince,
+    ...rest
+  } = card;
   return {
     ...rest,
     threadState,
     awaitingInput,
     ...(waitingOnBackground ? { waitingOnBackground: true } : {}),
     ...(awaitingSubagent ? { awaitingSubagent: true } : {}),
+    ...(awaitingSince === null ? {} : { awaitingSince }),
   };
 }
 
@@ -943,6 +976,13 @@ export function createBoardEnvironmentAtoms<R, ER>(
     ).pipe(Atom.withLabel(`environment-board-workers:${environmentId}`)),
   );
 
+  // T3o: the operator inbox's snoozes, acknowledgements and epoch (T3O-158).
+  const inboxAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => get(options.boardSnapshotValueAtom(environmentId))?.inbox ?? null).pipe(
+      Atom.withLabel(`environment-board-inbox:${environmentId}`),
+    ),
+  );
+
   /** What re-reads a card's worker thread titles: its worker threads changing, or one of their
       workers going online or offline. Titles are fixed at spawn, so nothing else does. A re-read
       on going offline loses nothing: the board answers with the titles it already read. */
@@ -989,6 +1029,13 @@ export function createBoardEnvironmentAtoms<R, ER>(
   const archivedCardsAtom = createEnvironmentRpcQueryAtomFamily(runtime, {
     label: "environment-data:board:archived-cards",
     tag: BOARD_WS_METHODS.getArchivedCards,
+  });
+
+  /** T3o: the inbox header's wait measures from the wait log (T3O-161). */
+  const inboxMeasuresAtom = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "environment-data:board:inbox-measures",
+    tag: BOARD_WS_METHODS.inboxMeasures,
+    staleTimeMs: 5 * 60_000,
   });
 
   const cardDetailStateAtom = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
@@ -1101,12 +1148,14 @@ export function createBoardEnvironmentAtoms<R, ER>(
     cardsByProjectAtom,
     cardThreadsByCardAtom,
     archivedCardsAtom,
+    inboxMeasuresAtom,
     schedulesAtom,
     managedScheduleTasksAtom,
     labelCatalogueAtom,
     stageListAtom,
     projectStageConfigsAtom,
     workersAtom,
+    inboxAtom,
     workerThreadTitlesAtom,
     /** Raw subscription state (loading/failure visible), keyed like
         `cardDetailValueAtom`. */
@@ -1325,6 +1374,28 @@ export function createBoardEnvironmentAtoms<R, ER>(
       label: "environment-data:commands:board:unarchive-card",
       execute: (input: UnarchiveBoardCardInput) => unarchiveBoardCard(input),
     }),
+    // T3o: Eliminate and its Undo (T3O-159).
+    eliminateCard: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:board:eliminate-card",
+      execute: (input: EliminateBoardCardInput) => eliminateBoardCard(input),
+    }),
+    uneliminateCard: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:board:uneliminate-card",
+      execute: (input: UneliminateBoardCardInput) => uneliminateBoardCard(input),
+    }),
+    // T3o: park, promote and re-park (T3O-160).
+    parkCard: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:board:park-card",
+      execute: (input: ParkBoardCardInput) => parkBoardCard(input),
+    }),
+    promoteCard: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:board:promote-card",
+      execute: (input: PromoteBoardCardInput) => promoteBoardCard(input),
+    }),
+    setCardPark: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:board:set-card-park",
+      execute: (input: SetBoardCardParkInput) => setBoardCardPark(input),
+    }),
     /** Irreversible: the card, its threads, its worktree and its branches all
         go. Only ever wire this to a confirmed user action. */
     deleteCard: createEnvironmentCommand(runtime, {
@@ -1346,6 +1417,41 @@ export function createBoardEnvironmentAtoms<R, ER>(
     cancelSplitApproval: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:board:cancel-split-approval",
       execute: (input: CancelBoardSplitApprovalInput) => cancelBoardSplitApproval(input),
+    }),
+    // T3o: operator inbox snoozes and acknowledgements (T3O-158).
+    snoozeInboxItem: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:board:inbox-snooze",
+      execute: (input: SnoozeBoardInboxItemInput) => snoozeBoardInboxItem(input),
+    }),
+    unsnoozeInboxItem: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:board:inbox-unsnooze",
+      execute: (input: UnsnoozeBoardInboxItemInput) => unsnoozeBoardInboxItem(input),
+    }),
+    acknowledgeInboxItems: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:board:inbox-acknowledge",
+      execute: (input: AcknowledgeBoardInboxItemsInput) => acknowledgeBoardInboxItems(input),
+    }),
+    unacknowledgeInboxItems: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:board:inbox-unacknowledge",
+      execute: (input: UnacknowledgeBoardInboxItemsInput) => unacknowledgeBoardInboxItems(input),
+    }),
+    // T3o: the parked lists' review reminders (T3O-160).
+    markInboxReviewDone: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:board:inbox-review-done",
+      execute: (input: BoardInboxReviewDoneInput) => markBoardInboxReviewDone(input),
+    }),
+    snoozeInboxReview: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:board:inbox-snooze-review",
+      execute: (input: SnoozeBoardInboxReviewInput) => snoozeBoardInboxReview(input),
+    }),
+    // T3o: the operator's focus cards (T3O-161).
+    setCardFocus: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:board:set-card-focus",
+      execute: (input: SetBoardCardFocusInput) => setBoardCardFocus(input),
+    }),
+    clearCardFocus: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:board:clear-card-focus",
+      execute: (input: ClearBoardCardFocusInput) => clearBoardCardFocus(input),
     }),
     createLabel: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:board:create-label",

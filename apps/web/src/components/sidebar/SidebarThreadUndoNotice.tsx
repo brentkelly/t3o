@@ -62,7 +62,10 @@ export function SidebarThreadUndoNotice() {
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const m = useMessages();
   // Short enough to fit beside the utility icons; screen readers hear the full summary.
-  const summary = notice ? m(SHORT_SUMMARY[notice.action]({ count: notice.count })) : null;
+  // T3o: an inbox notice carries its own summary (T3O-158).
+  const summary = notice
+    ? (notice.summary ?? m(SHORT_SUMMARY[notice.action]({ count: notice.count })))
+    : null;
 
   // Keeps the last text on screen while it fades out, then unmounts on transitionend.
   const [shownSummary, setShownSummary] = useState(summary);

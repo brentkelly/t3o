@@ -4,6 +4,7 @@
  */
 import {
   compareBoardStages,
+  pruneBoardInboxForCard,
   type BoardCardShell,
   type BoardShellSnapshot,
   type BoardShellStreamEvent,
@@ -54,6 +55,11 @@ function preserveAbsentShellFields(
   const planCount = next.planCount ?? existing.planCount;
   // Usage rides only the snapshot and `card-usage` (T3O-77).
   const usage = next.usage ?? existing.usage;
+  // T3o: the park stamp rides only the snapshot and `card-stalled`, which strips and
+  // re-applies it, so a card delta always keeps it (T3O-158).
+  const parkedAt = next.parkedAt ?? existing.parkedAt;
+  // T3o: the stall episode start rides the same way, on a running step too (T3O-161).
+  const stallSince = next.stallSince ?? existing.stallSince;
   // The review slice rides or rests as a whole: `reviewOutcome` present means
   // the producer saw the ledger, so every key it holds is authoritative.
   const carryReview = next.reviewOutcome === undefined && existing.reviewOutcome !== undefined;
@@ -69,6 +75,8 @@ function preserveAbsentShellFields(
     briefHasImage === next.briefHasImage &&
     planCount === next.planCount &&
     usage === next.usage &&
+    parkedAt === next.parkedAt &&
+    stallSince === next.stallSince &&
     !carryReview &&
     !carryStall &&
     !carryQueuedBy
@@ -93,6 +101,8 @@ function preserveAbsentShellFields(
     ...(briefHasImage === undefined ? {} : { briefHasImage }),
     ...(planCount === undefined ? {} : { planCount }),
     ...(usage === undefined ? {} : { usage }),
+    ...(parkedAt === undefined ? {} : { parkedAt }),
+    ...(stallSince === undefined ? {} : { stallSince }),
     ...(carryQueuedBy ? { queuedBy: existing.queuedBy } : {}),
     ...(carryQueuedBy && existing.queuedDetail !== undefined
       ? { queuedDetail: existing.queuedDetail }
@@ -102,6 +112,18 @@ function preserveAbsentShellFields(
       : {}),
     ...carried,
   };
+}
+
+/** T3o: drops one card's stale inbox entries (T3O-158); the same snapshot when none. */
+function withInboxPruned(
+  snapshot: BoardShellSnapshot,
+  cardId: BoardCardShell["cardId"],
+  liveStage: string | null,
+): BoardShellSnapshot {
+  const inbox = snapshot.inbox;
+  if (inbox === undefined) return snapshot;
+  const pruned = pruneBoardInboxForCard(inbox, cardId, liveStage);
+  return pruned === inbox ? snapshot : { ...snapshot, inbox: { ...inbox, ...pruned } };
 }
 
 /**
@@ -264,7 +286,12 @@ export function applyBoardShellStreamEvent(
       const nextCards = cards.some((entry) => entry.cardId === card.cardId)
         ? Arr.map(cards, (entry) => (entry.cardId === card.cardId ? card : entry))
         : Arr.append(cards, card);
-      return { ...snapshot, cards: nextCards };
+      // T3o: a stage change or archive ends the card's snoozes, as the server's fold does (T3O-158).
+      return withInboxPruned(
+        { ...snapshot, cards: nextCards },
+        card.cardId,
+        card.archivedAt == null ? card.stage : null,
+      );
     }
     case "card-queued": {
       // The authoritative live flip of `queued`, `stepRunning` and the holding limit (absent
@@ -317,7 +344,9 @@ export function applyBoardShellStreamEvent(
           card.stepConflictFix === event.stepConflictFix &&
           card.stepChecksFix === event.stepChecksFix &&
           card.stalledReason === nextStalledReason &&
-          card.retryAt === nextRetryAt
+          card.retryAt === nextRetryAt &&
+          card.parkedAt === event.parkedAt &&
+          card.stallSince === event.stallSince
         ) {
           return card;
         }
@@ -329,6 +358,8 @@ export function applyBoardShellStreamEvent(
         for (const field of STALL_SHELL_FIELDS) delete stripped[field];
         // Key-optional and authoritative here too: absent means false.
         delete stripped.stepChecksFix;
+        delete stripped.parkedAt;
+        delete stripped.stallSince;
         // Every emitter of this delta leaves the step out of the queue, so the
         // limit that held it goes with it.
         if (!event.queued) delete stripped.queuedBy;
@@ -343,6 +374,8 @@ export function applyBoardShellStreamEvent(
           ...(event.stepChecksFix === true ? { stepChecksFix: true } : {}),
           ...(nextStalledReason === undefined ? {} : { stalledReason: nextStalledReason }),
           ...(nextRetryAt === undefined ? {} : { retryAt: nextRetryAt }),
+          ...(event.parkedAt === undefined ? {} : { parkedAt: event.parkedAt }),
+          ...(event.stallSince === undefined ? {} : { stallSince: event.stallSince }),
         };
       });
       return { ...snapshot, cards: nextCards };
@@ -419,12 +452,22 @@ export function applyBoardShellStreamEvent(
       };
     }
     case "card-removed":
+      return withInboxPruned(
+        {
+          ...snapshot,
+          cards: Arr.filter(cards, (card) => card.cardId !== event.cardId),
+          // A card that left the board takes its thread entries with it; leaving
+          // them would leak an unbounded list across a long-lived session.
+          cardThreads: snapshot.cardThreads.filter((entry) => entry.cardId !== event.cardId),
+        },
+        event.cardId,
+        null,
+      );
+    case "inbox-changed":
+      // T3o: the whole inbox state; the epoch rides only the snapshot (T3O-158).
       return {
         ...snapshot,
-        cards: Arr.filter(cards, (card) => card.cardId !== event.cardId),
-        // A card that left the board takes its thread entries with it; leaving
-        // them would leak an unbounded list across a long-lived session.
-        cardThreads: snapshot.cardThreads.filter((entry) => entry.cardId !== event.cardId),
+        inbox: { epoch: snapshot.inbox?.epoch ?? null, ...event.state },
       };
     case "label-upserted": {
       // Catalogue delta: the whole board's label vocabulary rides

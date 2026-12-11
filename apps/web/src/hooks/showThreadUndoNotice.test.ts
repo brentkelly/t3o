@@ -57,4 +57,25 @@ describe("thread undo notice", () => {
     showThreadUndoNotice({ ...options, claim: ThreadUndo.begin("pin", "env/next") });
     expect(threadUndoClaimsShortcut()).toBe(true);
   });
+
+  it("gives an inbox undo its own window, untouched by a thread notice (T3O-157)", () => {
+    const { options } = setup();
+    const inbox = {
+      ...options,
+      action: "Archived" as const,
+      claim: ThreadUndo.begin("pin", "env/inbox"),
+      inbox: { summary: "Eliminated T3O-1", undone: "Restored", expiresMs: 8_000 },
+    };
+    showThreadUndoNotice(inbox);
+    vi.advanceTimersByTime(4_000);
+    // A thread notice neither ends the inbox undo at its own 5s nor stretches it past 8s.
+    showThreadUndoNotice({ ...options, claim: ThreadUndo.begin("pin", "env/thread-a") });
+    vi.advanceTimersByTime(3_000);
+    expect(inbox.claim.isCurrent()).toBe(true);
+    vi.advanceTimersByTime(1_000);
+    expect(inbox.claim.isCurrent()).toBe(false);
+    expect(notice().summary).toBeUndefined();
+    vi.advanceTimersByTime(1_000);
+    expect(useThreadUndoNotice.getState().notice).toBeNull();
+  });
 });

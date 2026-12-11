@@ -903,6 +903,27 @@ it.layer(makeTestLayer("t3o-card-auto-merge-"))(
           );
         }
 
+        // T3o: a suspension rides both producers, and clears (T3O-159).
+        yield* engine.dispatch({
+          type: "board.card.eliminate",
+          commandId: CommandId.make("cmd-eliminate"),
+          cardId,
+          confirmCardKey: heldAggregate!.key,
+          createdAt,
+        });
+        assert.strictEqual((yield* shellCard)?.suspension, "eliminating");
+        const eliminatingModel = yield* snapshotQuery.getCommandReadModel();
+        const eliminating = eliminatingModel.board?.cards.find((entry) => entry.id === cardId);
+        assert.strictEqual(boardCardShellFromCard(eliminating!).suspension, "eliminating");
+        yield* engine.dispatch({
+          type: "board.card.uneliminate",
+          commandId: CommandId.make("cmd-uneliminate"),
+          cardId,
+          createdAt,
+        });
+        const undone = yield* shellCard;
+        assert.isFalse(undone !== undefined && "suspension" in undone);
+
         // Disarming clears the hold and, with it, both hold keys — the
         // reverse state a one-way door would have missed.
         yield* engine.dispatch({

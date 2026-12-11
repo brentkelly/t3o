@@ -26,6 +26,7 @@ import {
   BoardLabelName,
   BoardCardPriority,
   BoardMergeStrategy,
+  BoardParkList,
   BoardPlan,
   BoardPlanWithBody,
   BoardProposedPlanInput,
@@ -33,6 +34,7 @@ import {
   BoardStepCompletion,
   BoardStepOutcome,
   BoardStepStatus,
+  IsoDateTime,
   OrchestratorMcpFailure,
   PositiveInt,
   ProjectId,
@@ -526,7 +528,7 @@ const BoardMoveCardTool = Tool.make("board_move_card", {
 
 const BoardUpdateCardTool = Tool.make("board_update_card", {
   description:
-    "Update a card's title, brief, labels, dependencies, external reference, or linked pull request. cardId takes the card's key (e.g. 'Z5-39') or id. Only the fields you pass change. REPLACING fields overwrite the whole value: title; brief (pass null to clear); labels (the whole label set, named against the catalogue; unknown names are rejected, so create a new label with board_manage_labels first); dependsOn (the whole dependency set); externalRef (null clears; rejected when another live card already tracks the same system and id); pullRequest links a pull request to the card so it tracks its status, merge and settling just as if the card's own branch had opened it (a url, or repository and number, on the card's project repository, checked with the forge first). Use it to link a pull request to ANY card, not only your own, instead of setting externalRef. Linking the pull request the card already has changes nothing; pullRequest null removes an explicit link only, and a pull request found on the card's own branch reappears on the next refresh. ADDING fields keep what is there: briefAppend adds text to the end of the brief; briefSection replaces only the section under one markdown heading (e.g. '## Notes from Z5-34'), or adds it at the end if that heading is not there yet, so repeating the same call does not duplicate it (the section is closed by a '<!-- end <heading> -->' line; leave that line in place); addDependsOn and removeDependsOn add or remove single dependencies by key or id, leaving the rest alone (removing one that is not there does nothing); addLabels and removeLabels add or remove single labels by name, leaving the rest alone (adding one the card has, or removing one it does not, does nothing; a name that is no label at all is rejected; a deleted label can be removed but not added; a name in both is rejected). These are applied to the card as it is when your update lands, so prefer them to read-change-replace: they never overwrite an edit made before yours lands. They do not stop a later whole-brief replace (for example a person saving the brief in the board UI) from overwriting yours. Pass at most one of brief, briefAppend and briefSection, not dependsOn together with addDependsOn/removeDependsOn, and not labels together with addLabels/removeLabels. expectedBriefVersion (from board_get_card or board_get_card_context) makes any brief change fail if the brief changed since you read it; re-read and reapply when that happens. Any dependency change is rejected if it would form a cycle. Dependencies may cross groups; a dependency on a group is met when the whole group is done. A card cannot depend on a group it is inside, and a group cannot depend on a card inside it. planReview turns the card's adversarial plan review on or off, sets its rounds (1-20) and whether it runs unattended (unattended: true, like Auto-plan); null follows the Settings default. A rounds change during a review moves its target, which the planning agent reads at its next round; turning it off stops a running review. Turned on after the plan is posted, the review waits for a human to start it. mergeStrategy sets how this card's pull request merges (squash, merge or rebase), and null returns it to its group's strategy or the board default. An upstream-sync card must use merge, or the upstream ancestry is lost. priority (low, normal, high or urgent) decides which waiting card gets the next worker slot; set it only when the user directs it; a group has no priority, so it is rejected there. size sets the card's size per dimension ({ cpu, ram, disk }, each S, M, L or XL), recorded as your edit beside the planner's suggestion; null drops the edit, back to the planner's. A card already placed keeps the size it was granted until it is placed again. Pinning a card to a worker and starting a card over its worker's capacity are for humans only: no tool does either. A brief that relies on a file outside the repository (a mock-up or capture in your scratchpad) must have it attached: this tool attaches nothing, so call board_attach_files for your own card; for another card, cite the file in a plan instead or ask its agent to attach it.",
+    "Update a card's title, brief, labels, dependencies, external reference, or linked pull request. cardId takes the card's key (e.g. 'Z5-39') or id. Only the fields you pass change. REPLACING fields overwrite the whole value: title; brief (pass null to clear); labels (the whole label set, named against the catalogue; unknown names are rejected, so create a new label with board_manage_labels first); dependsOn (the whole dependency set); externalRef (null clears; rejected when another live card already tracks the same system and id); pullRequest links a pull request to the card so it tracks its status, merge and settling just as if the card's own branch had opened it (a url, or repository and number, on the card's project repository, checked with the forge first). Use it to link a pull request to ANY card, not only your own, instead of setting externalRef. Linking the pull request the card already has changes nothing; pullRequest null removes an explicit link only, and a pull request found on the card's own branch reappears on the next refresh. ADDING fields keep what is there: briefAppend adds text to the end of the brief; briefSection replaces only the section under one markdown heading (e.g. '## Notes from Z5-34'), or adds it at the end if that heading is not there yet, so repeating the same call does not duplicate it (the section is closed by a '<!-- end <heading> -->' line; leave that line in place); addDependsOn and removeDependsOn add or remove single dependencies by key or id, leaving the rest alone (removing one that is not there does nothing); addLabels and removeLabels add or remove single labels by name, leaving the rest alone (adding one the card has, or removing one it does not, does nothing; a name that is no label at all is rejected; a deleted label can be removed but not added; a name in both is rejected). These are applied to the card as it is when your update lands, so prefer them to read-change-replace: they never overwrite an edit made before yours lands. They do not stop a later whole-brief replace (for example a person saving the brief in the board UI) from overwriting yours. Pass at most one of brief, briefAppend and briefSection, not dependsOn together with addDependsOn/removeDependsOn, and not labels together with addLabels/removeLabels. expectedBriefVersion (from board_get_card or board_get_card_context) makes any brief change fail if the brief changed since you read it; re-read and reapply when that happens. Any dependency change is rejected if it would form a cycle. Dependencies may cross groups; a dependency on a group is met when the whole group is done. A card cannot depend on a group it is inside, and a group cannot depend on a card inside it. planReview turns the card's adversarial plan review on or off, sets its rounds (1-20) and whether it runs unattended (unattended: true, like Auto-plan); null follows the Settings default. A rounds change during a review moves its target, which the planning agent reads at its next round; turning it off stops a running review. Turned on after the plan is posted, the review waits for a human to start it. mergeStrategy sets how this card's pull request merges (squash, merge or rebase), and null returns it to its group's strategy or the board default. An upstream-sync card must use merge, or the upstream ancestry is lost. priority (low, normal, high or urgent) decides which waiting card gets the next worker slot; set it only when the user directs it; a group has no priority, so it is rejected there. size sets the card's size per dimension ({ cpu, ram, disk }, each S, M, L or XL), recorded as your edit beside the planner's suggestion; null drops the edit, back to the planner's. A card already placed keeps the size it was granted until it is placed again. Pinning a card to a worker and starting a card over its worker's capacity are for humans only: no tool does either. park parks the card in the Later or Someday/Maybe list ({ list: 'later' | 'someday', until? }): it stops where it stands, keeping its stage, thread, worktree and pull request, and nothing runs or advances until it is promoted; until (an ISO time) keeps it out of reviews until then, when it returns to Later. park null promotes a parked card, resuming its step where it stopped. Park only when a human asks; it is refused on a card being eliminated and on a group or split parent with live child cards (park the children instead). A brief that relies on a file outside the repository (a mock-up or capture in your scratchpad) must have it attached: this tool attaches nothing, so call board_attach_files for your own card; for another card, cite the file in a plan instead or ask its agent to attach it.",
   parameters: Schema.Struct({
     /** Card key or id. */
     cardId: TrimmedNonEmptyString,
@@ -553,6 +555,10 @@ const BoardUpdateCardTool = Tool.make("board_update_card", {
     priority: Schema.optional(BoardCardPriority),
     /** Plan review: { enabled, rounds 1-20 }, or null for the Settings default. */
     planReview: Schema.optional(Schema.NullOr(BoardCardPlanReview)),
+    /** T3o: park in Later or Someday/Maybe, optionally until a date; null promotes (T3O-160). */
+    park: Schema.optional(
+      Schema.NullOr(Schema.Struct({ list: BoardParkList, until: Schema.optional(IsoDateTime) })),
+    ),
   }),
   success: Schema.Struct({ cardId: BoardCardId }),
   failure: BoardToolFailure,
@@ -967,6 +973,70 @@ const BoardRestartCiTool = Tool.make("board_restart_ci", {
   dependencies,
 }).annotate(Tool.Title, "Restart a board card's CI");
 
+/** T3o (T3O-158): an agent snoozes, brings back or acknowledges an operator inbox item. */
+const BoardInboxActTool = Tool.make("board_inbox_act", {
+  description:
+    "Triage one item in the operator's inbox, the list of everything on the board waiting on a person. Call it only when a person asks you to snooze, bring back or acknowledge an inbox item. itemKey is the item's key: card:<cardId>:<type>:<stageId>, where type is question, approval, plan, sign-off, failed, stalled or info and stageId is the card's current stage; a card key such as T3O-12 works in place of cardId. snooze hides the item until `until` (an ISO date-time in the future); the agent waiting on it stays blocked, and the item comes back on its own then. unsnooze brings a snoozed item back now. acknowledge clears an info item (a card that reached Done) from the inbox; the card itself is unchanged. Refused when the card has moved to another stage since, which is the item already gone. This never answers the item: answer a question or approval in its thread, and use the card tools for moves.",
+  parameters: Schema.Struct({
+    itemKey: TrimmedNonEmptyString,
+    action: Schema.Literals(["snooze", "unsnooze", "acknowledge"]),
+    /** ISO date-time; required for snooze. */
+    until: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Struct({
+    itemKey: TrimmedNonEmptyString,
+    key: TrimmedNonEmptyString,
+    action: Schema.Literals(["snooze", "unsnooze", "acknowledge"]),
+    until: Schema.optional(Schema.String),
+  }),
+  failure: BoardToolFailure,
+  dependencies,
+}).annotate(Tool.Title, "Triage an operator inbox item");
+
+// T3o (T3O-161): the operator inbox for agents, and the operator's focus cards.
+const BoardInboxListItem = Schema.Struct({
+  itemKey: TrimmedNonEmptyString,
+  key: TrimmedNonEmptyString,
+  title: Schema.String,
+  type: Schema.String,
+  stage: Schema.String,
+  priority: Schema.String,
+  focus: Schema.Boolean,
+  waitingSince: Schema.NullOr(Schema.String),
+  detail: Schema.String,
+});
+
+const BoardInboxListTool = Tool.make("board_inbox_list", {
+  description:
+    "Read the operator's inbox: the cards waiting on a person right now, most pressing first (urgent, then the person's focus cards, then the rest), as a person sees it. Read-only. Use it when a person asks what needs them, what to deal with next, or what is stuck. Each item names its card key, its type (question, approval, plan, sign-off, failed, stalled or info) and how long it has waited. Snoozed items are left out and counted. Plain threads without a card are not listed. To act on an item, answer it in its thread or use the card tools; board_inbox_act snoozes or acknowledges one.",
+  parameters: Schema.Struct({
+    /** At most this many items; all of them when absent. */
+    limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 200 }))),
+  }),
+  success: Schema.Struct({
+    items: Schema.Array(BoardInboxListItem),
+    total: Schema.Int,
+    snoozed: Schema.Int,
+  }),
+  failure: BoardToolFailure,
+  dependencies,
+}).annotate(Tool.Title, "List the operator inbox");
+
+const BoardSetFocusTool = Tool.make("board_set_focus", {
+  description:
+    "Make a card one of the person's focus cards, or stop focusing it. Call it only when a person asks you to focus on, prioritise for themselves, or unfocus a card. A focus card's inbox items sit at the top of the person's inbox, below urgent ones, and the person can choose to hear only about focus cards. Focus is shared by everyone on the board and ends on its own when the card reaches Done or is archived. It does not change the card's priority or start any work. card is a card key such as T3O-12, or a card id; focus is true to set it and false to clear it.",
+  parameters: Schema.Struct({
+    card: TrimmedNonEmptyString,
+    focus: Schema.Boolean,
+  }),
+  success: Schema.Struct({
+    key: TrimmedNonEmptyString,
+    focus: Schema.Boolean,
+  }),
+  failure: BoardToolFailure,
+  dependencies,
+}).annotate(Tool.Title, "Set or clear a focus card");
+
 /**
  * Every board tool acts for the calling thread's card, so an MCP client that is not a thread (an app
  * connected over OAuth) is not shown them; handlers still refuse such a caller. Upstream's own
@@ -1004,4 +1074,7 @@ export const BoardToolkit = Toolkit.make(
   BoardRecordDecisionsTool.annotate(McpSchema.EnabledWhen, shownToThreads),
   BoardSetAutomationTool.annotate(McpSchema.EnabledWhen, shownToThreads),
   BoardRestartCiTool.annotate(McpSchema.EnabledWhen, shownToThreads),
+  BoardInboxActTool.annotate(McpSchema.EnabledWhen, shownToThreads),
+  BoardInboxListTool.annotate(McpSchema.EnabledWhen, shownToThreads),
+  BoardSetFocusTool.annotate(McpSchema.EnabledWhen, shownToThreads),
 );

@@ -146,6 +146,7 @@ export const boardThreadStateFromShell = (
         }
       : null,
     turnRequestedAt: isoOrNull(shell.latestRunRequestedAt),
+    pendingRequestAt: source.pendingRequestAt ?? null,
   };
 };
 
@@ -337,6 +338,7 @@ export const makeSignalReader = () => {
             type: "turn-requested",
             threadId: event.threadId,
             byBoard: false,
+            ...(pending.commandId?.startsWith("mcp:") === true ? { byAgent: true } : {}),
             at: DateTime.formatIso(pending.run.requestedAt),
           },
         ];
@@ -408,6 +410,7 @@ export const makeSignalReader = () => {
                   answered:
                     request.status === "resolved" && Object.keys(request.answers ?? {}).length > 0,
                   byBoard: isBoardMintedCommandId(stored.commandId),
+                  ...(stored.commandId?.startsWith("mcp:") === true ? { byAgent: true } : {}),
                 },
               ]
             : [];

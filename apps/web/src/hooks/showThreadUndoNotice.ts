@@ -21,12 +21,16 @@ type UndoOptions = {
   failureTitle: string;
   claim: ReturnType<typeof ThreadUndo.begin>;
   commit?: () => void;
+  // T3o: the inbox's own wording and an 8s expiry; its notices group by summary (T3O-158).
+  inbox?: { summary: string; undone: string; expiresMs: number };
 };
 
 type UndoNotice = {
   action: UndoOptions["action"];
   count: number;
   undo: () => Promise<void>;
+  // T3o: set for an inbox notice, which shows this instead of the thread summary (T3O-158).
+  summary?: string;
 };
 
 export const useThreadUndoNotice = create<{ notice: UndoNotice | null }>(() => ({ notice: null }));
@@ -117,7 +121,12 @@ const UNDONE = {
     )}`,
 } satisfies Record<UndoOptions["action"], (values: { count: number }) => string | Msg>;
 
-function threadUndoNoticeSummary(notice: Pick<UndoNotice, "action" | "count">): string {
+// T3o: exported so the inbox's notice reads the same translated summary (T3O-158).
+export function threadUndoNoticeSummary(
+  notice: Pick<UndoNotice, "action" | "count" | "summary">,
+): string {
+  // T3o: an inbox notice carries its own summary (T3O-158).
+  if (notice.summary !== undefined) return notice.summary;
   return m(SUMMARY[notice.action]({ count: notice.count }));
 }
 
@@ -168,11 +177,14 @@ function refreshNotice() {
   for (let index = liveUndos.length - 1; index >= 0; index--) {
     const entry = liveUndos[index]!;
     if (entry.action !== latest.action) break;
+    // T3o: inbox notices group only with the same summary (T3O-158).
+    if (entry.inbox?.summary !== latest.inbox?.summary) break;
     group.push(entry);
   }
   setNotice({
     action: latest.action,
     count: group.length,
+    ...(latest.inbox === undefined ? {} : { summary: latest.inbox.summary }),
     undo: async () => {
       const current = group.filter((entry) => liveUndos.includes(entry) && entry.claim.isCurrent());
       liveUndos = liveUndos.filter((entry) => !group.includes(entry));
@@ -204,7 +216,8 @@ function refreshNotice() {
       );
       // Failures already raise a toast, so only what was actually restored is spoken.
       if (undone > 0) {
-        announce(m(UNDONE[latest.action]({ count: undone })));
+        // T3o: an inbox notice says what it undid in its own words (T3O-158).
+        announce(latest.inbox?.undone ?? m(UNDONE[latest.action]({ count: undone })));
       }
     },
   });
@@ -234,15 +247,36 @@ export function showThreadUndoNotice(options: UndoOptions) {
   if (!options.claim.isCurrent()) return;
   liveUndos.push(options);
   shortcutClaimed = true;
+  // T3o: an inbox undo keeps its own window, matching the server's (T3O-157); thread undos
+  // still all run to 5s after the newest, as upstream does.
+  const now = Date.now();
+  if (options.inbox !== undefined) deadlines.set(options, now + options.inbox.expiresMs);
+  for (const entry of liveUndos) {
+    if (entry.inbox === undefined) deadlines.set(entry, now + 5_000);
+  }
   refreshNotice();
+  scheduleExpiry();
+}
+
+// T3o: per-entry deadlines, so one notice never stretches or cuts another's window (T3O-157).
+const deadlines = new WeakMap<UndoOptions, number>();
+
+function scheduleExpiry() {
   clearTimeout(expiry);
-  expiry = setTimeout(() => {
-    const expired = liveUndos;
-    liveUndos = [];
-    for (const { claim, commit } of expired) {
-      claim.finish();
-      commit?.();
-    }
-    refreshNotice();
-  }, 5_000);
+  const next = Math.min(...liveUndos.map((entry) => deadlines.get(entry) ?? 0));
+  if (!Number.isFinite(next)) return;
+  expiry = setTimeout(
+    () => {
+      const now = Date.now();
+      const expired = liveUndos.filter((entry) => (deadlines.get(entry) ?? 0) <= now);
+      liveUndos = liveUndos.filter((entry) => !expired.includes(entry));
+      for (const { claim, commit } of expired) {
+        claim.finish();
+        commit?.();
+      }
+      refreshNotice();
+      scheduleExpiry();
+    },
+    Math.max(0, next - Date.now()),
+  );
 }

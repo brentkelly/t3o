@@ -306,8 +306,20 @@ export const BOARD_STEP_USAGE_LIMIT_RESUME_NUDGE = [
  */
 export const BOARD_STEP_RESUME_NUDGE = [
   `This work was paused and has now been resumed.`,
+  // T3o: a parked card resumes through here, often days later (T3O-160).
+  `If you left a question open before the pause, check whether it still stands: withdraw it, or ask it again.`,
   `Continue from where you left off, and call board_complete_step when you are done.`,
 ].join(" ");
+
+/** T3o: the board's re-check of a question asked in prose before a park (T3O-160). */
+export function boardParkRecheckNudge(days: number): string {
+  const parked =
+    days === 0 ? "earlier today" : days === 1 ? "for 1 day" : `for ${String(days)} days`;
+  return [
+    `This card was parked ${parked} while your question was open, and has now been promoted.`,
+    `Check whether the question still stands. If it does, ask it again; if it no longer applies, continue the work and call board_complete_step when you are done.`,
+  ].join(" ");
+}
 
 export type BoardReconcileDecision =
   | { readonly kind: "resume-watch" }

@@ -62,6 +62,10 @@ import { boardEnvironment } from "../state/board";
 import { useAtomCommand } from "../state/use-atom-command";
 import { BoardDialogShell } from "./BoardDialogShell";
 import { BoardArchiveGroupDialog, BoardStartedParentDialog } from "./BoardGroupDialogs";
+import { BoardCardEliminatingMark } from "./BoardCardEliminatingMark";
+import { BoardCardParkedMark } from "./BoardCardParkedMark";
+import { boardCardShellPark } from "./boardCardPark";
+import { useBoardCardParkMenu } from "./useBoardCardParkMenu";
 import { BoardHint } from "./BoardHint";
 import { BoardCardPriorityIcon } from "./BoardCardPriority";
 import { BOARD_CARD_PRIORITY_NAME } from "./boardCardPriority";
@@ -1038,6 +1042,9 @@ const BoardListRowView = memo(function BoardListRowView(props: BoardListRowViewP
   const { card, stats } = props;
   const id = String(card.cardId);
   const deferred = isBoardDeferredStage(card.stage);
+  // T3o: a parked card's mark and the row's park menu (T3O-160).
+  const parked = boardCardShellPark(card);
+  const openParkMenu = useBoardCardParkMenu();
   const flags: Array<{ readonly tone: "attention" | "info" | "warning"; readonly text: string }> =
     [];
   if (stats !== null) {
@@ -1082,6 +1089,12 @@ const BoardListRowView = memo(function BoardListRowView(props: BoardListRowViewP
       data-drop-blocked={props.dragging && props.dropBlocked ? "" : undefined}
       draggable
       onClick={(event) => props.onClick(id, event)}
+      onContextMenu={(event) =>
+        openParkMenu(event, card, {
+          parent: props.isGroup || (card.planTotal !== undefined && card.planTotal > 0),
+          done,
+        })
+      }
       onDoubleClick={() => props.onOpen(id)}
       onDragEnd={props.onDragEnd}
       onDragOver={(event) => props.onDragOver(id, event)}
@@ -1141,6 +1154,10 @@ const BoardListRowView = memo(function BoardListRowView(props: BoardListRowViewP
         >
           {card.title}
         </span>
+        {card.suspension === "eliminating" ? (
+          <BoardCardEliminatingMark cardId={card.cardId} />
+        ) : null}
+        {parked === null ? null : <BoardCardParkedMark park={parked} />}
         {props.isGroup ? (
           <span className="shrink-0 text-board-11 text-muted-foreground tabular-nums">
             {props.childCount}

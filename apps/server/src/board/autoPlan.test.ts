@@ -283,6 +283,71 @@ it.effect("steers a live planning thread and approves the plan it then proposes"
   );
 });
 
+it.effect("a suspended card's Auto-plan steer waits for the lift (T3O-159)", () => {
+  const card = planningCard("held");
+  return withGovernor({ board: { cards: [card], nextCardNumberByProject: {} }, settings }, (h) =>
+    Effect.gen(function* () {
+      const id = BoardCardId.make("held");
+      yield* h.pumpDomain(cardMoved(card, "sprint", "planning", 1));
+      const threadId = boardCardStepState(yield* h.board, id)!.threadId!;
+      // Waiting on a question, which the suspension leaves unpaused.
+      yield* parkStep(h.model, id, "awaiting-input");
+      yield* Ref.update(h.shells, (map) =>
+        new Map(map).set(
+          String(threadId),
+          aliveThread(String(threadId), { awaitingUserInput: true }),
+        ),
+      );
+      const suspension = {
+        kind: "eliminating",
+        at: NOW,
+        commitAt: "2099-01-01T00:00:00.000Z",
+        resumeStep: false,
+      } as const;
+      const edit = (change: (current: BoardCard) => BoardCard) =>
+        Ref.update(h.model, (current) => ({
+          ...current,
+          board: {
+            ...current.board!,
+            cards: current.board!.cards.map((entry) => (entry.id === id ? change(entry) : entry)),
+          },
+        }));
+      yield* edit((current) => ({ ...current, suspension }));
+      yield* setAutomation(h, id, { autoPlan: true }, 2);
+      const instructions = (commands: ReadonlyArray<HarnessCommand>) =>
+        commands.filter(
+          (command) =>
+            (command.type === "thread.send" || command.type === "thread.answer-pending-input") &&
+            command.threadId === threadId &&
+            command.text === boardAutoPlanInstruction(false),
+        );
+      assert.lengthOf(instructions(yield* h.commands), 0);
+      // Held, not refused: Auto-plan stays on, and the step keeps its stance until the steer runs.
+      assert.strictEqual(cardOf((yield* h.board).cards, "held")?.autoPlan?.endedAt, null);
+      assert.isTrue(boardCardStepState(yield* h.board, id)!.humanInLoop);
+
+      yield* edit(({ suspension: _lifted, ...rest }) => rest);
+      const lifted = cardOf((yield* h.board).cards, "held")!;
+      yield* h.pumpDomain({
+        type: "board.card-updated",
+        sequence: 3,
+        payload: {
+          cardId: id,
+          card: lifted,
+          suspensionChange: { kind: "eliminating", change: "undone" },
+        },
+      } as unknown as HarnessEvent);
+      // The whole steer runs on the lift: retuned, and the pending question answered, not talked over.
+      const delivered = instructions(yield* h.commands);
+      assert.deepStrictEqual(
+        delivered.map((command) => command.type),
+        ["thread.answer-pending-input"],
+      );
+      assert.isFalse(boardCardStepState(yield* h.board, id)!.humanInLoop);
+    }),
+  );
+});
+
 it.effect(
   "turning Auto-plan off mid-run hands planning back to the user on the same thread",
   () => {
@@ -1072,6 +1137,8 @@ it.effect(
           const state = boardCardStepState(reopened, id)!;
           assert.strictEqual(state.status, "running");
           assert.isString(state.reopenedAt);
+          // The settle's park stamp does not ride a running step (the inbox's wait anchor).
+          assert.isUndefined(state.parkedAt);
           assert.isUndefined(state.reopenedPromptAt);
           assert.isFalse(state.humanInLoop);
           assert.strictEqual(cardOf(reopened.cards, "late")?.autoPlan?.endedAt, null);

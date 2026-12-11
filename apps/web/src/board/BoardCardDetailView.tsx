@@ -61,6 +61,8 @@ import {
   type BoardProjectExecutionConfig,
   boardStalledWords,
   boardSplitFingerprint,
+  boardCardPark,
+  boardCardFocusActive,
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { Debouncer } from "@tanstack/react-pacer";
@@ -74,12 +76,15 @@ import {
   ChevronLeftIcon,
   CircleAlertIcon,
   ClockIcon,
+  CrosshairIcon,
   EllipsisVerticalIcon,
   ExternalLinkIcon,
   LinkIcon,
   FileIcon,
   FileTextIcon,
   ArrowUpIcon,
+  ArrowUpFromLineIcon,
+  HourglassIcon,
   LayersIcon,
   ListChecksIcon,
   LoaderCircleIcon,
@@ -159,6 +164,10 @@ import {
 import { BoardSearchAddPicker, type BoardPickerOption } from "./BoardSearchAddPicker";
 import { BoardCardStepFailure } from "./BoardCardStepFailure";
 import { BoardCardWorktreeKept } from "./BoardCardWorktreeKept";
+import { BoardCardEliminatingMark } from "./BoardCardEliminatingMark";
+import { BoardCardParkedMark } from "./BoardCardParkedMark";
+import { useBoardCardParkActions } from "./useBoardCardParkActions";
+import { useBoardEnvironment } from "./useBoardEnvironmentId";
 import { BoardCardStepPaused } from "./BoardCardStepPaused";
 import { type BoardConflictFixInfo } from "./boardConflictFix";
 import {
@@ -694,6 +703,8 @@ export interface BoardCardDetailViewProps {
   readonly onRemoveWorktree?: (() => void) | undefined;
   readonly removingWorktree?: boolean | undefined;
   readonly onArchiveToggle: () => void;
+  /** Sets or clears the card's focus (T3O-161); absent where focus cannot be changed. */
+  readonly onFocusToggle?: ((focus: boolean) => void) | undefined;
   /** Purge the card outright. Always behind `BoardDeleteConfirmDialog` — the
       server does not ask, so this must never be reachable without one. */
   readonly onDelete: () => void;
@@ -2869,6 +2880,29 @@ export function BoardCardDetailPanel(props: BoardCardDetailPanelProps) {
       })
     : null;
   const group = props.group ?? null;
+  // T3o: Park and Promote (T3O-160). A group or split parent parks its children instead.
+  const park = boardCardPark(card);
+  const parkEnvironment = useBoardEnvironment();
+  const parkActions = useBoardCardParkActions(
+    parkEnvironment.kind === "ready" ? parkEnvironment.environmentId : null,
+  );
+  const parkTarget = { cardId: card.id, key: card.key };
+  const parkable =
+    !archived &&
+    (!done || park !== null) &&
+    card.suspension?.kind !== "eliminating" &&
+    group === null &&
+    !props.detail.children.some((child) => child.archivedAt === null);
+  const setPaletteParkCard = useBoardUiStore((state) => state.setPaletteParkCard);
+  const paletteCardId = card.id;
+  const paletteKey = card.key;
+  const paletteParkList = park?.kind ?? null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- command palette registry entry, held while this card's sheet is open.
+  useEffect(() => {
+    if (!parkable) return;
+    setPaletteParkCard({ cardId: paletteCardId, key: paletteKey, park: paletteParkList });
+    return () => setPaletteParkCard(null);
+  }, [paletteCardId, paletteKey, paletteParkList, parkable, setPaletteParkCard]);
   const groupUsesCardActions =
     group !== null &&
     boardGroupUsesCardActions({
@@ -3120,6 +3154,12 @@ export function BoardCardDetailPanel(props: BoardCardDetailPanelProps) {
           <span className="shrink-0 text-board-11-5 font-medium text-muted-foreground">
             {card.key}
           </span>
+          {card.suspension?.kind === "eliminating" ? (
+            <BoardCardEliminatingMark cardId={card.id} />
+          ) : null}
+          {park === null ? null : (
+            <BoardCardParkedMark park={{ list: park.kind, at: park.at, until: park.until }} />
+          )}
           {props.parentCard != null ? (
             // "Part of <parent>": the chip is the child's door
             // back into the sub-board it lives on, with this sheet still open.
@@ -3236,6 +3276,18 @@ export function BoardCardDetailPanel(props: BoardCardDetailPanelProps) {
           {/* The card's own merge strategy. Shown whenever the card has
               one, even one equal to the default, because it pins the card if the
               default moves. Neutral, like the models pill. */}
+          {!boardCardFocusActive(card) || props.onFocusToggle === undefined ? null : (
+            <BoardHint label="This card has your focus: it ranks first in the inbox. Click to clear.">
+              <button
+                className="inline-flex h-[18px] shrink-0 items-center gap-1 rounded-md border border-border bg-accent px-1.75 text-board-10-5 font-medium text-foreground hover:bg-accent/70"
+                onClick={() => props.onFocusToggle?.(false)}
+                type="button"
+              >
+                <CrosshairIcon className="size-2.5" />
+                Focus
+              </button>
+            </BoardHint>
+          )}
           {archived ||
           done ||
           mergeStrategy.pill === null ||
@@ -3310,7 +3362,47 @@ export function BoardCardDetailPanel(props: BoardCardDetailPanelProps) {
                   </span>
                 </MenuItem>
               )}
-              {modelRows.length > 0 || onSetMergeStrategy !== undefined ? <MenuSeparator /> : null}
+              {archived || done || props.onFocusToggle === undefined ? null : (
+                <MenuItem onClick={() => props.onFocusToggle?.(card.focusedAt == null)}>
+                  <CrosshairIcon />
+                  {card.focusedAt == null ? "Focus on this card" : "Clear focus"}
+                </MenuItem>
+              )}
+              {modelRows.length > 0 ||
+              onSetMergeStrategy !== undefined ||
+              (!archived && !done && props.onFocusToggle !== undefined) ? (
+                <MenuSeparator />
+              ) : null}
+              {parkable && park === null ? (
+                <>
+                  <MenuItem onClick={() => void parkActions.park(parkTarget, "later")}>
+                    <HourglassIcon />
+                    Park in Later
+                  </MenuItem>
+                  <MenuItem onClick={() => void parkActions.park(parkTarget, "someday")}>
+                    <HourglassIcon />
+                    Park in Someday/Maybe
+                  </MenuItem>
+                </>
+              ) : null}
+              {parkable && park !== null ? (
+                <>
+                  <MenuItem onClick={() => void parkActions.promote(parkTarget)}>
+                    <ArrowUpFromLineIcon />
+                    Promote
+                  </MenuItem>
+                  <MenuItem
+                    onClick={() =>
+                      void parkActions.setPark(parkTarget, {
+                        list: park.kind === "later" ? "someday" : "later",
+                      })
+                    }
+                  >
+                    <HourglassIcon />
+                    {park.kind === "later" ? "Move to Someday/Maybe" : "Move to Later"}
+                  </MenuItem>
+                </>
+              ) : null}
               <MenuItem
                 onClick={() => {
                   if (!archived && group !== null) {

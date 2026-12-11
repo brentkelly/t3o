@@ -3,6 +3,7 @@
  * payload + actor; the server never writes English, so this file is the only place
  * the wording lives. Keep the kinds curated: the full step lifecycle is unreadable.
  */
+import { boardParkActivityLabel } from "./boardCardPark";
 import type {
   BoardCardActivityEntry,
   BoardCiPassOutcome,
@@ -40,6 +41,7 @@ import {
   ServerOffIcon,
   FastForwardIcon,
   ChevronsRightIcon,
+  Trash2Icon,
   Undo2Icon,
 } from "lucide-react";
 import { PullRequestGlyph } from "../components/pullRequest/pullRequestIcons";
@@ -143,6 +145,12 @@ function ActivityIcon({
       return <ArchiveIcon className={className} />;
     case "card-unarchived":
       return <ArchiveRestoreIcon className={className} />;
+    case "card-suspension":
+      return payload?.suspension?.change === "started" ? (
+        <Trash2Icon className={className} />
+      ) : (
+        <Undo2Icon className={className} />
+      );
     case "card-worktree-failed":
       return <TriangleAlertIcon className={cn(className, "text-destructive-foreground")} />;
     case "card-pull-request-linked":
@@ -433,6 +441,20 @@ function activitySentence(
       return <>archived the card</>;
     case "card-unarchived":
       return <>restored the card</>;
+    case "card-suspension":
+      // T3o: a park's changes read in their own words (T3O-160).
+      if (payload.suspension !== undefined && payload.suspension.kind !== "eliminating") {
+        return <>{boardParkActivityLabel(payload.suspension)}</>;
+      }
+      return payload.suspension?.change === "started" ? (
+        <>started eliminating the card</>
+      ) : payload.suspension?.change === "stage-change" ? (
+        <>stopped eliminating the card: it moved stage</>
+      ) : payload.suspension?.change === "human-turn" ? (
+        <>stopped eliminating the card: a person took over its thread</>
+      ) : (
+        <>undid eliminating the card</>
+      );
     case "card-worktree-failed":
       return payload.detail === undefined ? (
         <>could not prepare the worktree</>

@@ -5,8 +5,16 @@
  * command ordering. The decider validates moves but never advances a card itself.
  */
 import {
+  boardEliminateCommitAt,
+  boardCardPark,
+  type BoardCardParkSuspension,
   BOARD_SEED_STAGE_IDS,
   EMPTY_BOARD_CARD_RESOURCES,
+  type BoardCardSuspension,
+  type BoardCardSuspensionChange,
+  isBoardCardEliminating,
+  isBoardCardSuspended,
+  boardSuspensionPausesStep,
   type BoardCardResources,
   canonicalJson,
   withBoardCardPlannerSize,
@@ -95,6 +103,9 @@ import {
   type BoardCardGroup,
   isBoardStageAtOrAfterBuild,
   isBoardParkedStepStatus,
+  withBoardStepParkStamp,
+  decideBoardInboxCommand,
+  parseBoardInboxCardItemKey,
   isBoardTerminalStepStatus,
   isEmptyBoardCardReviewOverrides,
   EMPTY_BOARD_CARD_REVIEW_OVERRIDES,
@@ -194,11 +205,22 @@ function isBoardProjectCommand(command: BoardCommand): command is BoardProjectCo
   return command.type.startsWith("board.project.");
 }
 
+/** T3o: inbox commands name items, not a card (T3O-158). They aggregate on the first
+    item's card. Keyed on the `board.inbox.` prefix. */
+type BoardInboxCommand = Extract<BoardCommand, { type: `board.inbox.${string}` }>;
+function isBoardInboxCommand(command: BoardCommand): command is BoardInboxCommand {
+  return command.type.startsWith("board.inbox.");
+}
+
 /** Card-aggregate commands — every board command except the label, stage,
-    worker and project ones; the only commands that carry a `cardId`. */
+    worker, project and inbox ones; the only commands that carry a `cardId`. */
 type BoardCardCommand = Exclude<
   BoardCommand,
-  BoardLabelCommand | BoardStageCommand | BoardWorkerCommand | BoardProjectCommand
+  | BoardLabelCommand
+  | BoardStageCommand
+  | BoardWorkerCommand
+  | BoardProjectCommand
+  | BoardInboxCommand
 >;
 
 // Distributive so the planned event stays a discriminated union — a plain
@@ -244,6 +266,18 @@ export function boardCommandAggregateRef(command: BoardCommand): {
   if (isBoardStageCommand(command)) {
     return { aggregateKind: "stage", aggregateId: command.stageId };
   }
+  if (isBoardInboxCommand(command)) {
+    const itemKey =
+      "itemKey" in command
+        ? command.itemKey
+        : "itemKeys" in command
+          ? (command.itemKeys[0] ?? "")
+          : "";
+    return {
+      aggregateKind: "card",
+      aggregateId: parseBoardInboxCardItemKey(itemKey)?.cardId ?? BoardCardId.make("inbox"),
+    };
+  }
   return { aggregateKind: "card", aggregateId: command.cardId };
 }
 
@@ -251,10 +285,115 @@ const invariant = (command: BoardCommand, detail: string) =>
   new BoardCommandInvariantError({ commandType: command.type, detail });
 
 function withoutPendingDiscard(worktree: BoardCard["worktree"]): BoardCard["worktree"] {
-  if (worktree?.discardPending !== true) return worktree;
-  const { discardPending: _cancelled, ...rest } = worktree;
+  if (worktree?.discardPending !== true && worktree?.removal === undefined) return worktree;
+  // T3o: an unarchived card goes back to the project's `worktreeAtDone` (T3O-159).
+  const { discardPending: _cancelled, removal: _removal, ...rest } = worktree;
   return rest;
 }
+
+/**
+ * A parked step back in the queue on its own thread and worktree: `requeue-step`'s state, and a
+ * lifted suspension's (T3O-159). The stall reason survives a `stalled` park so admission knows
+ * what to say when it nudges; `admit-step` clears it.
+ */
+function requeuedStepState(
+  current: BoardCardStepState,
+  at: string,
+  options: { readonly preserveBudget?: boolean } = {},
+): BoardCardStepState {
+  return {
+    ...current,
+    status: "queued",
+    stallCount: options.preserveBudget === true ? current.stallCount : 0,
+    lastError: null,
+    stalledReason: current.status === "stalled" ? current.stalledReason : "gave-up",
+    retryAt: null,
+    slotHeld: false,
+    startedAt: null,
+    updatedAt: at,
+  };
+}
+
+/** T3o: the card without a suspension (T3O-159). */
+function withoutSuspension(card: BoardCard): BoardCard {
+  if (card.suspension === undefined) return card;
+  const { suspension: _lifted, ...rest } = card;
+  return rest;
+}
+
+/**
+ * T3o: the one way a suspension is recorded (T3O-159); B's park reuses it. The supervisor
+ * pauses the steps `boardSuspensionPausesStep` names when it sees the `started` change, so
+ * `resumeStep` says whether lifting it must requeue that step.
+ */
+function applyCardSuspension(input: {
+  readonly board: BoardState;
+  readonly card: BoardCard;
+  readonly suspension: DistributiveOmit<BoardCardSuspension, "resumeStep">;
+  readonly at: string;
+}): { readonly card: BoardCard; readonly change: BoardCardSuspensionChange } {
+  const state = boardCardStepState(input.board, input.card.id);
+  const resumeStep = state !== null && boardSuspensionPausesStep(state);
+  return {
+    card: {
+      ...input.card,
+      suspension: { ...input.suspension, resumeStep } as BoardCardSuspension,
+      updatedAt: input.at,
+    },
+    change: { kind: input.suspension.kind, change: "started" },
+  };
+}
+
+/**
+ * T3o: lift a suspension by its own command or a human's turn (T3O-159): the card-updated event
+ * that says so, and, when the suspension paused the step and it is still paused, that step
+ * requeued on the same thread and worktree. A stage change and an archive clear it elsewhere.
+ */
+const liftCardSuspensionEvents = Effect.fn("liftCardSuspensionEvents")(function* (input: {
+  readonly board: BoardState;
+  readonly card: BoardCard;
+  readonly command: BoardCardCommand;
+  readonly change: BoardCardSuspensionChange["change"];
+  readonly requeue: boolean;
+}) {
+  const { board, card, command } = input;
+  const suspension = card.suspension;
+  if (suspension === undefined) return [];
+  const events: Array<PlannedBoardEvent> = [
+    {
+      ...(yield* makeBoardEventBase({
+        cardId: card.id,
+        occurredAt: command.createdAt,
+        commandId: command.commandId,
+      })),
+      type: "board.card-updated",
+      payload: {
+        cardId: card.id,
+        card: { ...withoutSuspension(card), updatedAt: command.createdAt },
+        suspensionChange: { kind: suspension.kind, change: input.change, since: suspension.at },
+      },
+    },
+  ];
+  const state = boardCardStepState(board, card.id);
+  if (input.requeue && suspension.resumeStep && state !== null && state.status === "paused") {
+    const requeued = requeuedStepState(state, command.createdAt);
+    events.push({
+      ...(yield* makeBoardEventBase({
+        cardId: card.id,
+        occurredAt: command.createdAt,
+        commandId: command.commandId,
+      })),
+      type: "board.card-step-recovered",
+      payload: {
+        cardId: card.id,
+        state: withBoardStepParkStamp(state, requeued, command.createdAt),
+      },
+    });
+  }
+  return events;
+});
+
+const ELIMINATING_REFUSAL = "Being eliminated, undo first.";
 
 /** A pending auto-plan request marked spent: the plan was approved,
     the card left planning before it arrived, or the run stopped being driven
@@ -857,8 +996,10 @@ function reopenedPlanStep(
   at: string,
   slotHeld = false,
 ): BoardCardStepState {
+  // Running again: the last settle's park stamp must not ride along (`withBoardStepParkStamp`).
+  const { parkedAt: _parkedAt, ...rest } = state;
   return {
-    ...state,
+    ...rest,
     status: "running",
     stallCount: 0,
     lastError: null,
@@ -3011,6 +3152,17 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
           `'${card.key}' is a group and has no priority; set it on its cards.`,
         );
       }
+      // T3o: a scheduled start and a park never coexist (T3O-160).
+      if (
+        command.scheduledStartAt !== undefined &&
+        command.scheduledStartAt !== null &&
+        boardCardPark(card) !== null
+      ) {
+        return yield* invariant(
+          command,
+          `'${card.key}' is parked; park it until a date, or promote it first.`,
+        );
+      }
       // T3o: a parent's plan edit forwarded to this brief-only child must still land on
       // its brief (T3O-156); a child that got planned meanwhile takes the plan path.
       if (command.forwardedFromCardId !== undefined) {
@@ -3563,6 +3715,20 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
       if (card.archivedAt !== null) {
         return yield* invariant(command, `Card '${command.cardId}' is already archived.`);
       }
+      // T3o: an Eliminate's commit (T3O-159). An Undo, human turn or move that landed between the
+      // tick's read and this dispatch lifted the suspension, and wins.
+      if (command.eliminate === true) {
+        const suspension = card.suspension;
+        if (
+          suspension?.kind !== "eliminating" ||
+          Date.parse(suspension.commitAt) > Date.parse(command.createdAt)
+        ) {
+          return yield* invariant(
+            command,
+            `Card '${card.key}' is not due to be eliminated; it was undone or its window is still open.`,
+          );
+        }
+      }
       // A confirmed group archive (decision 14): the whole subtree,
       // for good.
       if (command.confirmCardKey !== undefined) {
@@ -3583,7 +3749,7 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
         let cards = board.cards.map((candidate) =>
           archivedIds.has(candidate.id)
             ? {
-                ...candidate,
+                ...withoutSuspension(candidate),
                 archivedAt: command.createdAt,
                 updatedAt: command.createdAt,
                 worktree:
@@ -3640,8 +3806,13 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
           );
         }
       }
+      // T3o: an archive ends a suspension; an Eliminate's marks the worktree for removal once
+      // its work is saved, which survives a restart between the commit and the removal (T3O-159).
       const nextCard: BoardCard = {
-        ...card,
+        ...withoutSuspension(card),
+        ...(command.eliminate === true && card.worktree !== null
+          ? { worktree: { ...card.worktree, removal: "eliminate" as const } }
+          : {}),
         archivedAt: command.createdAt,
         updatedAt: command.createdAt,
       };
@@ -3659,6 +3830,7 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
           cardId: command.cardId,
           archivedAt: command.createdAt,
           card: nextCard,
+          ...(command.eliminate === true ? { eliminate: true as const } : {}),
         },
       };
       return [
@@ -3796,6 +3968,241 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
         events.push(...reflagged);
       }
       return events;
+    }
+
+    // T3o: Eliminate's undo window (T3O-159). The tick commits it through the archive below.
+    case "board.card.eliminate": {
+      const card = yield* requireActiveBoardCard({ board, command });
+      if (command.confirmCardKey !== card.key) {
+        return yield* invariant(
+          command,
+          `The confirmation '${command.confirmCardKey}' does not match '${card.key}'; type the card's key to eliminate it.`,
+        );
+      }
+      if (
+        boardCardGroupOf(board, card) !== null ||
+        boardCardLiveChildren(board, card.id).length > 0
+      ) {
+        return yield* invariant(
+          command,
+          `Card '${card.key}' is a group or a split parent; archive the group or its cards instead.`,
+        );
+      }
+      if (isBoardCardEliminating(card)) {
+        return yield* invariant(command, `Card '${card.key}' is already being eliminated.`);
+      }
+      const applied = applyCardSuspension({
+        board,
+        card,
+        suspension: {
+          kind: "eliminating",
+          at: command.createdAt,
+          commitAt: boardEliminateCommitAt(command.createdAt),
+        },
+        at: command.createdAt,
+      });
+      // T3o: eliminating a parked card keeps the park, and the step it paused, for the Undo.
+      const park = boardCardPark(card);
+      const eliminating =
+        park === null || applied.card.suspension?.kind !== "eliminating"
+          ? applied.card
+          : {
+              ...applied.card,
+              suspension: {
+                ...applied.card.suspension,
+                resumeStep: park.resumeStep,
+                parked: { list: park.kind, at: park.at, until: park.until },
+              },
+            };
+      return {
+        ...(yield* makeBoardEventBase({
+          cardId: card.id,
+          occurredAt: command.createdAt,
+          commandId: command.commandId,
+        })),
+        type: "board.card-updated",
+        payload: { cardId: card.id, card: eliminating, suspensionChange: applied.change },
+      };
+    }
+
+    case "board.card.uneliminate": {
+      const card = yield* requireBoardCard({ board, command });
+      if (card.archivedAt !== null) {
+        return yield* invariant(command, "Too late to undo: restore it from the archive.");
+      }
+      if (!isBoardCardEliminating(card)) {
+        return yield* invariant(command, `Card '${card.key}' is not being eliminated.`);
+      }
+      // T3o: an eliminated parked card goes back to its list, still parked (T3O-160).
+      const parked = card.suspension?.kind === "eliminating" ? card.suspension.parked : undefined;
+      if (parked !== undefined && card.suspension !== undefined) {
+        return {
+          ...(yield* makeBoardEventBase({
+            cardId: card.id,
+            occurredAt: command.createdAt,
+            commandId: command.commandId,
+          })),
+          type: "board.card-updated",
+          payload: {
+            cardId: card.id,
+            card: {
+              ...card,
+              suspension: {
+                kind: parked.list,
+                at: parked.at,
+                until: parked.until,
+                resumeStep: card.suspension.resumeStep,
+              },
+              updatedAt: command.createdAt,
+            },
+            suspensionChange: { kind: parked.list, change: "started" },
+          },
+        };
+      }
+      return yield* liftCardSuspensionEvents({
+        board,
+        card,
+        command,
+        change: "undone",
+        requeue: true,
+      });
+    }
+
+    // T3o: parking a card in Later or Someday/Maybe (T3O-160), a suspension like Eliminate's.
+    case "board.card.park": {
+      const card = yield* requireActiveBoardCard({ board, command });
+      if (isBoardCardEliminating(card)) return yield* invariant(command, ELIMINATING_REFUSAL);
+      if (boardCardLiveChildren(board, card.id).length > 0) {
+        return yield* invariant(
+          command,
+          `Card '${card.key}' has live child cards, whose progress moves it; park the children instead.`,
+        );
+      }
+      if (card.stage === boardStageWithRole(board, "done")?.stageId) {
+        return yield* invariant(command, `Card '${card.key}' is done; there is nothing to park.`);
+      }
+      if (
+        command.until !== undefined &&
+        Date.parse(command.until) <= Date.parse(command.createdAt)
+      ) {
+        return yield* invariant(command, "A park date must be in the future.");
+      }
+      if (
+        command.parkedAt !== undefined &&
+        Date.parse(command.parkedAt) > Date.parse(command.createdAt)
+      ) {
+        return yield* invariant(command, "A park cannot have begun in the future.");
+      }
+      const previous = boardCardPark(card);
+      const suspension = {
+        kind: command.list,
+        at: command.parkedAt ?? command.createdAt,
+        until: command.until ?? null,
+      };
+      // A park replacing a park keeps the first one's resume: its pause is still in force.
+      const fresh = applyCardSuspension({ board, card, suspension, at: command.createdAt });
+      // The park clears a scheduled start, and the schedule was the step's resume: it moves to
+      // the park, so promote requeues the step the schedule paused.
+      const stepState = boardCardStepState(board, card.id);
+      const scheduleResumes = card.scheduledStartAt !== null && stepState?.status === "paused";
+      const applied =
+        previous === null
+          ? scheduleResumes && fresh.card.suspension !== undefined
+            ? {
+                ...fresh,
+                card: {
+                  ...fresh.card,
+                  suspension: { ...fresh.card.suspension, resumeStep: true },
+                },
+              }
+            : fresh
+          : {
+              card: {
+                ...card,
+                suspension: { ...suspension, resumeStep: previous.resumeStep },
+                updatedAt: command.createdAt,
+              },
+              change: { kind: command.list, change: "changed" as const },
+            };
+      // A scheduled start and a park never coexist: a park until a date replaces it.
+      const parkedCard: BoardCard = { ...applied.card, scheduledStartAt: null };
+      const events: Array<PlannedBoardEvent> = [
+        {
+          ...(yield* makeBoardEventBase({
+            cardId: card.id,
+            occurredAt: command.createdAt,
+            commandId: command.commandId,
+          })),
+          type: "board.card-updated",
+          payload: { cardId: card.id, card: parkedCard, suspensionChange: applied.change },
+        },
+      ];
+      // Its snoozed items leave the Snoozed list; a promote re-derives them with a fresh wait.
+      const inbox = board.inbox;
+      if (inbox !== undefined && inbox.snoozes.some((entry) => entry.cardId === card.id)) {
+        events.push({
+          ...(yield* makeBoardEventBase({
+            cardId: card.id,
+            occurredAt: command.createdAt,
+            commandId: command.commandId,
+          })),
+          type: "board.inbox-changed",
+          payload: {
+            state: { ...inbox, snoozes: inbox.snoozes.filter((entry) => entry.cardId !== card.id) },
+          },
+        });
+      }
+      return events;
+    }
+
+    case "board.card.promote": {
+      const card = yield* requireActiveBoardCard({ board, command });
+      if (boardCardPark(card) === null) {
+        return yield* invariant(command, `Card '${card.key}' is not parked.`);
+      }
+      return yield* liftCardSuspensionEvents({
+        board,
+        card,
+        command,
+        change: "promoted",
+        requeue: true,
+      });
+    }
+
+    case "board.card.set-park": {
+      const card = yield* requireActiveBoardCard({ board, command });
+      const park = boardCardPark(card);
+      if (park === null) return yield* invariant(command, `Card '${card.key}' is not parked.`);
+      let next: BoardCardParkSuspension;
+      if (command.returned === true) {
+        if (park.until === null || Date.parse(park.until) > Date.parse(command.createdAt)) {
+          return yield* invariant(command, `Card '${card.key}' is not due back yet.`);
+        }
+        // The return restarts the park, so Later's review clock measures from it, not the wait.
+        next = { ...park, kind: "later", at: command.createdAt, until: null };
+      } else {
+        const until = command.until === undefined ? park.until : command.until;
+        if (until !== null && Date.parse(until) <= Date.parse(command.createdAt)) {
+          return yield* invariant(command, "A park date must be in the future.");
+        }
+        next = { ...park, kind: command.list ?? park.kind, until };
+      }
+      return {
+        ...(yield* makeBoardEventBase({
+          cardId: card.id,
+          occurredAt: command.createdAt,
+          commandId: command.commandId,
+        })),
+        type: "board.card-updated",
+        payload: {
+          cardId: card.id,
+          card: { ...card, suspension: next, updatedAt: command.createdAt },
+          suspensionChange: {
+            kind: next.kind,
+            change: command.returned === true ? "returned" : "changed",
+          },
+        },
+      };
     }
 
     case "board.card.cancel-work": {
@@ -4603,6 +5010,7 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
     // dispatches `board.plans.approve` with these settings when the planning step completes.
     case "board.split.approve-after-review": {
       const card = yield* requireActiveBoardCard({ board, command });
+      if (isBoardCardEliminating(card)) return yield* invariant(command, ELIMINATING_REFUSAL);
       if (!boardSplitApprovalModes(livePlanReviewStep(board, card.id)).afterReview) {
         return yield* invariant(
           command,
@@ -4634,6 +5042,26 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
         change: "approved",
         round: livePlanReviewStep(board, card.id)?.planReviewRound,
       });
+    }
+
+    // T3o: operator inbox snoozes and acknowledgements (T3O-158).
+    case "board.inbox.snooze":
+    case "board.inbox.unsnooze":
+    case "board.inbox.acknowledge":
+    case "board.inbox.unacknowledge":
+    case "board.inbox.review-done":
+    case "board.inbox.snooze-review": {
+      const decided = decideBoardInboxCommand(board, command);
+      if ("error" in decided) return yield* invariant(command, decided.error);
+      return {
+        ...(yield* makeBoardEventBase({
+          cardId: decided.cardId,
+          occurredAt: command.createdAt,
+          commandId: command.commandId,
+        })),
+        type: "board.inbox-changed",
+        payload: { state: decided.state },
+      };
     }
 
     case "board.split.cancel-approval":
@@ -4799,6 +5227,7 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
       // reactor keys the integration branch off. NOT a stage move: the parent stays put,
       // and its arrival in the build-role stage starts the sub-board.
       const card = yield* requireActiveBoardCard({ board, command });
+      if (isBoardCardEliminating(card)) return yield* invariant(command, ELIMINATING_REFUSAL);
       // A parent with a BUILD run in flight cannot be split: the agent would keep writing
       // the branch the children fork from. The plan-role stage is exempt, because its
       // step stays running until the human moves the card onward, and that move is refused
@@ -5235,7 +5664,19 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
     }
 
     case "board.card.record-pull-request": {
-      const card = yield* requireActiveBoardCard({ board, command });
+      // T3o: an eliminated card's pull request is closed after its archive, and that close is
+      // recorded so the sweep stops retrying it (T3O-159). A card with no worktree has no marker,
+      // so any archived card may record its own pull request as no longer open.
+      const recorded = yield* requireBoardCard({ board, command });
+      const closesOwnPullRequest =
+        command.pullRequest !== null &&
+        command.pullRequest.state !== "open" &&
+        recorded.pullRequest?.number === command.pullRequest.number;
+      const card =
+        recorded.archivedAt !== null &&
+        (recorded.worktree?.removal === "eliminate" || closesOwnPullRequest)
+          ? recorded
+          : yield* requireActiveBoardCard({ board, command });
       const previous = card.pullRequest;
       const next = command.pullRequest;
       // The floor (`BoardCard.pullRequestFloor`) refuses a finished round's pull request,
@@ -6104,6 +6545,17 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
           `Card '${command.cardId}' step '${command.stepId}' was admitted without a thread.`,
         );
       }
+      // T3o: a suspended card's step waits queued until the lift (T3O-159); the schedule's skip
+      // reads a snapshot, so a park that lands after it is refused here.
+      if (command.admitted) {
+        const card = board.cards.find((candidate) => candidate.id === command.cardId);
+        if (card !== undefined && isBoardCardSuspended(card)) {
+          return yield* invariant(
+            command,
+            `Card '${command.cardId}' is suspended; its step waits until the suspension lifts.`,
+          );
+        }
+      }
       const state: BoardCardStepState = command.admitted
         ? {
             ...current,
@@ -6198,7 +6650,10 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
           commandId: command.commandId,
         })),
         type: "board.card-step-awaiting-input",
-        payload: { cardId: command.cardId, state },
+        payload: {
+          cardId: command.cardId,
+          state: withBoardStepParkStamp(current, state, command.createdAt),
+        },
       };
     }
 
@@ -6291,6 +6746,11 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
         stalledReason: command.escalateToHuman ? (command.stalledReason ?? "gave-up") : "gave-up",
         retryAt: command.retryAt ?? null,
         lastNudgeAt: charge ? command.createdAt : current.lastNudgeAt,
+        // T3o: a charged stall opens a stall episode, or a new one after progress (T3O-161). A
+        // usage-limit park is not a stall and leaves it alone.
+        ...(charge && (command.progressed || current.stallSince === undefined)
+          ? { stallSince: command.createdAt }
+          : {}),
         updatedAt: command.createdAt,
       };
       return {
@@ -6300,7 +6760,10 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
           commandId: command.commandId,
         })),
         type: "board.card-step-recovered",
-        payload: { cardId: command.cardId, state },
+        payload: {
+          cardId: command.cardId,
+          state: withBoardStepParkStamp(current, state, command.createdAt),
+        },
       };
     }
 
@@ -6339,7 +6802,10 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
           commandId: command.commandId,
         })),
         type: "board.card-step-paused",
-        payload: { cardId: command.cardId, state },
+        payload: {
+          cardId: command.cardId,
+          state: withBoardStepParkStamp(current, state, command.createdAt),
+        },
       };
     }
 
@@ -6361,20 +6827,9 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
       // A human resume resets the ladder, like `resume-step`. A timer-driven board
       // resume does not: the clock advancing proves nothing, and resetting would let a
       // dead card be nudged for ever.
-      const preserve = command.preserveBudget ?? false;
-      const state: BoardCardStepState = {
-        ...current,
-        status: "queued",
-        stallCount: preserve ? current.stallCount : 0,
-        lastError: null,
-        // The stall reason survives the requeue so admission knows what to say when it
-        // nudges. Carried only off a `stalled` park; `admit-step` clears it.
-        stalledReason: current.status === "stalled" ? current.stalledReason : "gave-up",
-        retryAt: null,
-        slotHeld: false,
-        startedAt: null,
-        updatedAt: command.createdAt,
-      };
+      const state = requeuedStepState(current, command.createdAt, {
+        preserveBudget: command.preserveBudget ?? false,
+      });
       return {
         ...(yield* makeBoardEventBase({
           cardId: command.cardId,
@@ -6382,13 +6837,38 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
           commandId: command.commandId,
         })),
         type: "board.card-step-recovered",
-        payload: { cardId: command.cardId, state },
+        payload: {
+          cardId: command.cardId,
+          state: withBoardStepParkStamp(current, state, command.createdAt),
+        },
       };
     }
 
     case "board.card.resume-step": {
-      yield* requireActiveBoardCard({ board, command });
+      const resumedCard = yield* requireActiveBoardCard({ board, command });
+      // T3o: only a human's turn or answer lifts a suspension (T3O-159); automation never does.
+      if (isBoardCardSuspended(resumedCard) && command.byHuman !== true) {
+        return yield* invariant(
+          command,
+          `Card '${resumedCard.key}' is suspended; only a person's turn resumes it.`,
+        );
+      }
       const current = yield* requireLiveStepState({ board, command, stepId: command.stepId });
+      // T3o: a person's turn into a step that is not parked still lifts the suspension, and
+      // resumes nothing (T3O-159).
+      if (
+        !isBoardParkedStepStatus(current.status) &&
+        isBoardCardSuspended(resumedCard) &&
+        command.byHuman === true
+      ) {
+        return yield* liftCardSuspensionEvents({
+          board,
+          card: resumedCard,
+          command,
+          change: "human-turn",
+          requeue: false,
+        });
+      }
       // Every parked status (`stalled`, `awaiting-input`, `paused`) resumes when a human
       // sends a turn into the step's thread.
       if (!isBoardParkedStepStatus(current.status)) {
@@ -6414,15 +6894,27 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
         lastNudgeAt: command.createdAt,
         updatedAt: command.createdAt,
       };
-      return {
+      const recovered: PlannedBoardEvent = {
         ...(yield* makeBoardEventBase({
           cardId: command.cardId,
           occurredAt: command.createdAt,
           commandId: command.commandId,
         })),
         type: "board.card-step-recovered",
-        payload: { cardId: command.cardId, state },
+        payload: {
+          cardId: command.cardId,
+          state: withBoardStepParkStamp(current, state, command.createdAt),
+        },
       };
+      // The step-recovered event carries no card, so the lift rides its own card-updated.
+      const lifted = yield* liftCardSuspensionEvents({
+        board,
+        card: resumedCard,
+        command,
+        change: "human-turn",
+        requeue: false,
+      });
+      return [...lifted, recovered];
     }
 
     case "board.card.settle-step": {
@@ -6441,12 +6933,16 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
       // never double-transitions. The first outcome wins.
       const state: BoardCardStepState = isBoardTerminalStepStatus(current.status)
         ? current
-        : {
-            ...current,
-            status: command.outcome,
-            slotHeld: false,
-            updatedAt: command.createdAt,
-          };
+        : withBoardStepParkStamp(
+            current,
+            {
+              ...withoutStallSince(current),
+              status: command.outcome,
+              slotHeld: false,
+              updatedAt: command.createdAt,
+            },
+            command.createdAt,
+          );
       const settled: PlannedBoardEvent = {
         ...(yield* makeBoardEventBase({
           cardId: command.cardId,
@@ -6476,6 +6972,72 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
             "Planning stopped before it completed, so the split was not created. Approve it again.",
         }),
       ];
+    }
+
+    // T3o: real progress since the stall began ends the episode (T3O-161). Idempotent: a step
+    // with no episode, another episode, or a step that cannot progress is refused, so a stale
+    // tick read changes nothing.
+    case "board.card.clear-stall": {
+      yield* requireActiveBoardCard({ board, command });
+      const current = yield* requireLiveStepState({ board, command, stepId: command.stepId });
+      if (current.stallSince !== command.stallSince) {
+        return yield* invariant(
+          command,
+          `Card '${command.cardId}' step '${command.stepId}' has no stall from ${command.stallSince} to clear.`,
+        );
+      }
+      if (current.status !== "running" && current.status !== "queued") {
+        return yield* invariant(
+          command,
+          `Card '${command.cardId}' step '${command.stepId}' is ${current.status}; its stall stays.`,
+        );
+      }
+      return {
+        ...(yield* makeBoardEventBase({
+          cardId: command.cardId,
+          occurredAt: command.createdAt,
+          commandId: command.commandId,
+        })),
+        type: "board.card-step-recovered",
+        payload: {
+          cardId: command.cardId,
+          state: { ...withoutStallSince(current), updatedAt: command.createdAt },
+        },
+      };
+    }
+
+    // T3o: the operator's focus cards (T3O-161). Shared by every operator.
+    case "board.card.set-focus":
+    case "board.card.clear-focus": {
+      const card = yield* requireActiveBoardCard({ board, command });
+      const setting = command.type === "board.card.set-focus";
+      if (setting && isBoardCardEliminating(card)) {
+        return yield* invariant(command, ELIMINATING_REFUSAL);
+      }
+      if (setting && card.stage === boardStageWithRole(board, "done")?.stageId) {
+        return yield* invariant(command, `'${card.key}' is done; there is nothing to focus.`);
+      }
+      if (setting === (card.focusedAt !== undefined)) {
+        return yield* invariant(
+          command,
+          setting ? `'${card.key}' is already a focus.` : `'${card.key}' is not a focus.`,
+        );
+      }
+      const { focusedAt: _previous, ...rest } = card;
+      const nextCard: BoardCard = {
+        ...rest,
+        ...(setting ? { focusedAt: command.createdAt } : {}),
+        updatedAt: command.createdAt,
+      };
+      return {
+        ...(yield* makeBoardEventBase({
+          cardId: card.id,
+          occurredAt: command.createdAt,
+          commandId: command.commandId,
+        })),
+        type: "board.card-updated",
+        payload: { cardId: card.id, card: nextCard },
+      };
     }
 
     case "board.card.retune-step": {
@@ -7265,10 +7827,17 @@ const decideOneBoardCommand = Effect.fn("decideOneBoardCommand")(function* (inpu
   return withStageEntryStamps(derived.length === 0 ? decided : [...planned, ...derived], before);
 });
 
+/** T3o: the step without its stall episode (T3O-161). */
+function withoutStallSince(state: BoardCardStepState): BoardCardStepState {
+  const { stallSince: _ended, ...rest } = state;
+  return rest;
+}
+
 /**
  * T3o: the one place a stage change stamps `stageEnteredAt` (T3O-115); every other card payload
  * carries the prior stamp. A stage change also strips the card's `gateBlock` from that event and
- * every later one in the decision: the gate it recorded is behind it.
+ * every later one in the decision: the gate it recorded is behind it. A card that is done or
+ * archived loses its focus here too (T3O-161), whichever command got it there.
  */
 function withStageEntryStamps(decided: BoardDecision, board: BoardState): BoardDecision {
   const events = boardDecidedEvents(decided);
@@ -7281,6 +7850,7 @@ function withStageEntryStamps(decided: BoardDecision, board: BoardState): BoardD
     }
   >();
   let changed = false;
+  const doneStageId = boardStageWithRole(board, "done")?.stageId;
   const stamped = events.map((event) => {
     if (event.type === "board.card-created") {
       known.set(String(event.payload.cardId), {
@@ -7301,15 +7871,29 @@ function withStageEntryStamps(decided: BoardDecision, board: BoardState): BoardD
     const leftStage = entered || prior?.leftStage === true;
     known.set(String(card.id), { stage: card.stage, stageEnteredAt: at, leftStage });
     const clearBlock = leftStage && card.gateBlock !== undefined;
-    if (at === card.stageEnteredAt && !clearBlock) return event;
+    // T3o: a focus ends when its card is done or archived (T3O-161).
+    const clearFocus =
+      card.focusedAt !== undefined && (card.archivedAt !== null || card.stage === doneStageId);
+    // T3o: every stage change ends a suspension (T3O-159).
+    const clearSuspension = leftStage && card.suspension !== undefined;
+    if (at === card.stageEnteredAt && !clearBlock && !clearFocus && !clearSuspension) return event;
     changed = true;
-    const { stageEnteredAt: _stale, gateBlock, ...rest } = card;
+    const { stageEnteredAt: _stale, gateBlock, focusedAt, suspension, ...rest } = card;
     const next: BoardCard = {
       ...rest,
       ...(at === undefined ? {} : { stageEnteredAt: at }),
       ...(clearBlock || gateBlock === undefined ? {} : { gateBlock }),
+      ...(clearFocus || focusedAt === undefined ? {} : { focusedAt }),
+      ...(clearSuspension || suspension === undefined ? {} : { suspension }),
     };
-    return { ...event, payload: { ...payload, card: next } } as PlannedBoardEvent;
+    const lifted =
+      entered &&
+      clearSuspension &&
+      suspension !== undefined &&
+      (event.type === "board.card-moved" || event.type === "board.card-updated")
+        ? { suspensionChange: { kind: suspension.kind, change: "stage-change" as const } }
+        : {};
+    return { ...event, payload: { ...payload, card: next, ...lifted } } as PlannedBoardEvent;
   });
   return changed ? stamped : decided;
 }

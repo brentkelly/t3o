@@ -53,6 +53,11 @@ import {
   type BoardCardSetGroupSettingsCommand,
   type BoardCardSetAutomationCommand,
   boardWideAutoMergeOn,
+  // T3o: the operator inbox for agents (T3O-161).
+  activeBoardCardThreadId,
+  boardInboxClockPass,
+  boardInboxFocusCardIds,
+  type BoardThreadStateSource,
   boardAutomationTogglesTurnedOn,
   resolveBoardCardAutomationIn,
   type BoardCardCancelWorkCommand,
@@ -116,6 +121,10 @@ import { BoardCapacityClient } from "../../../board/capacity/BoardCapacityClient
 import { BoardWorkers, resolveBoardWorkerRef } from "../../../board/workers/BoardWorkers.ts";
 import { BoardEngine, type BoardEngineShape } from "../../../board/BoardEngine.ts";
 import { boardPlansProposalProblem } from "../../../board/decider.ts";
+import {
+  boardCardInboxItemsForServer,
+  boardThreadStateSource,
+} from "../../../board/boardInboxServer.ts";
 import { BoardQueries } from "../../../board/BoardQueries.ts";
 import type { BoardDispatchError } from "../../../board/errors.ts";
 import type { BoardQueriesShape } from "../../../board/projection.ts";
@@ -1024,6 +1033,41 @@ const refuseUnattendedApproval = Effect.fn("BoardToolkit.refuseUnattendedApprova
   }
 });
 
+/** T3o: the operator's triage (park, promote, focus, snooze) is a person's call (T3O-157). */
+const UNATTENDED_TRIAGE_REFUSAL =
+  "This run is unattended or delegated, and parking, promoting, focusing or snoozing is the operator's call. Leave it and mention it in your summary for a human to do.";
+
+/**
+ * T3o: refuse the operator's triage from a run with no person (T3O-157): everything
+ * `refuseUnattendedApproval` refuses, plus a thread that ran an unattended step on the card and has
+ * finished it, unless a person took part in its in-flight run. The board's own turn that completed
+ * the step has none; a person later driving that thread does.
+ */
+const refuseUnattendedTriage = Effect.fn("BoardToolkit.refuseUnattendedTriage")(function* (
+  deps: BoardToolDeps,
+  card: BoardCard,
+) {
+  yield* refuseUnattendedApproval(deps, UNATTENDED_TRIAGE_REFUSAL, card, UNATTENDED_TRIAGE_REFUSAL);
+  const board = yield* readBoardState(deps);
+  const threadId = deps.scope.thread.threadId;
+  const own = resolveBoardCardForThread(board, threadId);
+  if (own === null) return;
+  const state = boardCardStepState(board, own.id);
+  const liveStep = state !== null && state.threadId === threadId;
+  const ranStep = liveStep
+    ? !state.humanInLoop
+    : (board.stepCompletions ?? []).some(
+        (completion) => completion.cardId === own.id && completion.threadId === threadId,
+      );
+  if (!ranStep) return;
+  const person = yield* deps.threads
+    .personInCurrentRun(threadId)
+    .pipe(Effect.orElseSucceed(() => "unknown" as const));
+  if (person !== "yes") {
+    return yield* new BoardToolError({ code: "invalid-input", message: UNATTENDED_TRIAGE_REFUSAL });
+  }
+});
+
 const GROUP_FLAG_LABELS = {
   autoPlan: "Auto-plan",
   autoSignOff: "Auto sign-off",
@@ -1376,6 +1420,54 @@ const writeForwardedPlan = Effect.fn("BoardToolkit.writeForwardedPlan")(function
     target: "plan" as const,
     ...forwardedNotice(board, target, briefSynced),
   };
+});
+
+// T3o (T3O-161): the card items as the server derives them, before snoozes and the settle grace.
+const serverInboxItems = Effect.fnUntraced(function* (
+  deps: BoardToolDeps,
+  board: BoardState,
+  epoch: string | null,
+  acknowledged: ReadonlyArray<{ readonly itemKey: string }>,
+) {
+  const settings = yield* readBoardSettings;
+  const threadByCard = new Map<string, BoardThreadStateSource>();
+  const signalByThread = new Map<string, string | null>();
+  // As the wait log reads them: only a running step's thread can raise a request or go silent.
+  yield* Effect.forEach(
+    board.cards,
+    (card) =>
+      Effect.gen(function* () {
+        if (card.archivedAt !== null) return;
+        const step = boardCardStepState(board, card.id);
+        if (step?.status !== "running") return;
+        const threadId = activeBoardCardThreadId(card.threadLinks);
+        if (threadId === null) return;
+        const state = yield* deps.threads
+          .threadState(threadId)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (state !== null && state !== "unknown") {
+          threadByCard.set(card.id, boardThreadStateSource(state));
+        }
+        if (step.stallSince !== undefined && step.threadId !== null) {
+          signalByThread.set(
+            step.threadId,
+            yield* deps.threads.lastSignalAt(step.threadId).pipe(Effect.orElseSucceed(() => null)),
+          );
+        }
+      }),
+    { concurrency: 4, discard: true },
+  );
+  return boardCardInboxItemsForServer({
+    board,
+    boardWideAutoMerge: boardWideAutoMergeOn(board, settings),
+    epoch,
+    acknowledged: new Set(acknowledged.map((entry) => entry.itemKey)),
+    threadOf: (card) => threadByCard.get(card.id) ?? null,
+    silenceOf: (step) => ({
+      lastActivityAt: step.threadId === null ? null : (signalByThread.get(step.threadId) ?? null),
+      timeoutMs: step.timeoutMs,
+    }),
+  });
 });
 
 const rawBoardHandlers = {
@@ -1961,6 +2053,10 @@ const rawBoardHandlers = {
     // The target takes a key as readily as its dependency fields do.
     const target = yield* findCardByKeyOrId(board, input.cardId);
     const cardId = target.id;
+    // T3o: a park or promote is a person's call, refused before any field edit lands (T3O-160).
+    if (input.park !== undefined) {
+      yield* refuseUnattendedTriage(deps, target);
+    }
     const labels =
       input.labels === undefined ? undefined : yield* resolveLabelIds(board, input.labels);
     // An added label must be live. A removed one must name a catalogue label (deleted ones
@@ -2033,7 +2129,7 @@ const rawBoardHandlers = {
       input.planReview,
       input.size,
     ].some((value) => value !== undefined);
-    if (updatesFields || input.pullRequest === undefined) {
+    if (updatesFields || (input.pullRequest === undefined && input.park === undefined)) {
       const command: BoardCardUpdateCommand = {
         type: "board.card.update",
         commandId: yield* mintCommandId,
@@ -2058,6 +2154,42 @@ const rawBoardHandlers = {
         createdAt: yield* nowIso,
       };
       yield* dispatch(deps, command, "details");
+    }
+    // T3o: park or promote the card (T3O-160), after its field edits.
+    if (input.park !== undefined) {
+      const park = input.park;
+      yield* dispatch(
+        deps,
+        park === null
+          ? {
+              type: "board.card.promote",
+              commandId: yield* mintCommandId,
+              cardId,
+              createdAt: yield* nowIso,
+            }
+          : {
+              type: "board.card.park",
+              commandId: yield* mintCommandId,
+              cardId,
+              list: park.list,
+              ...(park.until === undefined ? {} : { until: park.until }),
+              createdAt: yield* nowIso,
+            },
+      ).pipe(
+        // Saved field edits must be named, as for pullRequest below: a retry repeats briefAppend.
+        Effect.mapError((error) =>
+          updatesFields
+            ? new BoardToolError({
+                code: error.code,
+                message: `The other changes to card ${target.key} were saved, but ${
+                  park === null ? "promoting it" : "parking it"
+                } failed: ${error.message} Retry with park${
+                  pullRequest === undefined ? "" : " and pullRequest"
+                } alone; do not repeat the other changes.`,
+              })
+            : error,
+        ),
+      );
     }
     if (pullRequest !== undefined) {
       // When the field changes have already landed, a failure here must say
@@ -2926,6 +3058,113 @@ const rawBoardHandlers = {
         });
     }
   }),
+
+  // T3o (T3O-158): agents snooze, bring back or acknowledge an inbox item when a person asks.
+  board_inbox_act: Effect.fn("BoardToolkit.board_inbox_act")(function* (input) {
+    const deps = yield* boardToolDeps;
+    const board = yield* readBoardState(deps);
+    const [prefix, ref, type, stageId] = input.itemKey.split(":");
+    if (prefix !== "card" || ref === undefined || type === undefined || stageId === undefined) {
+      return yield* new BoardToolError({
+        code: "invalid-input",
+        message:
+          "itemKey must be a card item key, card:<cardId>:<type>:<stageId>. Plain threads are triaged in their own thread.",
+      });
+    }
+    const card = yield* findCardByKeyOrId(board, ref);
+    yield* refuseUnattendedTriage(deps, card);
+    const itemKey = `card:${card.id}:${type}:${stageId}`;
+    const createdAt = yield* nowIso;
+    const commandId = yield* mintCommandId;
+    if (input.action === "snooze") {
+      if (input.until === undefined || Number.isNaN(Date.parse(input.until))) {
+        return yield* new BoardToolError({
+          code: "invalid-input",
+          message: "snooze needs `until`, an ISO date-time in the future.",
+        });
+      }
+      // A snooze of an item the inbox does not list would lie in wait for the card's next one.
+      const inbox = yield* deps.board.boardInboxShell().pipe(Effect.mapError(internalError));
+      const items = yield* serverInboxItems(deps, board, inbox.epoch, inbox.acknowledged);
+      const listed = items.find((item) => item.key === itemKey);
+      if (listed === undefined) {
+        return yield* new BoardToolError({
+          code: "rejected",
+          message: `${itemKey} is not in the inbox now, so there is nothing to snooze. board_inbox_list lists the live items.`,
+        });
+      }
+      const until = DateTime.formatIso(DateTime.makeUnsafe(Date.parse(input.until)));
+      yield* dispatch(deps, {
+        type: "board.inbox.snooze",
+        commandId,
+        itemKey,
+        until,
+        createdAt,
+        ...(listed.waitingSince === null ? {} : { waitingSince: listed.waitingSince }),
+      });
+      return { itemKey, key: card.key, action: input.action, until };
+    }
+    if (input.action === "unsnooze") {
+      yield* dispatch(deps, { type: "board.inbox.unsnooze", commandId, itemKey, createdAt });
+      return { itemKey, key: card.key, action: input.action };
+    }
+    yield* dispatch(deps, {
+      type: "board.inbox.acknowledge",
+      commandId,
+      itemKeys: [itemKey],
+      createdAt,
+    });
+    return { itemKey, key: card.key, action: input.action };
+  }),
+
+  // T3o (T3O-161): the operator inbox as the server derives it, read-only.
+  board_inbox_list: Effect.fn("BoardToolkit.board_inbox_list")(function* (input) {
+    const deps = yield* boardToolDeps;
+    const board = yield* readBoardState(deps);
+    const inbox = yield* deps.board.boardInboxShell().pipe(Effect.mapError(internalError));
+    const ranked = yield* serverInboxItems(deps, board, inbox.epoch, inbox.acknowledged);
+    const clock = boardInboxClockPass(ranked, {
+      now: DateTime.toEpochMillis(yield* DateTime.now),
+      cardSnoozes: inbox.snoozes,
+    });
+    const focusIds = boardInboxFocusCardIds(
+      board.cards.map((card) => ({ ...card, cardId: card.id })),
+    );
+    const listed =
+      input.limit === undefined ? clock.needsYou : clock.needsYou.slice(0, input.limit);
+    return {
+      items: listed.map((item) => ({
+        itemKey: item.key,
+        key: item.cardKey,
+        title: item.title,
+        type: item.type,
+        stage: item.stageId,
+        priority: item.priority,
+        focus: focusIds.has(item.cardId),
+        waitingSince: item.waitingSince,
+        detail: item.detail,
+      })),
+      total: clock.needsYou.length,
+      snoozed: clock.snoozed.length,
+    };
+  }),
+
+  // T3o (T3O-161): set or clear one of the operator's focus cards.
+  board_set_focus: Effect.fn("BoardToolkit.board_set_focus")(function* (input) {
+    const deps = yield* boardToolDeps;
+    const board = yield* readBoardState(deps);
+    const card = yield* findCardByKeyOrId(board, input.card);
+    yield* refuseUnattendedTriage(deps, card);
+    if ((card.focusedAt !== undefined) === input.focus)
+      return { key: card.key, focus: input.focus };
+    yield* dispatch(deps, {
+      type: input.focus ? "board.card.set-focus" : "board.card.clear-focus",
+      commandId: yield* mintCommandId,
+      cardId: card.id,
+      createdAt: yield* nowIso,
+    });
+    return { key: card.key, focus: input.focus };
+  }),
 } satisfies Parameters<typeof BoardToolkit.toLayer>[0];
 
 /** Why `board_restart_ci` was refused; each names what to do instead (T3O-155). */
@@ -3332,5 +3571,14 @@ export const BoardToolkitHandlersLive = McpToolAccess.toLayer(BoardToolkit, {
   ),
   board_restart_ci: McpToolAccess.writesWithCapability(
     relayable("board_restart_ci", boardHandlers.board_restart_ci),
+  ),
+  board_inbox_act: McpToolAccess.writesWithCapability(
+    relayable("board_inbox_act", boardHandlers.board_inbox_act),
+  ),
+  board_inbox_list: McpToolAccess.readsAsCaller(
+    relayable("board_inbox_list", boardHandlers.board_inbox_list),
+  ),
+  board_set_focus: McpToolAccess.writesWithCapability(
+    relayable("board_set_focus", boardHandlers.board_set_focus),
   ),
 });

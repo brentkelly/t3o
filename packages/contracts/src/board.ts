@@ -4,6 +4,7 @@
  * with `board.`. Events after `board.card-created` carry the full post-change `card`, so the
  * shell delta is a pure function of the event and replay upserts exactly what the decider computed.
  */
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -644,6 +645,9 @@ export const BoardCardWorktree = Schema.Struct({
   /** T3o: this provision (or its failed retries) replaces a reclaimed worktree, so the card's
       unpushed commits may still be on the worker it last ran on (T3O-71). */
   reprovision: Schema.optionalKey(Schema.Boolean),
+  /** T3o: the card was eliminated (T3O-159): the archived card's worktree is removed whatever
+      `worktreeAtDone` says, but only once its work is saved. Unarchive drops it. */
+  removal: Schema.optionalKey(Schema.Literal("eliminate")),
 });
 export type BoardCardWorktree = typeof BoardCardWorktree.Type;
 
@@ -2373,6 +2377,94 @@ export const BoardCardGateBlock = Schema.Struct({
 });
 export type BoardCardGateBlock = typeof BoardCardGateBlock.Type;
 
+/**
+ * T3o: a card stopped and held by a human (T3O-159): no step is admitted, no gate fires except
+ * merged-done, and automation never lifts it. `eliminating` is Eliminate's undo window: the tick
+ * archives the card once `commitAt` has passed. `resumeStep` says a running or stalled step was
+ * paused by the suspension, so lifting it requeues that step.
+ */
+export const BoardCardEliminatingSuspension = Schema.Struct({
+  kind: Schema.Literal("eliminating"),
+  at: IsoDateTime,
+  commitAt: IsoDateTime,
+  resumeStep: Schema.Boolean,
+  /** T3o: the park an Eliminate replaced (T3O-160), so its Undo parks the card again. */
+  parked: Schema.optionalKey(
+    Schema.Struct({
+      list: Schema.Literals(["later", "someday"]),
+      at: IsoDateTime,
+      until: Schema.NullOr(IsoDateTime),
+    }),
+  ),
+});
+
+/** T3o: the two lists a card can be parked in (T3O-160). The UI says "parked"; in code it is a
+    suspension, since `BOARD_PARKED_STEP_STATUSES` already names a stalled or paused step. */
+export const BoardParkList = Schema.Literals(["later", "someday"]);
+export type BoardParkList = typeof BoardParkList.Type;
+
+/**
+ * T3o: a card parked by a human in Later or Someday/Maybe (T3O-160). It keeps its stage, thread
+ * and worktree and resumes at the same step on promote. While `until` is in the future the card
+ * skips reviews; once it passes, the tick clears it and moves the card to Later, never resuming.
+ */
+export const BoardCardParkSuspension = Schema.Struct({
+  kind: BoardParkList,
+  at: IsoDateTime,
+  until: Schema.NullOr(IsoDateTime),
+  resumeStep: Schema.Boolean,
+});
+export type BoardCardParkSuspension = typeof BoardCardParkSuspension.Type;
+
+export const BoardCardSuspension = Schema.Union([
+  BoardCardEliminatingSuspension,
+  BoardCardParkSuspension,
+]);
+export type BoardCardSuspension = typeof BoardCardSuspension.Type;
+export type BoardCardSuspensionKind = BoardCardSuspension["kind"];
+
+/** How long Eliminate waits before it archives; the 30s tick commits it, so the window runs
+    from this to about 38 seconds. */
+export const BOARD_ELIMINATE_UNDO_MS = 8_000;
+
+/** The earliest an Eliminate started at `at` commits. */
+export function boardEliminateCommitAt(at: string): string {
+  return DateTime.formatIso(DateTime.makeUnsafe(Date.parse(at) + BOARD_ELIMINATE_UNDO_MS));
+}
+
+/** The one suspension predicate: the schedule skip, the gates and scheduled starts all read it. */
+export function isBoardCardSuspended(card: { readonly suspension?: unknown }): boolean {
+  return card.suspension != null;
+}
+
+/** The steps a suspension pauses: a running one, or one stalled on a retry or a usage limit. An
+    awaiting-input step is left alone, since pausing it would turn its question into a bare
+    "continue" on resume; a queued one is held by the schedule skip. */
+export function boardSuspensionPausesStep(
+  state: Pick<BoardCardStepState, "status" | "stalledReason">,
+): boolean {
+  return (
+    state.status === "running" ||
+    (state.status === "stalled" &&
+      (state.stalledReason === "waiting-retry" || state.stalledReason === "usage-limit"))
+  );
+}
+
+/** T3o: the card's park, or null when it is not parked (T3O-160). */
+export function boardCardPark(card: {
+  readonly suspension?: BoardCardSuspension | null | undefined;
+}): BoardCardParkSuspension | null {
+  const suspension = card.suspension;
+  return suspension != null && suspension.kind !== "eliminating" ? suspension : null;
+}
+
+/** Whether a card is in Eliminate's undo window. */
+export function isBoardCardEliminating(card: {
+  readonly suspension?: { readonly kind: string } | null | undefined;
+}): boolean {
+  return card.suspension?.kind === "eliminating";
+}
+
 export const BoardCard = Schema.Struct({
   id: BoardCardId,
   /** Generated `<prefix>-<cardNumber>`, e.g. "T3-195". */
@@ -2547,10 +2639,16 @@ export const BoardCard = Schema.Struct({
       stage change and copied onto the step row at `select-step`, so "this stay" is decidable.
       Absent on rows and events older than migration 083. */
   stageEnteredAt: Schema.optionalKey(IsoDateTime),
+  /** T3o: when the operator made this card a focus (T3O-161). Shared by every operator; cleared
+      when the card reaches Done or is archived. Read through `boardCardFocusActive`. */
+  focusedAt: Schema.optionalKey(IsoDateTime),
   /** T3o: the last automation gate attempt that could not act (T3O-115). Absent when none. */
   gateBlock: Schema.optionalKey(BoardCardGateBlock),
   /** T3o: merge fixes spent this stay in Ready for merge (T3O-116). Absent when none. */
   mergeStay: Schema.optionalKey(BoardCardMergeStay),
+  /** T3o: the card is suspended (T3O-159). Absent when not; cleared by a stage change, an
+      archive, its own command, or a human turn in the step's thread. */
+  suspension: Schema.optionalKey(BoardCardSuspension),
   /** Derived from unmet dependencies at Ready and beyond, recorded by
       the decider at each move / dependency edit / unarchive. */
   blocked: Schema.Boolean,
@@ -2725,6 +2823,24 @@ export function isBoardParkedStepStatus(status: BoardStepStatus): boolean {
   return (BOARD_PARKED_STEP_STATUSES as ReadonlyArray<string>).includes(status);
 }
 
+/**
+ * T3o: the step's park stamp after a transition (T3O-158). A park or settle that follows
+ * another keeps the first stamp, so a re-park never resets the inbox's wait; a step back at
+ * work drops it.
+ */
+export function withBoardStepParkStamp(
+  current: Pick<BoardCardStepState, "status" | "parkedAt">,
+  next: BoardCardStepState,
+  at: string,
+): BoardCardStepState {
+  const waits = (status: BoardStepStatus) =>
+    isBoardParkedStepStatus(status) || isBoardTerminalStepStatus(status);
+  const { parkedAt: _dropped, ...working } = next;
+  if (!waits(next.status)) return working;
+  const kept = waits(current.status) ? current.parkedAt : undefined;
+  return { ...working, parkedAt: kept ?? at };
+}
+
 /** T3o: how a proposed split may be approved given the card's live plan step (T3O-105). A
     running review takes only Approve after review, since approving now freezes the plans and
     ends it; a parked step takes either; otherwise the direct approve alone. */
@@ -2813,6 +2929,69 @@ export function boardStepParkedReason(
 ): BoardCardStepParkedReason | null {
   if (state.status === "paused") return "paused";
   return state.status === "awaiting-input" ? state.awaitingReason : null;
+}
+
+/** T3o: the step row fields the card shell's step-derived flags read (T3O-161). */
+export type BoardStepShellInput = Pick<
+  BoardCardStepState,
+  | "status"
+  | "stepLabel"
+  | "awaitingReason"
+  | "stalledReason"
+  | "retryAt"
+  | "queuedBy"
+  | "queuedDetail"
+  | "forceStart"
+  | "parkedAt"
+  | "stallSince"
+>;
+
+/**
+ * T3o: a card's live step row as the card shell's step-derived fields (T3O-161). The one
+ * mapping the SQL snapshot producer and the server's inbox builder share, so both read a step
+ * the same way. No row gives the at-rest values.
+ */
+export function boardStepShellFields(state: BoardStepShellInput | null) {
+  if (state === null) {
+    return {
+      queued: false,
+      queuedBy: null,
+      queuedDetail: null,
+      forceStart: false,
+      stalled: false,
+      stepRunning: false,
+      held: false,
+      stepAwaiting: null,
+      stepConflictFix: false,
+      stepChecksFix: false,
+      parkedAt: null,
+      stallSince: null,
+    } as const;
+  }
+  const queued = state.status === "queued";
+  const stalled = state.status === "stalled";
+  return {
+    queued,
+    // Which limit holds it and what it waits on, the same fields `card-queued` carries.
+    queuedBy: queued ? state.queuedBy : null,
+    queuedDetail: queued ? state.queuedDetail : null,
+    forceStart: queued && state.forceStart,
+    stalled,
+    stepRunning: state.status === "running",
+    // Settled and still sitting on it: only a human moves it on.
+    held: isBoardTerminalStepStatus(state.status),
+    stepAwaiting: boardStepParkedReason(state),
+    ...(stalled
+      ? {
+          stalledReason: state.stalledReason,
+          ...(state.retryAt === null ? {} : { retryAt: state.retryAt }),
+        }
+      : {}),
+    stepConflictFix: isBoardConflictFixLive(state),
+    stepChecksFix: isBoardChecksFixLive(state),
+    parkedAt: state.parkedAt ?? null,
+    stallSince: state.stallSince ?? null,
+  };
 }
 
 /** The limit that holds a queued step. The narrowest that is
@@ -3039,6 +3218,13 @@ export const BoardCardStepState = Schema.Struct({
       last did (T3O-115). The answer gate stops at `BOARD_AUTO_ANSWER_LIMIT`. Absent when none. */
   autoAnswers: Schema.optionalKey(PositiveInt),
   autoAnsweredAt: Schema.optionalKey(IsoDateTime),
+  /** T3o: when the step parked on a human (awaiting input, paused, stalled) or settled
+      (T3O-158); the inbox's wait. Kept across a re-park, cleared on resume. Absent otherwise. */
+  parkedAt: Schema.optionalKey(IsoDateTime),
+  /** T3o: when the step's current stall episode began (T3O-161): set at the first charged stall
+      and again at a stall after progress, kept through nudges and resumes, cleared on real
+      progress (`clear-stall`) or when the step settles. Absent otherwise. */
+  stallSince: Schema.optionalKey(IsoDateTime),
   /** When the step began running; null while pending/queued. */
   startedAt: Schema.NullOr(IsoDateTime),
   updatedAt: IsoDateTime,
@@ -3199,6 +3385,8 @@ const BOARD_CARD_ACTIVITY_KINDS = [
   "card-ci-flakes-filed",
   /** T3o (T3O-129): a pass deferred load-sensitive tests to the nightly. */
   "card-ci-deferred",
+  /** T3o (T3O-159): a suspension began or ended, and why it ended. */
+  "card-suspension",
 ] as const;
 export const BoardCardActivityKind = Schema.Literals(BOARD_CARD_ACTIVITY_KINDS);
 export type BoardCardActivityKind = typeof BoardCardActivityKind.Type;
@@ -3241,6 +3429,43 @@ export const BOARD_SYSTEM_ACTOR: BoardActivityActor = {
  * removed — keys, like `fromKey`/`toKey`, because they are what the rail
  * shows. Only the parts the edit actually changed are present.
  */
+/** T3o: what happened to a card's suspension (T3O-159): it began, or how it ended. */
+export const BoardCardSuspensionChange = Schema.Struct({
+  kind: Schema.Literals(["eliminating", "later", "someday"]),
+  /** T3o (T3O-160): `promoted` lifts a park; `changed` moves it between lists or changes its
+      date and lifts nothing; `returned` is the tick moving a park whose date passed to Later. */
+  change: Schema.Literals([
+    "started",
+    "undone",
+    "human-turn",
+    "stage-change",
+    "promoted",
+    "changed",
+    "returned",
+  ]),
+  /** T3o: when the lifted suspension began (T3O-160), so a promote can say how long it was parked. */
+  since: Schema.optionalKey(IsoDateTime),
+});
+export type BoardCardSuspensionChange = typeof BoardCardSuspensionChange.Type;
+
+/** T3o: how long a park stays undoable from its toast (T3O-160). */
+export const BOARD_PARK_UNDO_MS = 8_000;
+
+/**
+ * T3o: whether a promote lifted a park so soon it was that park's Undo (T3O-160): the toast's
+ * window plus slack for a slow round trip. Nothing waited, so nothing needs re-checking.
+ */
+export function boardPromoteIsParkUndo(since: string | undefined, liftedAt: string): boolean {
+  if (since === undefined) return false;
+  const parkedFor = Date.parse(liftedAt) - Date.parse(since);
+  return Number.isFinite(parkedFor) && parkedFor < BOARD_PARK_UNDO_MS * 4;
+}
+
+/** T3o: whether a suspension change ended it (T3O-160); `changed` and `returned` re-park. */
+export function isBoardSuspensionLift(change: BoardCardSuspensionChange["change"]): boolean {
+  return change !== "started" && change !== "changed" && change !== "returned";
+}
+
 export const BoardCardEditSummary = Schema.Struct({
   briefEdit: Schema.optionalKey(Schema.Literals(["appended", "section-replaced"])),
   briefSection: Schema.optionalKey(TrimmedNonEmptyString),
@@ -3290,6 +3515,8 @@ export const BoardCardActivityPayload = Schema.Struct({
   hookWarning: Schema.optionalKey(TrimmedNonEmptyString),
   /** card-edited: what an incremental edit changed. */
   ...BoardCardEditSummary.fields,
+  /** T3o card-suspension: which suspension, and what happened to it (T3O-159). */
+  suspension: Schema.optionalKey(BoardCardSuspensionChange),
   /** card-worker-pinned / card-worker-moved: the workers involved —
       ids, labelled client-side from the board's worker list. A null pin is
       "follow the default". */
@@ -3713,6 +3940,78 @@ function boardProjectStageConfigView(
   };
 }
 
+// ── T3o: operator inbox state (T3O-158) ─────────────────────────────────
+
+/** A card inbox item snoozed until `until`; `count` is how many times it has been. */
+export const BoardInboxSnooze = Schema.Struct({
+  itemKey: TrimmedNonEmptyString,
+  cardId: BoardCardId,
+  stageId: BoardStageId,
+  until: IsoDateTime,
+  count: PositiveInt,
+  /** T3o: the snoozed item's wait start; a later request on the card (a new wait) is not
+      hidden by it. Absent on snoozes recorded before it, which bind by key alone. */
+  waitingSince: Schema.optionalKey(IsoDateTime),
+});
+export type BoardInboxSnooze = typeof BoardInboxSnooze.Type;
+
+/** A card Info item the operator acknowledged. */
+export const BoardInboxAcknowledgement = Schema.Struct({
+  itemKey: TrimmedNonEmptyString,
+  cardId: BoardCardId,
+  stageId: BoardStageId,
+});
+export type BoardInboxAcknowledgement = typeof BoardInboxAcknowledgement.Type;
+
+/** T3o: a parked list's review reminder (T3O-160). A null `doneAt` means the inbox epoch: no
+    review has been done yet. A review snooze caps at a day. */
+export const BoardInboxReview = Schema.Struct({
+  list: BoardParkList,
+  doneAt: Schema.NullOr(IsoDateTime),
+  snoozedUntil: Schema.NullOr(IsoDateTime),
+});
+export type BoardInboxReview = typeof BoardInboxReview.Type;
+
+/** Inbox-only state, bounded: entries leave when their card changes stage or is archived.
+    Both lists in item-key order so replay equals rehydration. */
+export const BoardInboxState = Schema.Struct({
+  snoozes: Schema.Array(BoardInboxSnooze),
+  acknowledged: Schema.Array(BoardInboxAcknowledgement),
+  /** T3o: the review reminders' state (T3O-160), in list order. Absent until a review is done
+      or snoozed. */
+  reviews: Schema.optionalKey(Schema.Array(BoardInboxReview)),
+});
+export type BoardInboxState = typeof BoardInboxState.Type;
+
+/** The inbox slice on the board snapshot: the state plus the epoch, before which old
+    Done cards and finished thread runs stay out of the inbox. */
+export const BoardInboxShell = Schema.Struct({
+  ...BoardInboxState.fields,
+  epoch: Schema.NullOr(IsoDateTime),
+});
+export type BoardInboxShell = typeof BoardInboxShell.Type;
+
+/** T3o: the inbox measures' window, in days (T3O-161). */
+export const BOARD_INBOX_MEASURES_WINDOW_DAYS = 7;
+
+/** T3o: how long card requests waited for the operator over the last window (T3O-161). Read
+    from the wait log when the inbox header mounts; never on the snapshot or a delta. */
+export const BoardInboxMeasures = Schema.Struct({
+  windowDays: PositiveInt,
+  /** Waits that ended in the window. */
+  count: NonNegativeInt,
+  /** Null when no wait ended in the window. */
+  medianWaitMs: Schema.NullOr(Schema.Number),
+  totalWaitMs: Schema.Number,
+});
+export type BoardInboxMeasures = typeof BoardInboxMeasures.Type;
+
+/** The whole inbox state after a snooze or acknowledgement changed it. */
+export const BoardInboxChangedPayload = Schema.Struct({
+  state: BoardInboxState,
+});
+export type BoardInboxChangedPayload = typeof BoardInboxChangedPayload.Type;
+
 export const BoardState = Schema.Struct({
   cards: Schema.Array(BoardCard),
   /** The label catalogue, tombstones included, in `compareBoardLabels` order. Read
@@ -3747,6 +4046,9 @@ export const BoardState = Schema.Struct({
       allocation is exact and race-free under the engine's total command
       ordering; rebuilt from `MAX(card_number)` on rehydration. */
   nextCardNumberByProject: Schema.Record(ProjectId, PositiveInt),
+  /** T3o: card snoozes and acknowledgements (T3O-158). Absent when empty; rebuilt from
+      `board_inbox_state` on rehydration. */
+  inbox: Schema.optional(BoardInboxState),
 });
 export type BoardState = typeof BoardState.Type;
 
@@ -5875,9 +6177,74 @@ export const BoardCardArchiveCommand = Schema.Struct({
       subtree and discards its work (threads, pull requests, worktrees and remote branches).
       Refused on a leaf, and on any key but the card's own. */
   confirmCardKey: Schema.optional(TrimmedNonEmptyString),
+  /** T3o: the tick committing an Eliminate (T3O-159). Refused unless the card is still
+      eliminating and its `commitAt` has passed, so an Undo that lands first wins. */
+  eliminate: Schema.optionalKey(Schema.Literal(true)),
   createdAt: IsoDateTime,
 });
 export type BoardCardArchiveCommand = typeof BoardCardArchiveCommand.Type;
+
+/**
+ * T3o: Eliminate a card (T3O-159): suspend it for an undo window, then archive it, close its
+ * pull request and remove its worktree, keeping its branch. Confirmed by the card's own key.
+ */
+export const BoardCardEliminateCommand = Schema.Struct({
+  type: Schema.Literal("board.card.eliminate"),
+  commandId: CommandId,
+  cardId: BoardCardId,
+  confirmCardKey: TrimmedNonEmptyString,
+  createdAt: IsoDateTime,
+});
+export type BoardCardEliminateCommand = typeof BoardCardEliminateCommand.Type;
+
+/** T3o: Undo an Eliminate inside its window (T3O-159): the card resumes where it was. */
+export const BoardCardUneliminateCommand = Schema.Struct({
+  type: Schema.Literal("board.card.uneliminate"),
+  commandId: CommandId,
+  cardId: BoardCardId,
+  createdAt: IsoDateTime,
+});
+export type BoardCardUneliminateCommand = typeof BoardCardUneliminateCommand.Type;
+
+/**
+ * T3o: park a card in Later or Someday/Maybe (T3O-160): it stops where it stands and resumes at the
+ * same step on promote. Replaces an existing park; refused while eliminating and on a group or
+ * split parent with live children. Clears a scheduled start and the card's inbox snoozes.
+ */
+export const BoardCardParkCommand = Schema.Struct({
+  type: Schema.Literal("board.card.park"),
+  commandId: CommandId,
+  cardId: BoardCardId,
+  list: BoardParkList,
+  /** Parked until this date: the card skips reviews until then, then returns to Later. */
+  until: Schema.optionalKey(IsoDateTime),
+  /** An Undo re-parking a card keeps the park's original time, and so its age; never future. */
+  parkedAt: Schema.optionalKey(IsoDateTime),
+  createdAt: IsoDateTime,
+});
+export type BoardCardParkCommand = typeof BoardCardParkCommand.Type;
+
+/** T3o: lift a park (T3O-160); the step it paused is requeued. Also a park's Undo. */
+export const BoardCardPromoteCommand = Schema.Struct({
+  type: Schema.Literal("board.card.promote"),
+  commandId: CommandId,
+  cardId: BoardCardId,
+  createdAt: IsoDateTime,
+});
+export type BoardCardPromoteCommand = typeof BoardCardPromoteCommand.Type;
+
+/** T3o: move a parked card between lists or change its date (T3O-160); a null `until` clears it.
+    `returned` is the tick's: accepted only once `until` has passed, and it moves the card to Later. */
+export const BoardCardSetParkCommand = Schema.Struct({
+  type: Schema.Literal("board.card.set-park"),
+  commandId: CommandId,
+  cardId: BoardCardId,
+  list: Schema.optionalKey(BoardParkList),
+  until: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  returned: Schema.optionalKey(Schema.Literal(true)),
+  createdAt: IsoDateTime,
+});
+export type BoardCardSetParkCommand = typeof BoardCardSetParkCommand.Type;
 
 /**
  * Cancel a started leaf's work and make it a parent (decision 12):
@@ -6394,6 +6761,73 @@ export const BoardSplitApproveAfterReviewCommand = Schema.Struct({
   createdAt: IsoDateTime,
 });
 export type BoardSplitApproveAfterReviewCommand = typeof BoardSplitApproveAfterReviewCommand.Type;
+
+/** T3o: hide a card inbox item until `until` (T3O-158). The key names the card and stage. */
+export const BoardInboxSnoozeCommand = Schema.Struct({
+  type: Schema.Literal("board.inbox.snooze"),
+  commandId: CommandId,
+  itemKey: TrimmedNonEmptyString,
+  until: IsoDateTime,
+  /** The wait the snoozed item showed, so the snooze holds that wait and no later one. */
+  waitingSince: Schema.optionalKey(IsoDateTime),
+  createdAt: IsoDateTime,
+});
+export type BoardInboxSnoozeCommand = typeof BoardInboxSnoozeCommand.Type;
+
+/** T3o: bring a snoozed card item back now (T3O-158). */
+export const BoardInboxUnsnoozeCommand = Schema.Struct({
+  type: Schema.Literal("board.inbox.unsnooze"),
+  commandId: CommandId,
+  itemKey: TrimmedNonEmptyString,
+  createdAt: IsoDateTime,
+});
+export type BoardInboxUnsnoozeCommand = typeof BoardInboxUnsnoozeCommand.Type;
+
+/** T3o: acknowledge card Info items, one or all (T3O-158). */
+/** T3o: the most item keys one acknowledge or unacknowledge carries; a client splits more. */
+export const BOARD_INBOX_KEYS_PER_COMMAND = 500;
+
+export const BoardInboxAcknowledgeCommand = Schema.Struct({
+  type: Schema.Literal("board.inbox.acknowledge"),
+  commandId: CommandId,
+  itemKeys: Schema.Array(TrimmedNonEmptyString).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(BOARD_INBOX_KEYS_PER_COMMAND),
+  ),
+  createdAt: IsoDateTime,
+});
+export type BoardInboxAcknowledgeCommand = typeof BoardInboxAcknowledgeCommand.Type;
+
+/** T3o: undo an acknowledgement (T3O-158). */
+export const BoardInboxUnacknowledgeCommand = Schema.Struct({
+  type: Schema.Literal("board.inbox.unacknowledge"),
+  commandId: CommandId,
+  itemKeys: Schema.Array(TrimmedNonEmptyString).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(BOARD_INBOX_KEYS_PER_COMMAND),
+  ),
+  createdAt: IsoDateTime,
+});
+export type BoardInboxUnacknowledgeCommand = typeof BoardInboxUnacknowledgeCommand.Type;
+
+/** T3o: a parked list's review is done (T3O-160); untouched cards count as kept. */
+export const BoardInboxReviewDoneCommand = Schema.Struct({
+  type: Schema.Literal("board.inbox.review-done"),
+  commandId: CommandId,
+  list: BoardParkList,
+  createdAt: IsoDateTime,
+});
+export type BoardInboxReviewDoneCommand = typeof BoardInboxReviewDoneCommand.Type;
+
+/** T3o: put a review reminder off, for at most a day (T3O-160). */
+export const BoardInboxSnoozeReviewCommand = Schema.Struct({
+  type: Schema.Literal("board.inbox.snooze-review"),
+  commandId: CommandId,
+  list: BoardParkList,
+  until: IsoDateTime,
+  createdAt: IsoDateTime,
+});
+export type BoardInboxSnoozeReviewCommand = typeof BoardInboxSnoozeReviewCommand.Type;
 
 /** T3o: Undo a split approved after review, before it fires (T3O-105). */
 export const BoardSplitCancelApprovalCommand = Schema.Struct({
@@ -7058,6 +7492,8 @@ export const BoardCardResumeStepCommand = Schema.Struct({
   commandId: CommandId,
   cardId: BoardCardId,
   stepId: TrimmedNonEmptyString,
+  /** T3o: a human's turn or answer resumed it, which also lifts a suspension (T3O-159). */
+  byHuman: Schema.optionalKey(Schema.Literal(true)),
   createdAt: IsoDateTime,
 });
 export type BoardCardResumeStepCommand = typeof BoardCardResumeStepCommand.Type;
@@ -7156,6 +7592,37 @@ export const BoardCardCheckInStepCommand = Schema.Struct({
   createdAt: IsoDateTime,
 });
 export type BoardCardCheckInStepCommand = typeof BoardCardCheckInStepCommand.Type;
+
+/** T3o: real progress (a todo advance or a commit) since the step's stall began ends the stall
+    episode (T3O-161). Internal: the supervisor's tick dispatches it. */
+export const BoardCardClearStallCommand = Schema.Struct({
+  type: Schema.Literal("board.card.clear-stall"),
+  commandId: CommandId,
+  cardId: BoardCardId,
+  stepId: TrimmedNonEmptyString,
+  /** The episode the tick saw progress in; a later one is refused, not cleared. */
+  stallSince: IsoDateTime,
+  createdAt: IsoDateTime,
+});
+export type BoardCardClearStallCommand = typeof BoardCardClearStallCommand.Type;
+
+/** T3o: make a card one of the operator's focus cards (T3O-161). */
+export const BoardCardSetFocusCommand = Schema.Struct({
+  type: Schema.Literal("board.card.set-focus"),
+  commandId: CommandId,
+  cardId: BoardCardId,
+  createdAt: IsoDateTime,
+});
+export type BoardCardSetFocusCommand = typeof BoardCardSetFocusCommand.Type;
+
+/** T3o: stop focusing a card (T3O-161). */
+export const BoardCardClearFocusCommand = Schema.Struct({
+  type: Schema.Literal("board.card.clear-focus"),
+  commandId: CommandId,
+  cardId: BoardCardId,
+  createdAt: IsoDateTime,
+});
+export type BoardCardClearFocusCommand = typeof BoardCardClearFocusCommand.Type;
 
 // ── Event payloads ─────────────────────────────────────────────────────
 
@@ -7277,6 +7744,8 @@ export const BoardCardMovedPayload = Schema.Struct({
   /** The review summary after a human advanced a stuck loop, which
       writes the waiver in this same event. Absent on every other move. */
   reviewSummary: Schema.optionalKey(BoardCardReviewSummary),
+  /** T3o: the suspension this move ended (T3O-159), for the Activity rail. */
+  suspensionChange: Schema.optionalKey(BoardCardSuspensionChange),
 });
 export type BoardCardMovedPayload = typeof BoardCardMovedPayload.Type;
 
@@ -7341,6 +7810,9 @@ export const BoardCardUpdatedPayload = Schema.Struct({
   mergeStrategyEdited: Schema.optional(Schema.Literal(true)),
   /** Present when this update marked the card for auto-planning. */
   autoPlanMarked: Schema.optional(Schema.Literal(true)),
+  /** T3o: the suspension this update started or lifted (T3O-159), for the Activity rail and
+      the supervisor, which pauses the step on a start and requeues it on a lift. */
+  suspensionChange: Schema.optionalKey(BoardCardSuspensionChange),
   /** T3o: present when the update only wrote the supervisor's gate bookkeeping (gate block,
       merge-stay counts), so it does not re-fire the gate that wrote it (T3O-113). */
   gateStateOnly: Schema.optional(Schema.Literal(true)),
@@ -7398,6 +7870,9 @@ export const BoardCardArchivedPayload = Schema.Struct({
       stops its threads, closes its pull request, and deletes its worktree
       and branches, remote copies included. */
   discard: Schema.optional(Schema.Boolean),
+  /** T3o: an Eliminate's commit (T3O-159): the supervisor stops its threads, closes its pull
+      request and removes its worktree once its work is saved, keeping the branch. */
+  eliminate: Schema.optionalKey(Schema.Literal(true)),
 });
 export type BoardCardArchivedPayload = typeof BoardCardArchivedPayload.Type;
 
@@ -8224,6 +8699,12 @@ export const BoardCardShell = Schema.Struct({
   splitApproved: Schema.optionalKey(Schema.Boolean),
   /** T3o: an automation gate's last attempt could not act (T3O-115); absent otherwise. */
   gateBlock: Schema.optionalKey(BoardCardGateBlock),
+  /** T3o: the kind of suspension the card is in (T3O-159), absent otherwise. Card-aggregate
+      data, so both producers carry it. Only the kind rides: the mark needs nothing else. */
+  suspension: Schema.optionalKey(Schema.Literals(["eliminating", "later", "someday"])),
+  /** T3o: a park's start and its return date (T3O-160), present only on a parked card. A pair
+      rather than two keys so it fits the inbox's shell allowance. */
+  park: Schema.optionalKey(Schema.Tuple([IsoDateTime, Schema.NullOr(IsoDateTime)])),
   /** T3o: waiting its turn in its base's merge queue this stay (T3O-128); absent otherwise. */
   mergeQueued: Schema.optionalKey(Schema.Boolean),
   /** When auto-merge was first refused, absent when nothing is held (key-optional for the
@@ -8326,6 +8807,21 @@ export const BoardCardShell = Schema.Struct({
       card aggregate: the snapshot and `card-usage` are authoritative, card-carrying
       deltas omit the key and the client keeps its last value. */
   usage: Schema.optionalKey(BoardCardUsageSummary),
+  /** T3o: when the card entered its current stage (T3O-158), for the inbox's wait. Card-
+      aggregate data: every card-carrying delta carries it. Key-optional for the byte budget. */
+  stageEnteredAt: Schema.optionalKey(IsoDateTime),
+  /** T3o: when the live step parked on a human or settled (T3O-158). Step-derived: the
+      snapshot and `card-stalled` are authoritative (an absent key there clears it), and the
+      client keeps it across card-carrying deltas. Read through `boardInboxWaitingSince`. */
+  parkedAt: Schema.optionalKey(IsoDateTime),
+  /** T3o: the live step's stall episode start (T3O-161), on a running step too. Step-derived
+      like `parkedAt`, on the same terms. Read through `boardCardStallNeedsHuman`. */
+  stallSince: Schema.optionalKey(IsoDateTime),
+  /** T3o: when the card became a focus (T3O-161). Card-aggregate data. */
+  focusedAt: Schema.optionalKey(IsoDateTime),
+  /** T3o: when the oldest pending question or approval on the card's threads was raised
+      (T3O-157). Thread-derived like `threadState`; the inbox's wait for those items. */
+  awaitingSince: Schema.optionalKey(IsoDateTime),
 });
 export type BoardCardShell = typeof BoardCardShell.Type;
 
@@ -8344,6 +8840,9 @@ export interface BoardThreadStateSource {
       the client, from upstream's subagent-request map; the parent's own session
       does not gate it, since a parent idle on background work has none. */
   readonly subagentAwaitingApproval?: boolean | undefined;
+  /** When the thread's pending question or approval was raised. Absent from a worker that
+      predates T3O-157, and when nothing is pending. */
+  readonly pendingRequestAt?: string | null | undefined;
 }
 
 /**
@@ -8382,6 +8881,8 @@ export function deriveBoardCardThreadState(
   /** The card waits only because a subagent awaits approval: no
       linked thread holds a prompt of its own. */
   readonly awaitingSubagent: boolean;
+  /** When the oldest pending question or approval was raised, or null when unknown. */
+  readonly awaitingSince: string | null;
 } {
   const live = (Array.isArray(threads) ? threads : [threads]).filter(
     (thread): thread is BoardThreadStateSource => thread !== null && thread !== undefined,
@@ -8392,17 +8893,23 @@ export function deriveBoardCardThreadState(
       awaitingInput: false,
       waitingOnBackground: false,
       awaitingSubagent: false,
+      awaitingSince: null,
     };
   }
   const awaitingInput = live.some((thread) => thread.hasPendingUserInput);
   const awaitingPermission = live.some(isThreadAwaitingPermission);
   const subagentAwaiting = live.some((thread) => thread.subagentAwaitingApproval === true);
   if (awaitingInput || awaitingPermission || subagentAwaiting) {
+    const raised = live
+      .filter((thread) => thread.hasPendingUserInput || isThreadAwaitingPermission(thread))
+      .flatMap((thread) => (thread.pendingRequestAt == null ? [] : [thread.pendingRequestAt]))
+      .sort((left, right) => Date.parse(left) - Date.parse(right));
     return {
       threadState: "waiting",
       awaitingInput,
       waitingOnBackground: false,
       awaitingSubagent: subagentAwaiting && !awaitingPermission,
+      awaitingSince: raised[0] ?? null,
     };
   }
   const midTurn = live.some((thread) => {
@@ -8417,7 +8924,13 @@ export function deriveBoardCardThreadState(
   );
   const waitingOnBackground = !midTurn && background.length > 0;
   if (midTurn || background.some((thread) => thread.backgroundLiveness === "working")) {
-    return { threadState: "working", awaitingInput, waitingOnBackground, awaitingSubagent: false };
+    return {
+      threadState: "working",
+      awaitingInput,
+      waitingOnBackground,
+      awaitingSubagent: false,
+      awaitingSince: null,
+    };
   }
   // Nothing is running, so a dead thread is the loudest thing left to say.
   // Ranked BELOW `working`, so a card with one errored thread and
@@ -8429,6 +8942,7 @@ export function deriveBoardCardThreadState(
     awaitingInput,
     waitingOnBackground,
     awaitingSubagent: false,
+    awaitingSince: null,
   };
 }
 
@@ -8491,8 +9005,15 @@ export function boardCardWorktreeKept(input: {
   readonly worktreeAtDone: BoardWorktreeAtDone;
   /** Its worktree is cancelled work (`boardCardWorktreeIsCancelledWork`). */
   readonly cancelledWork: boolean;
+  /** Why the last reclaim kept it (`reclaimBlockedReason`), if one did. */
+  readonly keptReason?: string | null | undefined;
 }): boolean {
-  if (!input.worktreeReady || input.worktreeAtDone === "keep") return false;
+  if (!input.worktreeReady) return false;
+  // T3o: under keep the worktree stays on purpose, unless a removal was asked for and refused,
+  // as an Eliminate's is when its work can't be saved (T3O-159).
+  if (input.worktreeAtDone === "keep") {
+    return input.keptReason != null && boardCardFinishedWithWorktree(input);
+  }
   return boardCardFinishedWithWorktree(input);
 }
 
@@ -8627,6 +9148,7 @@ export function makeBoardCardShell(input: {
   readonly autoPlanPending?: boolean | null | undefined;
   readonly splitApproved?: boolean | null | undefined;
   readonly gateBlock?: BoardCardGateBlock | null | undefined;
+  readonly suspension?: BoardCardSuspension | null | undefined;
   readonly mergeQueued?: boolean | undefined;
   /** The auto-merge hold's shell facts. On the card
       aggregate, so BOTH producers — the SQL snapshot query
@@ -8667,6 +9189,13 @@ export function makeBoardCardShell(input: {
   /** The card's usage summary. Only the snapshot has it; every other producer omits it,
       which the client reads as preserve-last-known. */
   readonly usage?: BoardCardUsageSummary | null | undefined;
+  /** T3o: the inbox's wait anchors (T3O-158). `stageEnteredAt` is on the aggregate, so both
+      producers carry it; `parkedAt` is step-derived like `stalledReason`. */
+  readonly stageEnteredAt?: IsoDateTime | null | undefined;
+  readonly parkedAt?: IsoDateTime | null | undefined;
+  /** T3o: step-derived like `parkedAt`, and the card's focus (T3O-161). */
+  readonly stallSince?: IsoDateTime | null | undefined;
+  readonly focusedAt?: IsoDateTime | null | undefined;
   /** Every LIVE-linked thread's shell — the badge aggregates
       across all of them. A single thread is still accepted (delta producers and
       tests pass one, or none). */
@@ -8676,9 +9205,8 @@ export function makeBoardCardShell(input: {
     | null
     | undefined;
 }): BoardCardShell {
-  const { threadState, awaitingInput, waitingOnBackground } = deriveBoardCardThreadState(
-    input.thread,
-  );
+  const { threadState, awaitingInput, waitingOnBackground, awaitingSince } =
+    deriveBoardCardThreadState(input.thread);
   return {
     cardId: input.cardId,
     key: input.key,
@@ -8709,6 +9237,7 @@ export function makeBoardCardShell(input: {
     // Key omitted when false, so an ordinary card's shell is
     // byte-identical to an older payload.
     ...(waitingOnBackground ? { waitingOnBackground: true } : {}),
+    ...(awaitingSince === null ? {} : { awaitingSince }),
     activeThreadId: input.activeThreadId,
     // Absent-means-preserve (see the schema): a producer without the brief
     // body or the plan slice in hand omits the key entirely rather than
@@ -8738,6 +9267,10 @@ export function makeBoardCardShell(input: {
     ...(input.autoPlanPending === true ? { autoPlanPending: true } : {}),
     ...(input.splitApproved === true ? { splitApproved: true } : {}),
     ...(input.gateBlock == null ? {} : { gateBlock: input.gateBlock }),
+    ...(input.suspension == null ? {} : { suspension: input.suspension.kind }),
+    ...(input.suspension == null || input.suspension.kind === "eliminating"
+      ? {}
+      : { park: [input.suspension.at, input.suspension.until] as const }),
     ...(input.mergeQueued === true ? { mergeQueued: true } : {}),
     // The auto-merge hold: three byte-cheap facts, each omitted
     // when it has nothing to say, so a board that has never held a merge is
@@ -8809,6 +9342,10 @@ export function makeBoardCardShell(input: {
               }),
         }),
     ...(input.usage == null ? {} : { usage: input.usage }),
+    ...(input.stageEnteredAt == null ? {} : { stageEnteredAt: input.stageEnteredAt }),
+    ...(input.parkedAt == null ? {} : { parkedAt: input.parkedAt }),
+    ...(input.stallSince == null ? {} : { stallSince: input.stallSince }),
+    ...(input.focusedAt == null ? {} : { focusedAt: input.focusedAt }),
     // planTotal / planDone (post-MVP sub-boards) and stepLabel: key-optional
     // and deliberately absent until their producing specs land.
   };
@@ -8860,6 +9397,7 @@ export function boardCardShellFromCard(
     autoPlanPending: isBoardCardAutoPlanPending(card),
     splitApproved: card.pendingSplitApproval !== undefined,
     gateBlock: card.gateBlock ?? null,
+    suspension: card.suspension ?? null,
     mergeQueued: boardCardMergeStayCounts(card).queuedAt !== null,
     autoMergeHeldSince: card.autoMergeHold?.heldSince ?? null,
     autoMergeGaveUp: boardCardAutoMergeGaveUp(card.autoMergeHold),
@@ -8877,6 +9415,8 @@ export function boardCardShellFromCard(
         ? card.ciLastOutcome
         : { ...card.ciLastOutcome, finding: boardCiShellFinding(card.ciLastOutcome.finding) },
     activeThreadId: activeBoardCardThreadId(card.threadLinks),
+    stageEnteredAt: card.stageEnteredAt ?? null,
+    focusedAt: card.focusedAt ?? null,
     thread,
     ...(bodyDerived?.briefHasImage === undefined
       ? {}
@@ -8964,11 +9504,24 @@ export const BoardCardStalledShellEvent = Schema.Struct({
   /** Key-optional as on the shell, and cleared by their absence here. */
   stalledReason: Schema.optionalKey(BoardCardStepStalledReason),
   retryAt: Schema.optionalKey(IsoDateTime),
+  /** T3o: the step's park stamp (T3O-158); absent clears it. */
+  parkedAt: Schema.optionalKey(IsoDateTime),
+  /** T3o: the step's stall episode start (T3O-161); absent clears it. */
+  stallSince: Schema.optionalKey(IsoDateTime),
   /** Carried explicitly, never inferred: a step can be settled straight out of the queue
       (abandoned or failed before running), and no later delta would clear the badge. */
   queued: Schema.Boolean,
 });
 export type BoardCardStalledShellEvent = typeof BoardCardStalledShellEvent.Type;
+
+/** T3o: the inbox state after a snooze or acknowledgement (T3O-158). The client prunes it
+    itself when a card changes stage or leaves, as the server's fold does. */
+export const BoardInboxShellEvent = Schema.Struct({
+  kind: Schema.Literal("inbox-changed"),
+  sequence: NonNegativeInt,
+  state: BoardInboxState,
+});
+export type BoardInboxShellEvent = typeof BoardInboxShellEvent.Type;
 
 /**
  * Plan-count delta. Its own delta because `board.plans-proposed` carries no card and plans
@@ -9110,6 +9663,13 @@ const BOARD_CLIENT_COMMANDS = [
   BoardCardUnlinkThreadCommand,
   BoardCardArchiveCommand,
   BoardCardUnarchiveCommand,
+  // T3o: Eliminate and its Undo (T3O-159).
+  BoardCardEliminateCommand,
+  BoardCardUneliminateCommand,
+  // T3o: park, promote and re-park (T3O-160).
+  BoardCardParkCommand,
+  BoardCardPromoteCommand,
+  BoardCardSetParkCommand,
   BoardCardDeleteCommand,
   // Cancel a started leaf's work to make it a parent.
   BoardCardCancelWorkCommand,
@@ -9133,6 +9693,16 @@ const BOARD_CLIENT_COMMANDS = [
   // T3o: approve a split after review, and its Undo (T3O-105).
   BoardSplitApproveAfterReviewCommand,
   BoardSplitCancelApprovalCommand,
+  // T3o: inbox snoozes and acknowledgements (T3O-158).
+  BoardInboxSnoozeCommand,
+  BoardInboxUnsnoozeCommand,
+  BoardInboxAcknowledgeCommand,
+  BoardInboxUnacknowledgeCommand,
+  BoardInboxReviewDoneCommand,
+  BoardInboxSnoozeReviewCommand,
+  // T3o: the operator's focus cards (T3O-161).
+  BoardCardSetFocusCommand,
+  BoardCardClearFocusCommand,
 ] as const;
 
 /**
@@ -9140,6 +9710,8 @@ const BOARD_CLIENT_COMMANDS = [
  * they reach the board decider without ever becoming client-dispatchable.
  */
 const BOARD_INTERNAL_COMMANDS = [
+  // T3o: a stall episode ended by real progress (T3O-161).
+  BoardCardClearStallCommand,
   // T3o: a deferred split approval refused when it fired (T3O-105).
   BoardSplitRecordApprovalRefusedCommand,
   BoardCardSyncGroupsCommand,
@@ -9312,6 +9884,8 @@ export const BOARD_EVENT_TYPES = [
   "board.plan-review-progressed",
   // T3o: a split approved after review, undone, dropped or refused (T3O-105).
   "board.split-approval-changed",
+  // T3o: an inbox snooze or acknowledgement changed (T3O-158).
+  "board.inbox-changed",
   // The worker registry.
   "board.worker-registered",
   "board.worker-removed",
@@ -9342,6 +9916,7 @@ const BOARD_SHELL_STREAM_EVENTS = [
   BoardStageRemovedShellEvent,
   BoardWorkersShellEvent,
   BoardProjectStageConfigShellEvent,
+  BoardInboxShellEvent,
 ] as const;
 
 /** One board delta on `board.subscribeBoard`, stamped with the BOARD's sequence. */
@@ -9369,6 +9944,9 @@ export const BoardShellSnapshot = Schema.Struct({
   /** Per-project deltas, shell-sized. Absent when no project has
       one, which is then exactly the global pipeline. */
   projectStageConfigs: Schema.optionalKey(Schema.Record(ProjectId, BoardProjectStageConfigShell)),
+  /** T3o: the operator inbox's epoch, snoozes and acknowledgements (T3O-158). Absent from
+      older servers. */
+  inbox: Schema.optionalKey(BoardInboxShell),
 });
 export type BoardShellSnapshot = typeof BoardShellSnapshot.Type;
 
@@ -9657,6 +10235,11 @@ export function makeBoardOrchestrationEvents<const Base extends Schema.Struct.Fi
     }),
     Schema.Struct({
       ...base,
+      type: Schema.Literal("board.inbox-changed"),
+      payload: BoardInboxChangedPayload,
+    }),
+    Schema.Struct({
+      ...base,
       type: Schema.Literal("board.plan-review-stopped"),
       payload: BoardPlanReviewStoppedPayload,
     }),
@@ -9735,6 +10318,8 @@ export const BOARD_WS_METHODS = {
   dispatchCommand: "board.dispatchCommand",
   /** Archived cards, for the archive page. */
   getArchivedCards: "board.getArchivedCards",
+  /** T3o: the inbox header's wait measures (T3O-161), read when it mounts. */
+  inboxMeasures: "board.inboxMeasures",
   subscribeCard: "board.subscribeCard",
   /** Re-resolve a card's pull request from the forge. Two of the refresh
       triggers are client-side moments (the card detail opening, the View PR
@@ -10612,6 +11197,11 @@ export const BOARD_RPCS = [
     success: BoardArchivedCards,
     error: Schema.Union([BoardSnapshotError, EnvironmentAuthorizationError]),
   }),
+  Rpc.make(BOARD_WS_METHODS.inboxMeasures, {
+    payload: Schema.Struct({}),
+    success: BoardInboxMeasures,
+    error: Schema.Union([BoardSnapshotError, EnvironmentAuthorizationError]),
+  }),
   Rpc.make(BOARD_WS_METHODS.subscribeCard, {
     payload: BoardSubscribeCardInput,
     success: BoardCardDetailStreamItem,
@@ -10753,6 +11343,7 @@ export const BOARD_RPC_SCOPES = {
   // The board's summary and archive are reads, at the thread-shell tier.
   [BOARD_WS_METHODS.subscribeBoard]: AuthOrchestrationReadScope,
   [BOARD_WS_METHODS.getArchivedCards]: AuthOrchestrationReadScope,
+  [BOARD_WS_METHODS.inboxMeasures]: AuthOrchestrationReadScope,
   // Every client board command is a board write, at the same tier as
   // `orchestration.dispatchCommand`, which carried them before.
   [BOARD_WS_METHODS.dispatchCommand]: AuthOrchestrationOperateScope,

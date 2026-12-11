@@ -23,7 +23,12 @@ import { SidebarInset } from "../components/ui/sidebar";
 import { environmentProjects } from "../state/projects";
 import { boardEnvironment } from "../state/board";
 import { validateBoardSearch, type BoardSearch } from "../routes/board";
-import { useBoardAttentionSettle } from "./boardAttentionSettle";
+import {
+  boardCardAttentionWithStall,
+  boardCardStallSilence,
+  boardStallDeadlines,
+  useBoardAttentionSettle,
+} from "./boardAttentionSettle";
 import { BoardCardDetail } from "./BoardCardDetail";
 import { BoardListView } from "./BoardListView";
 import { BoardProjectFilter } from "./BoardProjectFilter";
@@ -109,17 +114,22 @@ function EnvironmentList({ environmentId }: { readonly environmentId: Environmen
 
   // "Needs you" agrees with the board's card faces: same settle grace.
   const threadShellOf = (threadId: ThreadId) => threadShellsById.get(threadId);
+  // T3o (T3O-161): the face reads the same stall rule as the inbox and notifications.
+  const stallSilenceOf = (card: BoardCardShell) =>
+    boardCardStallSilence(card, threadShellOf, boardSettings);
   const { threadIdleSinceByCard, now } = useBoardAttentionSettle({
     cards: shells,
     threadOf: threadShellOf,
+    stallDeadlines: boardStallDeadlines(shells, stallSilenceOf),
   });
   const attentionFor = (card: BoardCardShell) => {
     const threadIdleSince = threadIdleSinceByCard.get(String(card.cardId));
-    return boardCardAttention({
+    const attention = boardCardAttention({
       card: threadIdleSince === undefined ? card : { ...card, threadIdleSince },
       stages: orderedStages,
       now,
     });
+    return boardCardAttentionWithStall(attention, card, stallSilenceOf(card), now);
   };
 
   const keyPrefixFor = (projectId: ProjectId) =>

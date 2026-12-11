@@ -113,6 +113,9 @@ export interface BoardThreadState {
   readonly usageLimit: BoardThreadUsageLimit | null;
   /** When the thread's latest turn was requested. Absent from a worker that predates T3O-151. */
   readonly turnRequestedAt?: string | null;
+  /** When the pending question or approval was raised. Absent from a worker that predates
+      T3O-157. */
+  readonly pendingRequestAt?: string | null;
 }
 
 /** Whether a thread is doing work now: a turn or background work, but never one held on a
@@ -251,6 +254,8 @@ export type ThreadSignal =
       readonly type: "turn-requested";
       readonly threadId: ThreadId;
       readonly byBoard: boolean;
+      /** T3o: another agent's MCP tool call (`mcp:`), which is not a person (T3O-157). */
+      readonly byAgent?: boolean;
       readonly at: string;
     }
   | { readonly type: "limit-resumed"; readonly threadId: ThreadId }
@@ -262,6 +267,8 @@ export type ThreadSignal =
       readonly threadId: ThreadId;
       readonly answered: boolean;
       readonly byBoard?: boolean;
+      /** T3o: answered by another agent's MCP tool call (T3O-157). */
+      readonly byAgent?: boolean;
     }
   | { readonly type: "session-started"; readonly threadId: ThreadId }
   | {

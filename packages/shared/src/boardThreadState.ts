@@ -3,6 +3,7 @@
  * gateway and the client's live re-derivation so the two cannot disagree.
  */
 import type { BoardThreadStateSource, OrchestrationV2ThreadShell } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 
 import { backgroundWorkHoldsCompletion } from "./orchestrationV2PendingBackgroundWork.ts";
 
@@ -69,5 +70,9 @@ export function boardThreadStateSource(thread: BoardThreadShellFields): BoardThr
     hasPendingApprovals: holdsAnswerableRequest(thread) && request?.kind !== "user_input",
     session: status === null ? null : { status },
     backgroundLiveness: boardThreadBackgroundLiveness(thread),
+    pendingRequestAt:
+      request != null && holdsAnswerableRequest(thread)
+        ? DateTime.formatIso(request.createdAt)
+        : null,
   };
 }

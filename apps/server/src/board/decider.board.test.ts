@@ -2411,6 +2411,16 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("board decider", 
       // The Record over BoardCommand["type"] keeps this catalog exhaustive.
       const readyCard = makeCard({ id: "card-ready", stage: "ready" });
       const archivedCard = makeCard({ id: "card-archived", stage: "ready", archivedAt: NOW });
+      const eliminatingCard = makeCard({
+        id: "card-eliminating",
+        stage: "ready",
+        suspension: { kind: "eliminating", at: NOW, commitAt: NOW, resumeStep: false },
+      });
+      const parkedCard = makeCard({
+        id: "card-parked",
+        stage: "ready",
+        suspension: { kind: "later", at: NOW, until: null, resumeStep: false },
+      });
       const linkedCard = makeCard({
         id: "card-linked",
         stage: "ready",
@@ -2558,7 +2568,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("board decider", 
       const awaitCard = makeCard({ id: "card-await", stage: "building" });
       const pauseCard = makeCard({ id: "card-pause", stage: "building" });
       const requeueCard = makeCard({ id: "card-requeue", stage: "building" });
-      const recoverCard = makeCard({ id: "card-recover", stage: "building" });
+      // T3o: a focus card too, for clear-focus (T3O-161).
+      const recoverCard = {
+        ...makeCard({ id: "card-recover", stage: "building" }),
+        focusedAt: NOW,
+      };
       const resumeCard = makeCard({ id: "card-resume", stage: "building" });
       const settleCard = makeCard({ id: "card-settle", stage: "building" });
       // reopen-step only accepts a settled step whose recorded payload cannot
@@ -2612,6 +2626,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("board decider", 
           cards: [
             readyCard,
             archivedCard,
+            eliminatingCard,
+            parkedCard,
             linkedCard,
             buildingCard,
             provisioningCard,
@@ -2638,6 +2654,25 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("board decider", 
           ],
           labels: [...BOARD_SEED_LABELS, tombstonedLabel],
           plans: [readyPlan, ...splitPlans, ...splitReviewPlans],
+          // T3o: an inbox snooze and acknowledgement for the undo commands (T3O-158).
+          inbox: {
+            snoozes: [
+              {
+                itemKey: "card:card-ready:stalled:ready",
+                cardId: BoardCardId.make("card-ready"),
+                stageId: BoardStageId.make("ready"),
+                until: "2026-01-02T00:00:00.000Z",
+                count: 1,
+              },
+            ],
+            acknowledged: [
+              {
+                itemKey: "card:card-ready:info:ready",
+                cardId: BoardCardId.make("card-ready"),
+                stageId: BoardStageId.make("ready"),
+              },
+            ],
+          },
           stepStates: [
             makeStepState("card-admit", "pending"),
             // force-start-step only accepts a step actually queued for a slot.
@@ -2647,7 +2682,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("board decider", 
             makeStepState("card-pause", "running"),
             // requeue-step only accepts a PARKED step.
             makeStepState("card-requeue", "paused"),
-            makeStepState("card-recover", "running"),
+            // T3o: inside a stall episode, for clear-stall (T3O-161).
+            { ...makeStepState("card-recover", "running"), stallSince: NOW },
             // resume-step only accepts a stalled step.
             makeStepState("card-resume", "stalled"),
             makeStepState("card-settle", "running"),
@@ -2801,6 +2837,39 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("board decider", 
           cardId: BoardCardId.make("card-archived"),
           createdAt: NOW,
         },
+        "board.card.eliminate": {
+          type: "board.card.eliminate",
+          commandId: CommandId.make("cmd-eliminate"),
+          cardId: BoardCardId.make("card-ready"),
+          confirmCardKey: "CARD-1",
+          createdAt: NOW,
+        },
+        "board.card.uneliminate": {
+          type: "board.card.uneliminate",
+          commandId: CommandId.make("cmd-uneliminate"),
+          cardId: BoardCardId.make("card-eliminating"),
+          createdAt: NOW,
+        },
+        "board.card.park": {
+          type: "board.card.park",
+          commandId: CommandId.make("cmd-park"),
+          cardId: BoardCardId.make("card-ready"),
+          list: "someday",
+          createdAt: NOW,
+        },
+        "board.card.promote": {
+          type: "board.card.promote",
+          commandId: CommandId.make("cmd-promote"),
+          cardId: BoardCardId.make("card-parked"),
+          createdAt: NOW,
+        },
+        "board.card.set-park": {
+          type: "board.card.set-park",
+          commandId: CommandId.make("cmd-set-park"),
+          cardId: BoardCardId.make("card-parked"),
+          list: "someday",
+          createdAt: NOW,
+        },
         // Delete removes the card and rewrites the edges pointing at it —
         // `board.card-updated` on the dependents, never a move.
         "board.card.delete": {
@@ -2884,6 +2953,44 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("board decider", 
           type: "board.split.approve-after-review",
           commandId: CommandId.make("cmd-split-approve-after-review"),
           cardId: BoardCardId.make("card-split-review"),
+          createdAt: NOW,
+        },
+        "board.inbox.snooze": {
+          type: "board.inbox.snooze",
+          commandId: CommandId.make("cmd-inbox-snooze"),
+          itemKey: "card:card-ready:stalled:ready",
+          until: "2026-01-03T00:00:00.000Z",
+          createdAt: NOW,
+        },
+        "board.inbox.unsnooze": {
+          type: "board.inbox.unsnooze",
+          commandId: CommandId.make("cmd-inbox-unsnooze"),
+          itemKey: "card:card-ready:stalled:ready",
+          createdAt: NOW,
+        },
+        "board.inbox.acknowledge": {
+          type: "board.inbox.acknowledge",
+          commandId: CommandId.make("cmd-inbox-acknowledge"),
+          itemKeys: ["card:card-building:info:building"],
+          createdAt: NOW,
+        },
+        "board.inbox.unacknowledge": {
+          type: "board.inbox.unacknowledge",
+          commandId: CommandId.make("cmd-inbox-unacknowledge"),
+          itemKeys: ["card:card-ready:info:ready"],
+          createdAt: NOW,
+        },
+        "board.inbox.review-done": {
+          type: "board.inbox.review-done",
+          commandId: CommandId.make("cmd-inbox-review-done"),
+          list: "later",
+          createdAt: NOW,
+        },
+        "board.inbox.snooze-review": {
+          type: "board.inbox.snooze-review",
+          commandId: CommandId.make("cmd-inbox-snooze-review"),
+          list: "later",
+          until: "2099-01-01T00:00:00.000Z",
           createdAt: NOW,
         },
         "board.split.cancel-approval": {
@@ -3152,6 +3259,26 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("board decider", 
           threadId: ThreadId.make("thread-1"),
           escalateToHuman: false,
           progressed: false,
+          createdAt: NOW,
+        },
+        "board.card.clear-stall": {
+          type: "board.card.clear-stall",
+          commandId: CommandId.make("cmd-clear-stall"),
+          cardId: BoardCardId.make("card-recover"),
+          stepId: "s1",
+          stallSince: NOW,
+          createdAt: NOW,
+        },
+        "board.card.set-focus": {
+          type: "board.card.set-focus",
+          commandId: CommandId.make("cmd-set-focus"),
+          cardId: BoardCardId.make("card-ready"),
+          createdAt: NOW,
+        },
+        "board.card.clear-focus": {
+          type: "board.card.clear-focus",
+          commandId: CommandId.make("cmd-clear-focus"),
+          cardId: BoardCardId.make("card-recover"),
           createdAt: NOW,
         },
         "board.card.resume-step": {

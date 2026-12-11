@@ -12,6 +12,7 @@ import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { AnyRouter } from "@tanstack/react-router";
 import {
+  boardInboxFocusCardIds,
   boardStageWithRole,
   isBoardProjectHidden,
   type BoardCardId,
@@ -120,7 +121,9 @@ export function startBoardCardNotifications(
   // shell, so one shell change notifies two subscriptions with nothing new for the second.
   let lastInputs: ReadonlyArray<unknown> = [];
 
-  const syncBadge = () => setBoardNotificationBadge(pending.size);
+  // T3o: waits focus quiet held back count too, so the badge still says something waits (T3O-161).
+  let quieted = 0;
+  const syncBadge = () => setBoardNotificationBadge(pending.size + quieted);
   const clearPending = () => {
     for (const { notification } of pending.values()) notification.close();
     pending.clear();
@@ -147,18 +150,37 @@ export function startBoardCardNotifications(
     const { pathname, search } = router.state.location;
     return pathname.startsWith("/board") && (search as { card?: string }).card === cardId;
   };
+  // T3o: the operator already sees a request on the thread they have open (T3O-161).
+  // Matched on the thread id alone: a worker's thread is routed under the worker's environment,
+  // or through the linked-thread route.
+  const cardThreadOpen = (threadId: ThreadId | null) => {
+    if (threadId === null) return false;
+    const params = (router.state.matches.at(-1)?.params ?? {}) as {
+      threadId?: string;
+      linkedThreadId?: string;
+    };
+    return params.threadId === threadId || params.linkedThreadId === threadId;
+  };
 
   const present = (environmentId: EnvironmentId, { card, reason }: BoardCardNotificationFiring) => {
     const { notificationMode: mode, inAppNotificationsEnabled } = getClientSettings();
     const body = `${card.key}: ${card.title}`;
+    const focused = document.visibilityState === "visible" && document.hasFocus();
+    // Only a question or permission prompt shows on the thread; every other alert is the card's.
+    const onThread = reason.reason === "input" || reason.reason === "permission";
+    if (
+      focused &&
+      (cardDetailOpen(card.cardId) || (onThread && cardThreadOpen(card.activeThreadId)))
+    ) {
+      return;
+    }
     if (hasNotificationSound(mode)) {
       void playNotificationSound("input", () =>
         hasNotificationSound(getClientSettings().notificationMode),
       );
     }
-    const focused = document.visibilityState === "visible" && document.hasFocus();
     if (focused) {
-      if (!inAppNotificationsEnabled || cardDetailOpen(card.cardId)) return;
+      if (!inAppNotificationsEnabled) return;
       const toastId: ToastId = toastManager.add({
         onRemove: (): void => {
           const remaining = (openToasts.get(card.cardId) ?? []).filter((id) => id !== toastId);
@@ -255,11 +277,17 @@ export function startBoardCardNotifications(
       serverSettings: registry.get(serverEnvironment.settingsValueAtom(environmentId)),
       workers: registry.get(boardEnvironment.workersAtom(environmentId)),
     });
-    const { fire, cleared, wakeAt } = gate.evaluate({
+    const result = gate.evaluate({
       cards: observations,
       settings: settings.boardNotifications,
       now: Date.now(),
+      focusCardIds: boardInboxFocusCardIds(cards),
     });
+    const { fire, cleared, wakeAt } = result;
+    if (result.quieted !== quieted) {
+      quieted = result.quieted;
+      syncBadge();
+    }
 
     const liveThreadIdsOf = indexLiveCardThreadIds(board.cardThreads);
     const doneStageId = boardStageWithRole(stageState, "done")?.stageId ?? null;
@@ -354,6 +382,7 @@ export function startBoardCardNotifications(
     if (wakeTimer !== null) clearTimeout(wakeTimer);
     wakeTimer = null;
     setBoardMutedRoutineThreads(null);
+    quieted = 0;
     closeAll();
   };
 

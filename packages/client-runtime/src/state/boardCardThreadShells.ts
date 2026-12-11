@@ -23,6 +23,7 @@ export type BoardCardThreadFields = Pick<
   | "activeProviderThreadId"
   | "pendingRuntimeRequest"
   | "pendingBackgroundTasks"
+  | "updatedAt"
 >;
 
 export type BoardCardThreadShells = ReadonlyMap<ThreadId, BoardCardThreadFields>;
@@ -52,7 +53,10 @@ function sameFields(left: BoardCardThreadFields, right: BoardCardThreadFields): 
     // Nested values may be re-decoded per push; compare them by value.
     Equal.equals(left.latestRunCompletedAt ?? null, right.latestRunCompletedAt ?? null) &&
     Equal.equals(left.pendingRuntimeRequest, right.pendingRuntimeRequest) &&
-    Equal.equals(left.pendingBackgroundTasks ?? [], right.pendingBackgroundTasks ?? [])
+    Equal.equals(left.pendingBackgroundTasks ?? [], right.pendingBackgroundTasks ?? []) &&
+    // The stall rule's silence clock (T3O-161), to the minute: streaming moves it every event.
+    Math.floor(left.updatedAt.epochMilliseconds / 60_000) ===
+      Math.floor(right.updatedAt.epochMilliseconds / 60_000)
   );
 }
 
@@ -68,6 +72,7 @@ function pickFields(thread: OrchestrationV2ThreadShell): BoardCardThreadFields {
     activeProviderThreadId: thread.activeProviderThreadId,
     pendingRuntimeRequest: thread.pendingRuntimeRequest,
     pendingBackgroundTasks: thread.pendingBackgroundTasks,
+    updatedAt: thread.updatedAt,
   };
 }
 

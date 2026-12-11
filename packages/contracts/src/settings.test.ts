@@ -182,6 +182,7 @@ describe("ClientSettings board notifications", () => {
       readyForMerge: true,
       blocked: false,
       muteRoutineThreadAlerts: true,
+      focusQuiet: false,
     });
     expect(
       decodeClientSettings({ boardNotifications: { blocked: true } }).boardNotifications,

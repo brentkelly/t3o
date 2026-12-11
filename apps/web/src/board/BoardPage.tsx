@@ -85,7 +85,12 @@ import {
   type BoardCardStep,
 } from "./boardCardNav";
 import type { BoardCardNav } from "./BoardCardNavRails";
-import { useBoardAttentionSettle } from "./boardAttentionSettle";
+import {
+  boardCardAttentionWithStall,
+  boardCardStallSilence,
+  boardStallDeadlines,
+  useBoardAttentionSettle,
+} from "./boardAttentionSettle";
 import { BOARD_COLUMN_CARD_CAP } from "./boardColumnCap";
 import { boardCardNoPullRequest } from "./boardCardNotice";
 import { boardQueueInfo, type BoardQueueInfo } from "./boardQueueInfo";
@@ -355,6 +360,9 @@ function useBoardLiveColumns({
       .filter((card) => !seen.has(String(card.cardId)));
     return elsewhere.length === 0 ? allCards : [...allCards, ...elsewhere];
   })();
+  // T3o (T3O-161): the face reads the same stall rule as the inbox and notifications.
+  const stallSilenceOf = (card: BoardCardShell) =>
+    boardCardStallSilence(card, threadShellOf, boardSettings);
   // When each card's thread last went quiet, plus the clock that ticks once
   // when a grace expires. Both feed `boardCardAttention`, which
   // withholds the "Needs a human" chips until the card has been still for
@@ -362,8 +370,10 @@ function useBoardLiveColumns({
   const { threadIdleSinceByCard, now: attentionNow } = useBoardAttentionSettle({
     cards: allCards,
     threadOf: threadShellOf,
+    stallDeadlines: boardStallDeadlines(allCards, stallSilenceOf),
   });
   return {
+    stallSilenceOf,
     liveColumns,
     setPlacements,
     columns,
@@ -521,6 +531,7 @@ function useBoardPageModel({
     groupShells,
     threadIdleSinceByCard,
     attentionNow,
+    stallSilenceOf,
   } = useBoardLiveColumns({
     environmentId,
     boardSettings,
@@ -581,11 +592,12 @@ function useBoardPageModel({
     // Spread only where there is a timestamp to carry — a card whose thread
     // has never finished a turn is passed through as the shell it already is.
     const threadIdleSince = threadIdleSinceByCard.get(String(card.cardId));
-    return boardCardAttention({
+    const attention = boardCardAttention({
       card: threadIdleSince === undefined ? card : { ...card, threadIdleSince },
       stages: orderedStages,
       now: attentionNow,
     });
+    return boardCardAttentionWithStall(attention, card, stallSilenceOf(card), attentionNow);
   };
   // Resolved here, not in the column, because the settle grace joins the thread
   // shells only the page holds.
@@ -608,6 +620,7 @@ function useBoardPageModel({
       inDoneStage: doneStageId !== null && card.stage === doneStageId,
       worktreeAtDone,
       cancelledWork: boardCardWorktreeIsCancelledWork(card),
+      keptReason: card.worktreeKeptReason,
     })
       ? boardCardWorktreeKeptReason(card.worktreeKeptReason)
       : null;

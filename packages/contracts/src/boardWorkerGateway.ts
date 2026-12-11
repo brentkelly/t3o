@@ -78,6 +78,9 @@ export const BoardGatewayThreadState = Schema.Struct({
   ),
   /** Absent from a worker that predates T3O-151. */
   turnRequestedAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** When the pending question or approval was raised. Absent from a worker that predates
+      T3O-157. */
+  pendingRequestAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 export type BoardGatewayThreadState = typeof BoardGatewayThreadState.Type;
 

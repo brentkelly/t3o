@@ -66,7 +66,7 @@ it.effect("a pass whose card has no room queues, and admitting starts the ones t
     assert.isTrue(yield* passes.start(request("b1", workerB)));
     assert.strictEqual(passes.current(BoardCardId.make("a1")), "run-a1");
     room.add("worker-a");
-    yield* passes.admitQueued;
+    yield* passes.admitQueued();
     assert.isTrue(passes.busy());
     yield* Deferred.succeed(release, undefined);
     yield* passes.awaitIdle;
