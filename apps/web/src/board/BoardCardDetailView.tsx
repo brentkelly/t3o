@@ -160,6 +160,7 @@ import {
 import { BoardSearchAddPicker, type BoardPickerOption } from "./BoardSearchAddPicker";
 import { BoardCardStepFailure } from "./BoardCardStepFailure";
 import { BoardCardWorktreeKept } from "./BoardCardWorktreeKept";
+import { BoardCardEliminatingMark } from "./BoardCardEliminatingMark";
 import { BoardCardStepPaused } from "./BoardCardStepPaused";
 import { type BoardConflictFixInfo } from "./boardConflictFix";
 import {
@@ -3123,6 +3124,9 @@ export function BoardCardDetailPanel(props: BoardCardDetailPanelProps) {
           <span className="shrink-0 text-board-11-5 font-medium text-muted-foreground">
             {card.key}
           </span>
+          {card.suspension?.kind === "eliminating" ? (
+            <BoardCardEliminatingMark cardId={card.id} />
+          ) : null}
           {props.parentCard != null ? (
             // "Part of <parent>": the chip is the child's door
             // back into the sub-board it lives on, with this sheet still open.

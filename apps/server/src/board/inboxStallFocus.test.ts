@@ -347,6 +347,35 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("operator inbox C
       }),
     );
 
+    it.effect(
+      "is refused while the card is being eliminated, and survives an undone Eliminate",
+      () =>
+        Effect.gen(function* () {
+          const focused = yield* run(boardWith(makeStep()), setFocus("board.card.set-focus"));
+          const key = cardOf(focused.model).key;
+          const eliminating = yield* run(focused.model, {
+            type: "board.card.eliminate",
+            commandId: nextId("eliminate"),
+            cardId: BoardCardId.make("card-1"),
+            confirmCardKey: key,
+            createdAt: LATER,
+          });
+          expect(cardOf(eliminating.model).focusedAt).toBe(LATER);
+          const cleared = yield* run(eliminating.model, setFocus("board.card.clear-focus"));
+          const refused = yield* Effect.flip(run(cleared.model, setFocus("board.card.set-focus")));
+          assert.strictEqual(refused._tag, "BoardCommandInvariantError");
+          assert.include(String(refused), "Being eliminated, undo first.");
+          const undone = yield* run(eliminating.model, {
+            type: "board.card.uneliminate",
+            commandId: nextId("uneliminate"),
+            cardId: BoardCardId.make("card-1"),
+            createdAt: LATEST,
+          });
+          expect(cardOf(undone.model).suspension).toBeUndefined();
+          expect(cardOf(undone.model).focusedAt).toBe(LATER);
+        }),
+    );
+
     it.effect("ends on its own when the card reaches Done", () =>
       Effect.gen(function* () {
         const moved = yield* run(

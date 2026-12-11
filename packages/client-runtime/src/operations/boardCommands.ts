@@ -58,6 +58,9 @@ export type LinkBoardCardThreadInput = CommandInput<"board.card.link-thread">;
 export type UnlinkBoardCardThreadInput = CommandInput<"board.card.unlink-thread">;
 export type ArchiveBoardCardInput = CommandInput<"board.card.archive">;
 export type UnarchiveBoardCardInput = CommandInput<"board.card.unarchive">;
+// T3o: Eliminate and its Undo (T3O-159).
+export type EliminateBoardCardInput = CommandInput<"board.card.eliminate">;
+export type UneliminateBoardCardInput = CommandInput<"board.card.uneliminate">;
 export type DeleteBoardCardInput = CommandInput<"board.card.delete">;
 export type CreateBoardLabelInput = CommandInput<"board.label.create">;
 export type UpdateBoardLabelInput = CommandInput<"board.label.update">;
@@ -436,6 +439,33 @@ export const unarchiveBoardCard: (input: UnarchiveBoardCardInput) => CommandEffe
   return yield* dispatch({
     ...input,
     type: "board.card.unarchive",
+    commandId: metadata.commandId,
+    createdAt: metadata.createdAt,
+  });
+});
+
+/** T3o: Eliminate a card: an undo window, then archive, close its PR and remove its worktree
+    (T3O-159). */
+export const eliminateBoardCard: (input: EliminateBoardCardInput) => CommandEffect = Effect.fn(
+  "BoardCommands.eliminateBoardCard",
+)(function* (input) {
+  const metadata = yield* commandMetadata(input);
+  return yield* dispatch({
+    ...input,
+    type: "board.card.eliminate",
+    commandId: metadata.commandId,
+    createdAt: metadata.createdAt,
+  });
+});
+
+/** T3o: Undo an Eliminate inside its window (T3O-159). */
+export const uneliminateBoardCard: (input: UneliminateBoardCardInput) => CommandEffect = Effect.fn(
+  "BoardCommands.uneliminateBoardCard",
+)(function* (input) {
+  const metadata = yield* commandMetadata(input);
+  return yield* dispatch({
+    ...input,
+    type: "board.card.uneliminate",
     commandId: metadata.commandId,
     createdAt: metadata.createdAt,
   });

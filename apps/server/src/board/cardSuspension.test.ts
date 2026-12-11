@@ -1,0 +1,486 @@
+/**
+ * T3o: card suspension and Eliminate in the decider (T3O-159). One suspension lifecycle: it is
+ * recorded once, held through the undo window, and ended by its own command, a stage change, an
+ * archive or a person's turn, never by the board's own resumes.
+ */
+import {
+  BOARD_SEED_STAGES,
+  BoardCardId,
+  BoardStageId,
+  CommandId,
+  ProjectId,
+  ProviderInstanceId,
+  ThreadId,
+  boardCardStepState,
+  type BoardCard,
+  type BoardCardStepState,
+  type BoardEvent,
+  type BoardState,
+} from "@t3tools/contracts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Layer from "effect/Layer";
+import { assert, describe, expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+
+import { boardDecidedEvents, type BoardCommand } from "./decider.ts";
+import { decideBoardCommandOnModel } from "./decisionContext.testkit.ts";
+import { projectBoardEvent, type BoardReadModel } from "./projector.ts";
+
+const NOW = "2026-01-01T00:00:00.000Z";
+const IN_WINDOW = "2026-01-01T00:00:05.000Z";
+const AFTER_WINDOW = "2026-01-01T00:00:09.000Z";
+const projectId = ProjectId.make("project-1");
+
+function makeCard(
+  overrides: Omit<Partial<BoardCard>, "id" | "stage"> & {
+    readonly id: string;
+    readonly stage?: string;
+  },
+): BoardCard {
+  const { id, stage, ...rest } = overrides;
+  return {
+    key: "T3-1",
+    cardNumber: 1,
+    projectId,
+    labels: [],
+    orderKey: "m",
+    title: "Card",
+    briefRef: null,
+    dependsOn: [],
+    parentCardId: null,
+    sourcePlanId: null,
+    group: null,
+    threadLinks: [],
+    attachments: [],
+    externalRef: null,
+    humanInLoop: null,
+    reviewOverrides: null,
+    modelOverrides: null,
+    splitRationale: null,
+    baseBranch: null,
+    scheduledStartAt: null,
+    autoPlanSetting: null,
+    autoSignOffSetting: null,
+    autoBuildSetting: null,
+    autoMergeSetting: null,
+    autoMergeHold: null,
+    mergeStrategy: null,
+    priority: "normal",
+    pinnedWorkerId: null,
+    placedWorkerId: null,
+    workerMove: null,
+    placementOrphaned: null,
+    ci: null,
+    ciLastOutcome: null,
+    ciRoundTrips: 0,
+    resources: null,
+    worktree: {
+      branch: "board/t3-1",
+      baseRefName: "main",
+      path: "/wt/t3-1",
+      status: "ready",
+      attempts: 1,
+      lastError: null,
+      reclaimBlockedReason: null,
+    },
+    pullRequest: null,
+    pullRequestHistory: [],
+    pullRequestFloor: null,
+    blocked: false,
+    archivedAt: null,
+    createdAt: NOW,
+    updatedAt: NOW,
+    ...rest,
+    stage: BoardStageId.make(stage ?? "building"),
+    id: BoardCardId.make(id),
+  };
+}
+
+const step = (
+  status: BoardCardStepState["status"],
+  overrides: Partial<BoardCardStepState> = {},
+): BoardCardStepState => ({
+  cardId: BoardCardId.make("card-1"),
+  stepId: "building",
+  stepLabel: "Build",
+  stageLabel: "Building",
+  attempt: 1,
+  stallCount: 0,
+  stageEntryRecoveries: 0,
+  humanTurnAt: null,
+  awaitingReason: "question",
+  stalledReason: "gave-up",
+  retryAt: null,
+  lastNudgeAt: null,
+  prompt: "do it",
+  providerInstanceId: ProviderInstanceId.make("codex"),
+  model: "gpt-5.4",
+  mode: "build",
+  runtimeMode: "auto",
+  humanInLoop: false,
+  maxAttempts: 3,
+  timeoutMs: 1000,
+  baseTipAtRoundStart: null,
+  lastError: null,
+  threadId: ThreadId.make("thread-1"),
+  status,
+  slotHeld: status === "running",
+  forceStart: false,
+  queuedBy: null,
+  queuedDetail: null,
+  startedAt: NOW,
+  updatedAt: NOW,
+  ...overrides,
+});
+
+const board = (input: {
+  readonly cards?: ReadonlyArray<BoardCard>;
+  readonly step?: BoardCardStepState;
+}): BoardReadModel => ({
+  board: {
+    cards: input.cards ?? [makeCard({ id: "card-1" })],
+    stages: BOARD_SEED_STAGES,
+    stepStates: input.step === undefined ? [] : [input.step],
+    nextCardNumberByProject: {},
+  } satisfies BoardState,
+});
+
+let sequence = 0;
+/** Decides `command` and folds its events, as the engine would. */
+const run = (model: BoardReadModel, command: BoardCommand) =>
+  Effect.gen(function* () {
+    const decided = boardDecidedEvents(
+      yield* decideBoardCommandOnModel({
+        command,
+        readModel: { ...model, projects: [], threads: [] },
+      }),
+    );
+    let next = model;
+    for (const event of decided) {
+      sequence += 1;
+      next = yield* projectBoardEvent(next, { ...event, sequence } as BoardEvent);
+    }
+    return { model: next, events: decided };
+  });
+
+const refused = (model: BoardReadModel, command: BoardCommand) =>
+  Effect.flip(run(model, command)).pipe(Effect.map((error) => String(error)));
+
+const command = <T extends BoardCommand["type"]>(
+  type: T,
+  fields: Omit<Extract<BoardCommand, { type: T }>, "type" | "commandId" | "createdAt"> & {
+    readonly createdAt?: string;
+  },
+): BoardCommand =>
+  ({
+    type,
+    commandId: CommandId.make(`cmd-${type}-${String((sequence += 1))}`),
+    createdAt: NOW,
+    ...fields,
+  }) as unknown as BoardCommand;
+
+const cardId = BoardCardId.make("card-1");
+const eliminate = (createdAt = NOW) =>
+  command("board.card.eliminate", { cardId, confirmCardKey: "T3-1", createdAt });
+const uneliminate = (createdAt = IN_WINDOW) =>
+  command("board.card.uneliminate", { cardId, createdAt });
+const commit = (createdAt = AFTER_WINDOW) =>
+  command("board.card.archive", { cardId, eliminate: true, createdAt });
+
+const cardOf = (model: BoardReadModel) =>
+  model.board?.cards.find((candidate) => candidate.id === cardId) as BoardCard;
+const stepOf = (model: BoardReadModel) => boardCardStepState(model.board!, cardId);
+
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("card suspension", (it) => {
+  describe("eliminate", () => {
+    it.effect("suspends the card for at least eight seconds, recording the start", () =>
+      Effect.gen(function* () {
+        const { model, events } = yield* run(board({ step: step("running") }), eliminate());
+        expect(cardOf(model).suspension).toEqual({
+          kind: "eliminating",
+          at: NOW,
+          commitAt: "2026-01-01T00:00:08.000Z",
+          resumeStep: true,
+        });
+        const [updated] = events;
+        assert.strictEqual(updated?.type, "board.card-updated");
+        if (updated?.type === "board.card-updated") {
+          expect(updated.payload.suspensionChange).toEqual({
+            kind: "eliminating",
+            change: "started",
+          });
+        }
+        // The supervisor pauses the step; the decider leaves the row alone.
+        assert.strictEqual(stepOf(model)?.status, "running");
+      }),
+    );
+
+    it.effect("marks a step to resume only when the suspension pauses it", () =>
+      Effect.gen(function* () {
+        const cases = [
+          [step("running"), true],
+          [step("stalled", { stalledReason: "waiting-retry" }), true],
+          [step("stalled", { stalledReason: "usage-limit" }), true],
+          [step("stalled", { stalledReason: "gave-up" }), false],
+          // Its question would become a bare "continue" if it were paused.
+          [step("awaiting-input"), false],
+          // Held by the schedule skip instead, and admissible again after the lift.
+          [step("queued", { slotHeld: false }), false],
+          [undefined, false],
+        ] as const;
+        for (const [state, resumeStep] of cases) {
+          const { model } = yield* run(board(state ? { step: state } : {}), eliminate());
+          assert.strictEqual(cardOf(model).suspension?.resumeStep, resumeStep, state?.status);
+        }
+      }),
+    );
+
+    it.effect("is refused on a wrong key, a group, a split parent and a card already going", () =>
+      Effect.gen(function* () {
+        expect(
+          yield* refused(
+            board({}),
+            command("board.card.eliminate", { cardId, confirmCardKey: "X" }),
+          ),
+        ).toContain("does not match");
+        const group = makeCard({ id: "card-1", group: { target: "own" } as BoardCard["group"] });
+        expect(yield* refused(board({ cards: [group] }), eliminate())).toContain("group");
+        const parent = makeCard({ id: "card-1" });
+        const child = makeCard({ id: "card-2", key: "T3-2", parentCardId: cardId });
+        expect(yield* refused(board({ cards: [parent, child] }), eliminate())).toContain("group");
+        const { model } = yield* run(board({}), eliminate());
+        expect(yield* refused(model, eliminate(IN_WINDOW))).toContain("already being eliminated");
+      }),
+    );
+
+    it.effect("refuses gate approvals while eliminating", () =>
+      Effect.gen(function* () {
+        const planning = makeCard({ id: "card-1", stage: "planning" });
+        const { model } = yield* run(board({ cards: [planning] }), eliminate());
+        expect(
+          yield* refused(model, command("board.plans.approve", { cardId, createdAt: IN_WINDOW })),
+        ).toContain("Being eliminated, undo first");
+        expect(
+          yield* refused(
+            model,
+            command("board.split.approve-after-review", { cardId, createdAt: IN_WINDOW }),
+          ),
+        ).toContain("Being eliminated, undo first");
+      }),
+    );
+  });
+
+  describe("uneliminate", () => {
+    it.effect("lifts the suspension and requeues the step it paused, on the same thread", () =>
+      Effect.gen(function* () {
+        const started = yield* run(board({ step: step("running") }), eliminate());
+        // What the supervisor does when it sees the start.
+        const paused = yield* run(
+          started.model,
+          command("board.card.pause-step", { cardId, stepId: "building" }),
+        );
+        assert.strictEqual(stepOf(paused.model)?.status, "paused");
+        const { model, events } = yield* run(paused.model, uneliminate());
+        expect(events.map((event) => event.type)).toEqual([
+          "board.card-updated",
+          "board.card-step-recovered",
+        ]);
+        assert.isUndefined(cardOf(model).suspension);
+        const requeued = stepOf(model);
+        assert.strictEqual(requeued?.status, "queued");
+        assert.strictEqual(requeued?.threadId, "thread-1");
+        assert.isFalse(requeued?.slotHeld);
+      }),
+    );
+
+    it.effect("leaves a step it never paused as it was", () =>
+      Effect.gen(function* () {
+        const asked = yield* run(board({ step: step("awaiting-input") }), eliminate());
+        const undone = yield* run(asked.model, uneliminate());
+        expect(undone.events.map((event) => event.type)).toEqual(["board.card-updated"]);
+        assert.strictEqual(stepOf(undone.model)?.status, "awaiting-input");
+      }),
+    );
+
+    it.effect("is refused once committed, and when nothing is being eliminated", () =>
+      Effect.gen(function* () {
+        expect(yield* refused(board({}), uneliminate())).toContain("not being eliminated");
+        const started = yield* run(board({}), eliminate());
+        const committed = yield* run(started.model, commit());
+        expect(yield* refused(committed.model, uneliminate("2026-01-01T00:00:10.000Z"))).toContain(
+          "Too late to undo: restore it from the archive",
+        );
+      }),
+    );
+  });
+
+  describe("commit", () => {
+    it.effect("archives with the eliminate flag and marks the worktree for removal", () =>
+      Effect.gen(function* () {
+        const started = yield* run(board({}), eliminate());
+        const { model, events } = yield* run(started.model, commit());
+        const archived = events.find((event) => event.type === "board.card-archived");
+        assert.isDefined(archived);
+        if (archived?.type === "board.card-archived") {
+          assert.strictEqual(archived.payload.eliminate, true);
+        }
+        const card = cardOf(model);
+        assert.strictEqual(card.archivedAt, AFTER_WINDOW);
+        assert.isUndefined(card.suspension);
+        assert.strictEqual(card.worktree?.removal, "eliminate");
+        // The branch stays: nothing marks it for discard.
+        assert.isUndefined(card.worktree?.discardPending);
+      }),
+    );
+
+    it.effect("is refused inside the window and after an Undo", () =>
+      Effect.gen(function* () {
+        const started = yield* run(board({}), eliminate());
+        expect(yield* refused(started.model, commit(IN_WINDOW))).toContain(
+          "not due to be eliminated",
+        );
+        const undone = yield* run(started.model, uneliminate());
+        expect(yield* refused(undone.model, commit())).toContain("not due to be eliminated");
+        // An ordinary archive is never mistaken for one.
+        expect(yield* refused(board({}), commit())).toContain("not due to be eliminated");
+      }),
+    );
+
+    it.effect("commits after a restart, from the persisted suspension alone", () =>
+      Effect.gen(function* () {
+        const started = yield* run(board({}), eliminate());
+        // A fresh read model built from the card row, as rehydration builds it.
+        const rehydrated = board({ cards: [cardOf(started.model)] });
+        const { model } = yield* run(rehydrated, commit("2026-01-01T00:05:00.000Z"));
+        assert.strictEqual(cardOf(model).worktree?.removal, "eliminate");
+      }),
+    );
+
+    it.effect("keeps snoozes through the window and drops them at the commit", () =>
+      Effect.gen(function* () {
+        const key = "card:card-1:stalled:building";
+        const snoozed = yield* run(
+          board({ step: step("stalled") }),
+          command("board.inbox.snooze", { itemKey: key, until: "2026-01-02T00:00:00.000Z" }),
+        );
+        const started = yield* run(snoozed.model, eliminate());
+        expect(started.model.board?.inbox?.snoozes.map((entry) => entry.itemKey)).toEqual([key]);
+        const undone = yield* run(started.model, uneliminate());
+        expect(undone.model.board?.inbox?.snoozes).toHaveLength(1);
+        const again = yield* run(undone.model, eliminate("2026-01-01T00:00:06.000Z"));
+        const committed = yield* run(again.model, commit("2026-01-01T00:00:15.000Z"));
+        assert.isUndefined(committed.model.board?.inbox);
+      }),
+    );
+
+    it.effect("unarchive drops the removal marker, so the setting decides again", () =>
+      Effect.gen(function* () {
+        const started = yield* run(board({}), eliminate());
+        const committed = yield* run(started.model, commit());
+        const { model } = yield* run(
+          committed.model,
+          command("board.card.unarchive", { cardId, createdAt: "2026-01-01T00:01:00.000Z" }),
+        );
+        const card = cardOf(model);
+        assert.isNull(card.archivedAt);
+        assert.isUndefined(card.worktree?.removal);
+        assert.isUndefined(card.suspension);
+      }),
+    );
+  });
+
+  describe("ending a suspension", () => {
+    it.effect("a person's turn or answer lifts it with the resume; the board's own does not", () =>
+      Effect.gen(function* () {
+        const asked = yield* run(board({ step: step("awaiting-input") }), eliminate());
+        // Board-answered input, a limit resume, a policy delivery: none of them lift it.
+        expect(
+          yield* refused(
+            asked.model,
+            command("board.card.resume-step", { cardId, stepId: "building", createdAt: IN_WINDOW }),
+          ),
+        ).toContain("suspended");
+        const { model, events } = yield* run(
+          asked.model,
+          command("board.card.resume-step", {
+            cardId,
+            stepId: "building",
+            byHuman: true,
+            createdAt: IN_WINDOW,
+          }),
+        );
+        expect(events.map((event) => event.type)).toEqual([
+          "board.card-updated",
+          "board.card-step-recovered",
+        ]);
+        const [updated] = events;
+        if (updated?.type === "board.card-updated") {
+          expect(updated.payload.suspensionChange?.change).toBe("human-turn");
+        }
+        assert.isUndefined(cardOf(model).suspension);
+        assert.strictEqual(stepOf(model)?.status, "running");
+      }),
+    );
+
+    it.effect("a person's turn into the paused step lifts it too", () =>
+      Effect.gen(function* () {
+        const started = yield* run(board({ step: step("running") }), eliminate());
+        const paused = yield* run(
+          started.model,
+          command("board.card.pause-step", { cardId, stepId: "building" }),
+        );
+        const { model } = yield* run(
+          paused.model,
+          command("board.card.resume-step", {
+            cardId,
+            stepId: "building",
+            byHuman: true,
+            createdAt: IN_WINDOW,
+          }),
+        );
+        assert.isUndefined(cardOf(model).suspension);
+        assert.strictEqual(stepOf(model)?.status, "running");
+      }),
+    );
+
+    it.effect("every stage-changing path clears it", () =>
+      Effect.gen(function* () {
+        const paths: ReadonlyArray<readonly [string, BoardCommand]> = [
+          ["move", command("board.card.move", { cardId, toStage: BoardStageId.make("review") })],
+          [
+            "pipeline-move",
+            command("board.card.pipeline-move", { cardId, toStage: BoardStageId.make("review") }),
+          ],
+          ["cancel-work", command("board.card.cancel-work", { cardId, confirmCardKey: "T3-1" })],
+        ];
+        for (const [label, path] of paths) {
+          const started = yield* run(board({}), eliminate());
+          const { model, events } = yield* run(started.model, {
+            ...path,
+            createdAt: IN_WINDOW,
+          } as BoardCommand);
+          assert.isUndefined(cardOf(model).suspension, label);
+          const marked = events.find(
+            (event) =>
+              (event.type === "board.card-moved" || event.type === "board.card-updated") &&
+              event.payload.suspensionChange !== undefined,
+          );
+          assert.isDefined(marked, `${label} records the clearing`);
+        }
+      }),
+    );
+
+    it.effect("an ordinary archive clears it", () =>
+      Effect.gen(function* () {
+        const started = yield* run(board({}), eliminate());
+        const { model } = yield* run(
+          started.model,
+          command("board.card.archive", { cardId, createdAt: IN_WINDOW }),
+        );
+        assert.isUndefined(cardOf(model).suspension);
+        assert.isUndefined(cardOf(model).worktree?.removal);
+      }),
+    );
+  });
+});

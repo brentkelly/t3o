@@ -1,5 +1,5 @@
 /**
- * T3o: the inbox wait log (T3O-161), `board_inbox_item_log` (migration 089). One row per
+ * T3o: the inbox wait log (T3O-161), `board_inbox_item_log` (migration 090). One row per
  * blocking card item, opened when the item appears and closed when it goes, so the inbox can say
  * how long the operator's requests wait. Telemetry nothing branches on: the supervisor's tick
  * writes it directly rather than through a board event (D8).

@@ -56,6 +56,19 @@ read: only opening the thread or **Acknowledge** clears an Info item.
   box. A stalled step with no live agent goes back in the queue instead. If the same stall is
   still listed after your nudge, the item says so. **Restart step** starts the stage again on a
   new thread.
+- **Eliminate** (cards only) is for a card you no longer want: it archives the card, stops its
+  agents, closes its pull request and deletes its worktree. The first press says what it will do,
+  including the card's other open items and any cards that will stop waiting on it; a second press
+  confirms. The branch is kept, so the work can still be found. Uncommitted changes are saved to a
+  recovery ref before the worktree goes; if they can't all be saved, the worktree is kept and the
+  card says why. A group, or a card already split into cards, can't be eliminated.
+
+Eliminate waits at least 8 seconds before it does anything, and up to about 40: the toast's undo
+lasts 8 seconds, and the card's **Eliminating…** mark stays until the board next checks, within the
+following half minute. Until then its agents are paused, and the toast's undo or that mark brings it
+back as it was. Moving the card,
+or typing into its thread, also calls it off. After that it is an archived card: restore it from
+the archive (its worktree is not recreated until it needs one).
 
 Snooze, acknowledge and archive can be undone for a few seconds with the toast's undo or
 <kbd>Ctrl</kbd>+<kbd>Z</kbd> (<kbd>⌘</kbd>+<kbd>Z</kbd> on a Mac). An answer cannot be undone: the
@@ -87,7 +100,7 @@ wait and the total.
 | <kbd>Enter</kbd>                        | Open the card or thread                            |
 | <kbd>Alt</kbd>+<kbd>A</kbd>             | Answer with the recommended option, or acknowledge |
 | <kbd>Alt</kbd>+<kbd>S</kbd>             | Snooze                                             |
-| <kbd>Alt</kbd>+<kbd>E</kbd>, twice      | Archive a plain thread                             |
+| <kbd>Alt</kbd>+<kbd>E</kbd>, twice      | Archive a plain thread, or eliminate a card        |
 | <kbd>R</kbd>                            | Write a reply                                      |
 | <kbd>Tab</kbd>                          | Switch between Needs you, Working and Snoozed      |
 | <kbd>Esc</kbd>                          | Back to the list from an item on a phone           |

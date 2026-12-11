@@ -620,6 +620,7 @@ function useBoardPageModel({
       inDoneStage: doneStageId !== null && card.stage === doneStageId,
       worktreeAtDone,
       cancelledWork: boardCardWorktreeIsCancelledWork(card),
+      keptReason: card.worktreeKeptReason,
     })
       ? boardCardWorktreeKeptReason(card.worktreeKeptReason)
       : null;

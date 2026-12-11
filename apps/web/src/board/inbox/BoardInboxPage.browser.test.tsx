@@ -64,12 +64,20 @@ const view = (items: BoardInboxView["ranked"]): BoardInboxView => ({
   clock: { needsYou: items, snoozed: [], returnCounts: new Map(), nextBoundary: null },
 });
 
-const state = vi.hoisted(() => ({ view: null as BoardInboxView | null }));
+const state = vi.hoisted(() => ({
+  view: null as BoardInboxView | null,
+  /** The real actions hook, for the tests that follow an action into its undo. */
+  realActions: false,
+}));
+const commands = vi.hoisted(() => ({
+  calls: [] as Array<{ readonly label: string; readonly input: unknown }>,
+}));
 const actions = vi.hoisted(() => ({
   snooze: vi.fn(),
   unsnooze: vi.fn(),
   acknowledge: vi.fn(),
   eliminateThread: vi.fn(),
+  eliminateCard: vi.fn(),
   retry: vi.fn(),
   merge: vi.fn(),
   approveSplit: vi.fn(),
@@ -80,10 +88,23 @@ const actions = vi.hoisted(() => ({
 }));
 
 vi.mock("./useBoardInbox", () => ({ useBoardInbox: () => state.view }));
-vi.mock("./useBoardInboxActions", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./useBoardInboxActions")>()),
-  useBoardInboxActions: () => actions,
+vi.mock("./useBoardInboxActions", async (importOriginal) => {
+  const original = await importOriginal<typeof import("./useBoardInboxActions")>();
+  return {
+    ...original,
+    useBoardInboxActions: (environmentId: EnvironmentId) =>
+      state.realActions ? original.useBoardInboxActions(environmentId) : actions,
+  };
+});
+vi.mock(import("../../state/use-atom-command"), () => ({
+  useAtomCommand: ((command: { readonly label: string }) => async (value: { input: unknown }) => {
+    commands.calls.push({ label: command.label, input: value.input });
+    return { _tag: "Success", value: undefined };
+  }) as never,
 }));
+
+const UNELIMINATE = "environment-data:commands:board:uneliminate-card";
+const uneliminateCalls = () => commands.calls.filter((call) => call.label === UNELIMINATE);
 vi.mock("../useBoardEnvironmentId", () => ({
   useBoardEnvironment: () => ({ kind: "ready", environmentId: ENVIRONMENT }),
   useBoardSettings: (select: (settings: typeof DEFAULT_SERVER_SETTINGS) => unknown) =>
@@ -91,6 +112,7 @@ vi.mock("../useBoardEnvironmentId", () => ({
 }));
 
 const { default: BoardInboxPage } = await import("./BoardInboxPage");
+const { BoardCardEliminatingMark } = await import("../BoardCardEliminatingMark");
 
 describe("BoardInboxPage", () => {
   it("lists the items, snoozes the selected one, and undoes the snooze", async () => {
@@ -140,6 +162,72 @@ describe("BoardInboxPage", () => {
     await expect.element(confirm).toBeVisible();
     await confirm.click();
     expect(actions.eliminateThread).toHaveBeenCalledWith(threadItem);
+  });
+
+  it("eliminates a card on a second Alt+E, after saying what it deletes and keeps", async () => {
+    vi.clearAllMocks();
+    await page.viewport(1280, 800);
+    const question = {
+      ...cardItem,
+      key: "card:card-1:question:planning",
+      type: "question" as const,
+    };
+    state.view = view([cardItem, question]);
+    actions.eliminateCard.mockResolvedValue(true);
+    await using screen = await render(<BoardInboxPage />, { router: "/inbox" });
+
+    await expect.element(screen.getByRole("button", { name: /^Eliminate/ })).toBeVisible();
+    const altE = () =>
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "e", code: "KeyE", altKey: true, bubbles: true }),
+      );
+    altE();
+    await expect
+      .element(screen.getByText(/Archives T3-7, stops its agents and deletes its worktree/))
+      .toBeVisible();
+    await expect.element(screen.getByText(/The branch is kept/)).toBeVisible();
+    await expect
+      .element(screen.getByText("Also clears its other open items: Question."))
+      .toBeVisible();
+    expect(actions.eliminateCard).not.toHaveBeenCalled();
+    altE();
+    await vi.waitFor(() => expect(actions.eliminateCard).toHaveBeenCalledWith(cardItem));
+    expect(actions.eliminateThread).not.toHaveBeenCalled();
+  });
+
+  it("the eliminate toast's Undo calls uneliminate", async () => {
+    vi.clearAllMocks();
+    commands.calls.length = 0;
+    state.realActions = true;
+    try {
+      await page.viewport(1280, 800);
+      state.view = view([cardItem]);
+      await using screen = await render(<BoardInboxPage />, { router: "/inbox" });
+
+      await screen.getByRole("button", { name: /^Eliminate/ }).click();
+      await screen.getByRole("button", { name: /Press again to eliminate/ }).click();
+      await expect.element(screen.getByText("Eliminating T3-7")).toBeVisible();
+      expect(uneliminateCalls()).toEqual([]);
+      await screen.getByRole("button", { name: /undo/i }).click();
+      await vi.waitFor(() =>
+        expect(uneliminateCalls()).toEqual([
+          { label: UNELIMINATE, input: { cardId: cardItem.cardId } },
+        ]),
+      );
+    } finally {
+      state.realActions = false;
+    }
+  });
+
+  it("the card's Eliminating mark is an undo", async () => {
+    commands.calls.length = 0;
+    await page.viewport(390, 800);
+    await using screen = await render(<BoardCardEliminatingMark cardId={cardItem.cardId} />);
+
+    await screen.getByRole("button", { name: /Eliminating/ }).click();
+    expect(uneliminateCalls()).toEqual([
+      { label: UNELIMINATE, input: { cardId: cardItem.cardId } },
+    ]);
   });
 
   it("answers with the pane's own primary action on Alt+A: a plan's sign-off", async () => {

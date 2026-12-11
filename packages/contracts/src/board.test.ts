@@ -207,6 +207,8 @@ const fullyPopulatedShell = {
   autoMergeSetting: true,
   autoPlanPending: true,
   splitApproved: true,
+  // T3o: within A2's allowance (T3O-159).
+  suspension: "eliminating",
   // Populated for the same reason: the budget is measured
   // against a card whose merge is held, not only against the absent-key case
   // every healthy card sends.
@@ -3568,6 +3570,98 @@ describe("automation (T3O-38)", () => {
         autoBuildSetting: true,
       });
       expect(due({ card, step: step(card), plans: 1 })).toBe("sign-off");
+    });
+
+    it("a suspended card holds every gate but merged-done (T3O-159)", () => {
+      const suspension = {
+        kind: "eliminating" as const,
+        at: NOW,
+        commitAt: NOW,
+        resumeStep: false,
+      };
+      const asked: Partial<BoardCardStepState> = {
+        status: "awaiting-input",
+        awaitingReason: "question",
+        threadId: ThreadId.make("thread-asked"),
+      };
+      const approved = planning({
+        pendingSplitApproval: {
+          autoBuild: false,
+          mergeTarget: "own",
+          fingerprint: "fp",
+          approvedAt: NOW,
+        },
+      });
+      const reviewed = planning({
+        autoSignOffSetting: true,
+        planReview: { enabled: true, rounds: 1, unattended: false },
+      });
+      const cases: ReadonlyArray<readonly [string, Parameters<typeof due>[0]]> = [
+        ["plan", { card: planning({ autoPlanSetting: true }) }],
+        [
+          "answer",
+          {
+            card: planning({ autoPlanSetting: true }),
+            step: step(planning({ autoPlanSetting: true }), asked),
+          },
+        ],
+        ["review-start", { card: reviewed, step: step(reviewed), plans: 1 }],
+        [
+          "sign-off",
+          {
+            card: planning({ autoSignOffSetting: true }),
+            step: step(planning()),
+            plans: 1,
+          },
+        ],
+        [
+          "split-sign-off",
+          {
+            card: planning({ autoSignOffSetting: true }),
+            step: step(planning()),
+            plans: 2,
+          },
+        ],
+        ["split", { card: approved, step: step(approved), plans: 2 }],
+        ["build", { card: armed() }],
+        [
+          "merge",
+          {
+            card: waiting({
+              stage: BOARD_SEED_STAGE_IDS.merge,
+              autoMergeSetting: true,
+              pullRequest: {
+                number: 7,
+                url: "https://example.test/pull/7",
+                state: "open",
+                title: null,
+                headBranch: "board/card",
+                baseRef: "main",
+                checkedAt: NOW,
+              },
+            }),
+          },
+        ],
+      ];
+      for (const [gate, input] of cases) {
+        expect(due(input)).toBe(gate);
+        expect(due({ ...input, card: { ...input.card, suspension } })).toBe(null);
+      }
+      // A pull request merged outside the board still moves the card to Done.
+      const merged = waiting({
+        stage: BOARD_SEED_STAGE_IDS.merge,
+        suspension,
+        pullRequest: {
+          number: 7,
+          url: "https://example.test/pull/7",
+          state: "merged",
+          title: null,
+          headBranch: "board/card",
+          baseRef: "main",
+          checkedAt: NOW,
+        },
+      });
+      expect(due({ card: merged })).toBe("merged-done");
     });
   });
 

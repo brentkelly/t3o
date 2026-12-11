@@ -36,6 +36,17 @@ describe("boardCardWorktreeKept", () => {
     expect(kept({ worktreeAtDone: "keep", cancelledWork: true, inDoneStage: false })).toBe(false);
   });
 
+  it("flags a refused removal under keep, as an Eliminate's is (T3O-159)", () => {
+    const reason = "Uncommitted changes could not be saved";
+    expect(
+      kept({ worktreeAtDone: "keep", archived: true, inDoneStage: false, keptReason: reason }),
+    ).toBe(true);
+    expect(kept({ worktreeAtDone: "keep", archived: true, keptReason: null })).toBe(false);
+    // Nothing on disk, or a card still being worked, is never flagged.
+    expect(kept({ worktreeAtDone: "keep", worktreeReady: false, keptReason: reason })).toBe(false);
+    expect(kept({ worktreeAtDone: "keep", inDoneStage: false, keptReason: reason })).toBe(false);
+  });
+
   it("flags a finished card under remove-if-clean, the refusal case", () => {
     expect(kept({ worktreeAtDone: "remove-if-clean" })).toBe(true);
   });

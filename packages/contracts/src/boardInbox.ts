@@ -359,8 +359,7 @@ export interface BoardCardInboxContext {
   readonly stallSilence?: BoardCardStallSilence | null | undefined;
 }
 
-/** The card shell plus the fields later cards add (A2's `suspension`). */
-export type BoardInboxCardInput = BoardCardShell & { readonly suspension?: unknown };
+export type BoardInboxCardInput = BoardCardShell;
 
 /**
  * The card's single inbox item, or null. Precedence lives here alone:

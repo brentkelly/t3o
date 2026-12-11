@@ -5,7 +5,9 @@
  */
 import { derivePendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import {
+  BoardCardId,
   boardInboxRecommendedOption,
+  liveBoardCardDependents,
   type BoardInboxCardItem,
   type BoardInboxItem,
   type EnvironmentId,
@@ -13,11 +15,13 @@ import {
   type ProjectId,
   type ThreadId,
 } from "@t3tools/contracts";
+import { useAtomValue } from "@effect/atom-react";
 import * as Option from "effect/Option";
 import { ArrowUpRightIcon, BotIcon } from "lucide-react";
 import { useImperativeHandle, useState, type ReactNode, type Ref } from "react";
 
 import { cn } from "../../lib/utils";
+import { boardEnvironment } from "../../state/board";
 import { useThreadShell } from "../../state/entities";
 import { BoardHint } from "../BoardHint";
 import { useEnvironmentThread } from "../../state/threads";
@@ -28,6 +32,7 @@ import {
   boardInboxAge,
   boardInboxLastNudgeAt,
   boardInboxNudgeable,
+  boardInboxEliminateCopy,
   boardInboxPrompt,
   boardInboxRetryAction,
   boardInboxWait,
@@ -114,6 +119,41 @@ function TriageButton({
   );
 }
 
+/** The armed Eliminate's confirmation. Only it subscribes to the card's detail, for the
+    dependents the shell does not carry, and only while armed. */
+function EliminateConfirm({
+  item,
+  boardEnvironmentId,
+  otherItems,
+}: {
+  readonly item: BoardInboxCardItem;
+  readonly boardEnvironmentId: EnvironmentId;
+  readonly otherItems: ReadonlyArray<string>;
+}) {
+  const detail = useAtomValue(
+    boardEnvironment.cardDetailValueAtom({
+      environmentId: boardEnvironmentId,
+      cardId: BoardCardId.make(item.cardId),
+    }),
+  );
+  const lines = boardInboxEliminateCopy({
+    cardKey: item.cardKey,
+    prNumber: detail?.card.pullRequest?.state === "open" ? detail.card.pullRequest.number : null,
+    otherItems,
+    dependents: liveBoardCardDependents(detail?.dependents ?? []).map((ref) => ref.key),
+  });
+  return (
+    <div
+      className="w-full rounded-md border border-destructive/40 bg-destructive/4 px-3 py-2 text-board-12-5 text-foreground"
+      role="alert"
+    >
+      {lines.map((line) => (
+        <p key={line}>{line}</p>
+      ))}
+    </div>
+  );
+}
+
 export function BoardInboxItemPane({
   item,
   gone,
@@ -126,6 +166,7 @@ export function BoardInboxItemPane({
   snoozeOpen,
   onSnoozeOpenChange,
   eliminateArmed,
+  eliminateOtherItems,
   onEliminate,
   onOpen,
   onAnswered,
@@ -144,6 +185,8 @@ export function BoardInboxItemPane({
   readonly snoozeOpen: boolean;
   readonly onSnoozeOpenChange: (open: boolean) => void;
   readonly eliminateArmed: boolean;
+  /** The card's other open items, named in its Eliminate confirmation. */
+  readonly eliminateOtherItems: ReadonlyArray<string>;
   readonly onEliminate: () => void;
   readonly onOpen: () => void;
   readonly onAnswered: () => void;
@@ -444,6 +487,13 @@ export function BoardInboxItemPane({
         ) : null}
       </div>
       <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-border bg-background p-3 max-sm:fixed max-sm:inset-x-0 max-sm:bottom-0 max-sm:z-10 max-sm:pb-safe">
+        {card !== null && eliminateArmed && gone === null ? (
+          <EliminateConfirm
+            boardEnvironmentId={boardEnvironmentId}
+            item={card}
+            otherItems={eliminateOtherItems}
+          />
+        ) : null}
         {gateAction !== null && gone === null ? (
           <TriageButton
             disabled={sending}
@@ -516,6 +566,15 @@ export function BoardInboxItemPane({
           <TriageButton
             effect="Archives the thread; it is never deleted"
             label={eliminateArmed ? "Press again to archive" : "Archive"}
+            onClick={onEliminate}
+            shortcut={shortcuts.eliminate}
+            tone="danger"
+          />
+        ) : null}
+        {card !== null && gone === null ? (
+          <TriageButton
+            effect="Archives the card and deletes its worktree; undo for a few seconds after"
+            label={eliminateArmed ? "Press again to eliminate" : "Eliminate"}
             onClick={onEliminate}
             shortcut={shortcuts.eliminate}
             tone="danger"

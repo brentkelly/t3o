@@ -2411,6 +2411,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("board decider", 
       // The Record over BoardCommand["type"] keeps this catalog exhaustive.
       const readyCard = makeCard({ id: "card-ready", stage: "ready" });
       const archivedCard = makeCard({ id: "card-archived", stage: "ready", archivedAt: NOW });
+      const eliminatingCard = makeCard({
+        id: "card-eliminating",
+        stage: "ready",
+        suspension: { kind: "eliminating", at: NOW, commitAt: NOW, resumeStep: false },
+      });
       const linkedCard = makeCard({
         id: "card-linked",
         stage: "ready",
@@ -2616,6 +2621,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("board decider", 
           cards: [
             readyCard,
             archivedCard,
+            eliminatingCard,
             linkedCard,
             buildingCard,
             provisioningCard,
@@ -2823,6 +2829,19 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("board decider", 
           type: "board.card.unarchive",
           commandId: CommandId.make("cmd-unarchive"),
           cardId: BoardCardId.make("card-archived"),
+          createdAt: NOW,
+        },
+        "board.card.eliminate": {
+          type: "board.card.eliminate",
+          commandId: CommandId.make("cmd-eliminate"),
+          cardId: BoardCardId.make("card-ready"),
+          confirmCardKey: "CARD-1",
+          createdAt: NOW,
+        },
+        "board.card.uneliminate": {
+          type: "board.card.uneliminate",
+          commandId: CommandId.make("cmd-uneliminate"),
+          cardId: BoardCardId.make("card-eliminating"),
           createdAt: NOW,
         },
         // Delete removes the card and rewrites the edges pointing at it —

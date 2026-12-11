@@ -56,6 +56,7 @@ import {
   BoardSplitRecommendation,
   BoardPendingSplitApproval,
   BoardCardGateBlock,
+  BoardCardSuspension,
   BoardCardMergeStay,
   BoardCardAutoPlan,
   BoardCardPlanReview,
@@ -204,6 +205,8 @@ const BoardCardDbRow = Schema.Struct({
   // T3o: NULL before migration 089 and on every card not in focus (T3O-161).
   focusedAt: Schema.NullOr(IsoDateTime),
   gateBlock: Schema.NullOr(Schema.fromJsonString(BoardCardGateBlock)),
+  // T3o: NULL before migration 089 and whenever the card is not suspended (T3O-159).
+  suspension: Schema.NullOr(Schema.fromJsonString(BoardCardSuspension)),
   // T3o: NULL before migration 084 and until a merge fix is spent in a stay (T3O-116).
   mergeStay: Schema.NullOr(Schema.fromJsonString(BoardCardMergeStay)),
   autoPlan: Schema.NullOr(Schema.fromJsonString(BoardCardAutoPlan)),
@@ -695,6 +698,8 @@ const BoardCardShellDbRow = Schema.Struct({
   splitApproved: Schema.Int,
   // T3o: the card's last blocked gate attempt (T3O-115), carried as it is stored.
   gateBlock: Schema.NullOr(Schema.fromJsonString(BoardCardGateBlock)),
+  // T3o: NULL before migration 089 and whenever the card is not suspended (T3O-159).
+  suspension: Schema.NullOr(Schema.fromJsonString(BoardCardSuspension)),
   /** T3o: queued in its base's merge queue this stay (T3O-128); the JS twin is
       `boardCardMergeStayCounts(card).queuedAt !== null`. */
   mergeQueued: Schema.Int,
@@ -796,6 +801,7 @@ function boardCardToRow(card: BoardCard): BoardCardDbRow {
     stageEnteredAt: card.stageEnteredAt ?? null,
     focusedAt: card.focusedAt ?? null,
     gateBlock: card.gateBlock ?? null,
+    suspension: card.suspension ?? null,
     mergeStay: card.mergeStay ?? null,
     autoPlan: card.autoPlan ?? null,
     planReview: card.planReview ?? null,
@@ -912,6 +918,7 @@ function rowToBoardCard(
     ...(row.stageEnteredAt === null ? {} : { stageEnteredAt: row.stageEnteredAt }),
     ...(row.focusedAt === null ? {} : { focusedAt: row.focusedAt }),
     ...(row.gateBlock === null ? {} : { gateBlock: row.gateBlock }),
+    ...(row.suspension === null ? {} : { suspension: row.suspension }),
     ...(row.mergeStay === null ? {} : { mergeStay: row.mergeStay }),
     ...(row.autoPlan === null ? {} : { autoPlan: row.autoPlan }),
     ...(row.planReview === null ? {} : { planReview: row.planReview }),
@@ -996,6 +1003,7 @@ function makeBoardCardQueries(sql: SqlClient.SqlClient) {
         stage_entered_at,
         focused_at,
         gate_block,
+        suspension,
         merge_stay,
         auto_plan,
         plan_review,
@@ -1057,6 +1065,7 @@ function makeBoardCardQueries(sql: SqlClient.SqlClient) {
         ${row.stageEnteredAt},
         ${row.focusedAt},
         ${row.gateBlock},
+        ${row.suspension},
         ${row.mergeStay},
         ${row.autoPlan},
         ${row.planReview},
@@ -1118,6 +1127,7 @@ function makeBoardCardQueries(sql: SqlClient.SqlClient) {
         stage_entered_at = excluded.stage_entered_at,
         focused_at = excluded.focused_at,
         gate_block = excluded.gate_block,
+        suspension = excluded.suspension,
         merge_stay = excluded.merge_stay,
         auto_plan = excluded.auto_plan,
         plan_review = excluded.plan_review,
@@ -1189,6 +1199,7 @@ function makeBoardCardQueries(sql: SqlClient.SqlClient) {
         stage_entered_at AS "stageEnteredAt",
         focused_at AS "focusedAt",
         gate_block AS "gateBlock",
+        suspension AS "suspension",
         merge_stay AS "mergeStay",
         auto_plan AS "autoPlan",
         plan_review AS "planReview",
@@ -1331,6 +1342,7 @@ function makeBoardCardQueries(sql: SqlClient.SqlClient) {
         END AS "autoPlanPending",
         CASE WHEN pending_split_approval IS NOT NULL THEN 1 ELSE 0 END AS "splitApproved",
         gate_block AS "gateBlock",
+        suspension AS "suspension",
         -- T3o: the SECOND producer of mergeQueued (T3O-128): only this stay's queue place counts.
         CASE
           WHEN json_extract(merge_stay, '$.queuedAt') IS NOT NULL
@@ -1447,6 +1459,7 @@ function makeBoardCardQueries(sql: SqlClient.SqlClient) {
         END AS "autoPlanPending",
         CASE WHEN pending_split_approval IS NOT NULL THEN 1 ELSE 0 END AS "splitApproved",
         gate_block AS "gateBlock",
+        suspension AS "suspension",
         -- T3o: the SECOND producer of mergeQueued (T3O-128): only this stay's queue place counts.
         CASE
           WHEN json_extract(merge_stay, '$.queuedAt') IS NOT NULL
@@ -1637,6 +1650,7 @@ function makeBoardCardQueries(sql: SqlClient.SqlClient) {
         stage_entered_at AS "stageEnteredAt",
         focused_at AS "focusedAt",
         gate_block AS "gateBlock",
+        suspension AS "suspension",
         merge_stay AS "mergeStay",
         auto_plan AS "autoPlan",
         plan_review AS "planReview",
@@ -3498,6 +3512,17 @@ export function makeBoardSqlProjector(sql: SqlClient.SqlClient): BoardSqlProject
           payload: { fromStage: event.payload.fromStage, toStage: event.payload.toStage },
           threadId: null,
         });
+        // T3o: the move ended a suspension (T3O-159).
+        if (event.payload.suspensionChange !== undefined) {
+          yield* recordActivity({
+            event,
+            cardId: event.payload.cardId,
+            kind: "card-suspension",
+            payload: { suspension: event.payload.suspensionChange },
+            threadId: null,
+            activityIdSuffix: ":suspension",
+          });
+        }
         return;
 
       // Raise the old project's number floor: if the card held its highest number,
@@ -3776,6 +3801,17 @@ export function makeBoardSqlProjector(sql: SqlClient.SqlClient): BoardSqlProject
           event.commandId,
           event.payload.cardId,
         );
+        // T3o: a suspension began or ended (T3O-159).
+        if (event.payload.suspensionChange !== undefined) {
+          yield* recordActivity({
+            event,
+            cardId: event.payload.cardId,
+            kind: "card-suspension",
+            payload: { suspension: event.payload.suspensionChange },
+            threadId: null,
+            activityIdSuffix: ":suspension",
+          });
+        }
         if (event.payload.edit !== undefined || crossWorkerKind !== null) {
           yield* recordActivity({
             event,
@@ -4513,6 +4549,7 @@ function boardShellCards(
           autoPlanPending: row.autoPlanPending !== 0,
           splitApproved: row.splitApproved !== 0,
           gateBlock: row.gateBlock,
+          suspension: row.suspension,
           mergeQueued: row.mergeQueued !== 0,
           autoMergeHeldSince: row.autoMergeHeldSince,
           autoMergeGaveUp: row.autoMergeGaveUp !== 0,
@@ -4604,6 +4641,7 @@ function boardArchivedShellCards(
             autoPlanPending: row.autoPlanPending !== 0,
             splitApproved: row.splitApproved !== 0,
             gateBlock: row.gateBlock,
+            suspension: row.suspension,
             mergeQueued: row.mergeQueued !== 0,
             autoMergeHeldSince: row.autoMergeHeldSince,
             autoMergeGaveUp: row.autoMergeGaveUp !== 0,
