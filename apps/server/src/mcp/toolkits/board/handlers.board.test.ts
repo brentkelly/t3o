@@ -2348,6 +2348,44 @@ it.layer(makeLayer("t3o-board-mcp-test-"))("board mcp toolkit", (it) => {
           assert.include(failure.message, "the operator's call");
         }
       }
+      // A step agent that completed its step keeps its turn, and is still refused: while its
+      // finished row stands, and once the card's next step has replaced it.
+      yield* boardHandlers
+        .board_complete_step({ outcome: "failed", summary: "Could not build" })
+        .pipe(withScope(own.ownThread));
+      const parkLeaf = boardHandlers
+        .board_update_card({ cardId: leaf.cardId, park: { list: "later" } })
+        .pipe(withScope(own.ownThread));
+      assert.include((yield* Effect.flip(parkLeaf)).message, "the operator's call");
+      const engine = yield* boardStackEngine;
+      yield* engine.dispatch({
+        type: "board.card.settle-step",
+        commandId: CommandId.make("cmd-settle-unattended-triage"),
+        cardId: own.ownCard,
+        stepId: "building",
+        outcome: "failed",
+        createdAt: t0,
+      });
+      assert.include((yield* Effect.flip(parkLeaf)).message, "the operator's call");
+      yield* engine.dispatch({
+        type: "board.card.select-step",
+        commandId: CommandId.make("cmd-select-unattended-triage-next"),
+        cardId: own.ownCard,
+        stepId: "review",
+        stepLabel: null,
+        stageLabel: "Building",
+        prompt: "",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-5-codex",
+        mode: "plan",
+        runtimeMode: "auto",
+        humanInLoop: false,
+        maxAttempts: 3,
+        timeoutMs: 60_000,
+        baseTipAtRoundStart: null,
+        createdAt: t0,
+      });
+      assert.include((yield* Effect.flip(parkLeaf)).message, "the operator's call");
       const cards = yield* readCards;
       const card = cards.find((candidate) => candidate.id === leaf.cardId);
       assert.isUndefined(card?.suspension);

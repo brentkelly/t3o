@@ -1037,6 +1037,32 @@ const refuseUnattendedApproval = Effect.fn("BoardToolkit.refuseUnattendedApprova
 const UNATTENDED_TRIAGE_REFUSAL =
   "This run is unattended or delegated, and parking, promoting, focusing or snoozing is the operator's call. Leave it and mention it in your summary for a human to do.";
 
+/**
+ * T3o: refuse the operator's triage from a run with no person (T3O-157): everything
+ * `refuseUnattendedApproval` refuses, plus a step agent that has already completed its step and
+ * is finishing its turn, which no longer owns a live step row to be judged by.
+ */
+const refuseUnattendedTriage = Effect.fn("BoardToolkit.refuseUnattendedTriage")(function* (
+  deps: BoardToolDeps,
+  card: BoardCard,
+) {
+  yield* refuseUnattendedApproval(deps, UNATTENDED_TRIAGE_REFUSAL, card, UNATTENDED_TRIAGE_REFUSAL);
+  const board = yield* readBoardState(deps);
+  const threadId = deps.scope.thread.threadId;
+  const own = resolveBoardCardForThread(board, threadId);
+  if (own === null) return;
+  const state = boardCardStepState(board, own.id);
+  const liveStep = state !== null && state.threadId === threadId;
+  const finishedStep =
+    !liveStep &&
+    (board.stepCompletions ?? []).some(
+      (completion) => completion.cardId === own.id && completion.threadId === threadId,
+    );
+  if ((liveStep && !state.humanInLoop) || finishedStep) {
+    return yield* new BoardToolError({ code: "invalid-input", message: UNATTENDED_TRIAGE_REFUSAL });
+  }
+});
+
 const GROUP_FLAG_LABELS = {
   autoPlan: "Auto-plan",
   autoSignOff: "Auto sign-off",
@@ -2024,12 +2050,7 @@ const rawBoardHandlers = {
     const cardId = target.id;
     // T3o: a park or promote is a person's call, refused before any field edit lands (T3O-160).
     if (input.park !== undefined) {
-      yield* refuseUnattendedApproval(
-        deps,
-        UNATTENDED_TRIAGE_REFUSAL,
-        target,
-        UNATTENDED_TRIAGE_REFUSAL,
-      );
+      yield* refuseUnattendedTriage(deps, target);
     }
     const labels =
       input.labels === undefined ? undefined : yield* resolveLabelIds(board, input.labels);
@@ -3046,12 +3067,7 @@ const rawBoardHandlers = {
       });
     }
     const card = yield* findCardByKeyOrId(board, ref);
-    yield* refuseUnattendedApproval(
-      deps,
-      UNATTENDED_TRIAGE_REFUSAL,
-      card,
-      UNATTENDED_TRIAGE_REFUSAL,
-    );
+    yield* refuseUnattendedTriage(deps, card);
     const itemKey = `card:${card.id}:${type}:${stageId}`;
     const createdAt = yield* nowIso;
     const commandId = yield* mintCommandId;
@@ -3133,12 +3149,7 @@ const rawBoardHandlers = {
     const deps = yield* boardToolDeps;
     const board = yield* readBoardState(deps);
     const card = yield* findCardByKeyOrId(board, input.card);
-    yield* refuseUnattendedApproval(
-      deps,
-      UNATTENDED_TRIAGE_REFUSAL,
-      card,
-      UNATTENDED_TRIAGE_REFUSAL,
-    );
+    yield* refuseUnattendedTriage(deps, card);
     if ((card.focusedAt !== undefined) === input.focus)
       return { key: card.key, focus: input.focus };
     yield* dispatch(deps, {
