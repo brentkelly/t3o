@@ -10,8 +10,10 @@ import {
   ProjectId,
   ThreadId,
   withBoardStepParkStamp,
+  type BoardCard,
   type BoardCardShell,
   type BoardCardStepState,
+  type BoardInboxState,
 } from "./index.ts";
 import {
   BOARD_INBOX_REVIEW_INTERVAL_MS,
@@ -490,6 +492,51 @@ describe("boardInboxClockPass", () => {
     ]);
     expect(result.returnCounts.get(back?.key as string)).toBe(2);
     expect(result.nextBoundary).toBe(now + 4_000);
+  });
+
+  it("a snooze holds the wait it was set on; the card's next request shows", () => {
+    const question = (parkedAt: string) =>
+      boardCardInboxItem(
+        shell({ stepAwaiting: "question", parkedAt, stageEnteredAt: EARLIER }),
+        ctx(),
+      )!;
+    const cardSnoozes = [
+      { itemKey: question(EPOCH).key, until: isoAt(now + 60_000), count: 1, waitingSince: EPOCH },
+    ];
+    expect(boardInboxClockPass([question(EPOCH)], { now, cardSnoozes }).needsYou).toEqual([]);
+    expect(boardInboxClockPass([question(LATER)], { now, cardSnoozes }).needsYou).toHaveLength(1);
+  });
+
+  it("a snooze records the item's wait, and a new wait restarts its count", () => {
+    const cardId = BoardCardId.make("asker");
+    const itemKey = `card:${cardId}:question:${BOARD_SEED_STAGE_IDS.building}`;
+    const board = (parkedAt: string, snoozes: BoardInboxState["snoozes"]) => ({
+      cards: [
+        {
+          id: cardId,
+          archivedAt: null,
+          stage: BOARD_SEED_STAGE_IDS.building,
+          stageEnteredAt: EARLIER,
+        } as unknown as BoardCard,
+      ],
+      stepStates: [{ cardId, parkedAt } as unknown as BoardCardStepState],
+      inbox: { snoozes, acknowledged: [] },
+    });
+    const snooze = (parkedAt: string, snoozes: BoardInboxState["snoozes"]) => {
+      const decided = decideBoardInboxCommand(board(parkedAt, snoozes), {
+        type: "board.inbox.snooze",
+        commandId: CommandId.make("cmd-snooze"),
+        itemKey,
+        until: "2099-01-01T00:00:00.000Z",
+        createdAt: LATER,
+      });
+      if ("error" in decided) throw new Error(decided.error);
+      return decided.state.snoozes[0]!;
+    };
+    const first = snooze(EPOCH, []);
+    expect(first).toMatchObject({ waitingSince: EPOCH, count: 1 });
+    expect(snooze(EPOCH, [first]).count).toBe(2);
+    expect(snooze(LATER, [first])).toMatchObject({ waitingSince: LATER, count: 1 });
   });
 
   it("applies a thread's own snooze", () => {

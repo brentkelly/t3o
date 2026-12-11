@@ -2671,20 +2671,36 @@ it.layer(makeLayer("t3o-board-mcp-test-"))("board mcp toolkit", (it) => {
   it.effect("board_inbox_act snoozes a card's item and brings it back (T3O-158)", () =>
     Effect.gen(function* () {
       const { ownCard } = yield* seedOwnCard("inbox-act");
-      const stageOf = Effect.map(
-        (yield* BoardEngine).getReadModel,
-        (model) => model.board?.cards.find((card) => card.id === ownCard)?.stage,
+      // An item the inbox does not list is refused: it would hide the card's next request.
+      const absent = yield* Effect.flip(
+        boardHandlers
+          .board_inbox_act({
+            // By id: every seeded card in this shared database is CARD-1 in its own project.
+            itemKey: `card:${ownCard}:plan:backlog`,
+            action: "snooze",
+            until: "2099-01-01T09:00:00.000Z",
+          })
+          .pipe(withScope(orphanThread)),
       );
-      const stage = yield* stageOf;
+      assert.strictEqual(absent.code, "rejected");
+      assert.include(absent.message, "is not in the inbox now");
+      // At the merge stage with no pull request, the card raises a Failed item.
+      yield* (yield* boardStackEngine).dispatch({
+        type: "board.card.pipeline-move",
+        commandId: CommandId.make("cmd-inbox-act-merge"),
+        cardId: ownCard,
+        toStage: BoardStageId.make("merge"),
+        override: true,
+        createdAt: t0,
+      });
       const snoozed = yield* boardHandlers
         .board_inbox_act({
-          // By id: every seeded card in this shared database is CARD-1 in its own project.
-          itemKey: `card:${ownCard}:plan:${stage}`,
+          itemKey: `card:${ownCard}:failed:merge`,
           action: "snooze",
           until: "2099-01-01T09:00:00.000Z",
         })
         .pipe(withScope(orphanThread));
-      assert.strictEqual(snoozed.itemKey, `card:${ownCard}:plan:${stage}`);
+      assert.strictEqual(snoozed.itemKey, `card:${ownCard}:failed:merge`);
       assert.strictEqual(snoozed.key, "CARD-1");
       const inboxOf = Effect.map((yield* BoardEngine).getReadModel, (model) => model.board?.inbox);
       assert.deepStrictEqual(
@@ -2703,12 +2719,13 @@ it.layer(makeLayer("t3o-board-mcp-test-"))("board mcp toolkit", (it) => {
           .pipe(withScope(orphanThread)),
       );
       assert.strictEqual(malformed.code, "invalid-input");
-      // Only an Info item is acknowledged; a plan item is refused.
-      yield* Effect.flip(
+      // Only an Info item is acknowledged; a Failed item is refused.
+      const notInfo = yield* Effect.flip(
         boardHandlers
           .board_inbox_act({ itemKey: snoozed.itemKey, action: "acknowledge" })
           .pipe(withScope(orphanThread)),
       );
+      assert.include(notInfo.message, "None of these items is a live card Info item");
     }),
   );
 

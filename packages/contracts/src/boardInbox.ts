@@ -124,7 +124,10 @@ export interface BoardInboxThreadItem {
 export type BoardInboxItem = BoardInboxCardItem | BoardInboxThreadItem;
 
 /** A card snooze as the clock pass reads it (`BoardInboxSnooze`). */
-export type BoardInboxCardSnooze = Pick<BoardInboxSnooze, "itemKey" | "until" | "count">;
+export type BoardInboxCardSnooze = Pick<
+  BoardInboxSnooze,
+  "itemKey" | "until" | "count" | "waitingSince"
+>;
 
 // ── Inbox state ───────────────────────────────────────────────────────────
 
@@ -826,7 +829,12 @@ export function boardInboxClockPass<T extends BoardInboxItem>(
         boundary(item.settleUntil);
         continue;
       }
-      const snooze = snoozeByKey.get(item.key);
+      const keyed = snoozeByKey.get(item.key);
+      // A snooze holds the wait it was set on; a new request on the card shows.
+      const snooze =
+        keyed?.waitingSince === undefined || keyed.waitingSince === item.waitingSince
+          ? keyed
+          : undefined;
       const until = snooze === undefined ? Number.NaN : Date.parse(snooze.until);
       if (snooze !== undefined && Number.isFinite(until)) {
         if (now < until) {
@@ -1022,7 +1030,7 @@ function withReview(
  * Acknowledge all survives a race with one card.
  */
 export function decideBoardInboxCommand(
-  board: Pick<BoardState, "cards" | "inbox">,
+  board: Pick<BoardState, "cards" | "inbox" | "stepStates">,
   command: BoardInboxCommand,
 ): { readonly state: BoardInboxState; readonly cardId: BoardCardId } | { readonly error: string } {
   const inbox = board.inbox ?? EMPTY_BOARD_INBOX_STATE;
@@ -1044,13 +1052,23 @@ export function decideBoardInboxCommand(
       if (Date.parse(command.until) <= Date.parse(command.createdAt)) {
         return { error: "A snooze must end in the future." };
       }
+      const card = board.cards.find((entry) => entry.id === parsed.cardId);
+      const step = (board.stepStates ?? []).find((entry) => entry.cardId === parsed.cardId);
+      // The wait start the item shows, read as the card shell reads it (`boardStepShellFields`).
+      const waitingSince = boardInboxWaitingSince({
+        parkedAt: step?.parkedAt ?? null,
+        stageEnteredAt: card?.stageEnteredAt ?? null,
+      });
       const previous = inbox.snoozes.find((entry) => entry.itemKey === command.itemKey);
+      const sameWait =
+        previous !== undefined && previous.waitingSince === (waitingSince ?? undefined);
       const snooze: BoardInboxSnooze = {
         itemKey: command.itemKey,
         cardId: parsed.cardId,
         stageId: parsed.stageId,
         until: command.until,
-        count: (previous?.count ?? 0) + 1,
+        count: (sameWait ? previous.count : 0) + 1,
+        ...(waitingSince === null ? {} : { waitingSince }),
       };
       return {
         cardId: parsed.cardId,

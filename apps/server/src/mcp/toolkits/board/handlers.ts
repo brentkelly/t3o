@@ -1387,6 +1387,54 @@ const writeForwardedPlan = Effect.fn("BoardToolkit.writeForwardedPlan")(function
   };
 });
 
+// T3o (T3O-161): the card items as the server derives them, before snoozes and the settle grace.
+const serverInboxItems = Effect.fnUntraced(function* (
+  deps: BoardToolDeps,
+  board: BoardState,
+  epoch: string | null,
+  acknowledged: ReadonlyArray<{ readonly itemKey: string }>,
+) {
+  const settings = yield* readBoardSettings;
+  const threadByCard = new Map<string, BoardThreadStateSource>();
+  const signalByThread = new Map<string, string | null>();
+  // As the wait log reads them: only a running step's thread can raise a request or go silent.
+  yield* Effect.forEach(
+    board.cards,
+    (card) =>
+      Effect.gen(function* () {
+        if (card.archivedAt !== null) return;
+        const step = boardCardStepState(board, card.id);
+        if (step?.status !== "running") return;
+        const threadId = activeBoardCardThreadId(card.threadLinks);
+        if (threadId === null) return;
+        const state = yield* deps.threads
+          .threadState(threadId)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (state !== null && state !== "unknown") {
+          threadByCard.set(card.id, boardThreadStateSource(state));
+        }
+        if (step.stallSince !== undefined && step.threadId !== null) {
+          signalByThread.set(
+            step.threadId,
+            yield* deps.threads.lastSignalAt(step.threadId).pipe(Effect.orElseSucceed(() => null)),
+          );
+        }
+      }),
+    { concurrency: 4, discard: true },
+  );
+  return boardCardInboxItemsForServer({
+    board,
+    boardWideAutoMerge: boardWideAutoMergeOn(board, settings),
+    epoch,
+    acknowledged: new Set(acknowledged.map((entry) => entry.itemKey)),
+    threadOf: (card) => threadByCard.get(card.id) ?? null,
+    silenceOf: (step) => ({
+      lastActivityAt: step.threadId === null ? null : (signalByThread.get(step.threadId) ?? null),
+      timeoutMs: step.timeoutMs,
+    }),
+  });
+});
+
 const rawBoardHandlers = {
   board_get_card_context: Effect.fn("BoardToolkit.board_get_card_context")(function* () {
     const deps = yield* boardToolDeps;
@@ -2995,6 +3043,15 @@ const rawBoardHandlers = {
           message: "snooze needs `until`, an ISO date-time in the future.",
         });
       }
+      // A snooze of an item the inbox does not list would lie in wait for the card's next one.
+      const inbox = yield* deps.board.boardInboxShell().pipe(Effect.mapError(internalError));
+      const items = yield* serverInboxItems(deps, board, inbox.epoch, inbox.acknowledged);
+      if (!items.some((item) => item.key === itemKey)) {
+        return yield* new BoardToolError({
+          code: "rejected",
+          message: `${itemKey} is not in the inbox now, so there is nothing to snooze. board_inbox_list lists the live items.`,
+        });
+      }
       const until = DateTime.formatIso(DateTime.makeUnsafe(Date.parse(input.until)));
       yield* dispatch(deps, { type: "board.inbox.snooze", commandId, itemKey, until, createdAt });
       return { itemKey, key: card.key, action: input.action, until };
@@ -3016,48 +3073,8 @@ const rawBoardHandlers = {
   board_inbox_list: Effect.fn("BoardToolkit.board_inbox_list")(function* (input) {
     const deps = yield* boardToolDeps;
     const board = yield* readBoardState(deps);
-    const settings = yield* readBoardSettings;
     const inbox = yield* deps.board.boardInboxShell().pipe(Effect.mapError(internalError));
-    const threadByCard = new Map<string, BoardThreadStateSource>();
-    const signalByThread = new Map<string, string | null>();
-    // As the wait log reads them: only a running step's thread can raise a request or go silent.
-    yield* Effect.forEach(
-      board.cards,
-      (card) =>
-        Effect.gen(function* () {
-          if (card.archivedAt !== null) return;
-          const step = boardCardStepState(board, card.id);
-          if (step?.status !== "running") return;
-          const threadId = activeBoardCardThreadId(card.threadLinks);
-          if (threadId === null) return;
-          const state = yield* deps.threads
-            .threadState(threadId)
-            .pipe(Effect.orElseSucceed(() => null));
-          if (state !== null && state !== "unknown") {
-            threadByCard.set(card.id, boardThreadStateSource(state));
-          }
-          if (step.stallSince !== undefined && step.threadId !== null) {
-            signalByThread.set(
-              step.threadId,
-              yield* deps.threads
-                .lastSignalAt(step.threadId)
-                .pipe(Effect.orElseSucceed(() => null)),
-            );
-          }
-        }),
-      { concurrency: 4, discard: true },
-    );
-    const ranked = boardCardInboxItemsForServer({
-      board,
-      boardWideAutoMerge: boardWideAutoMergeOn(board, settings),
-      epoch: inbox.epoch,
-      acknowledged: new Set(inbox.acknowledged.map((entry) => entry.itemKey)),
-      threadOf: (card) => threadByCard.get(card.id) ?? null,
-      silenceOf: (step) => ({
-        lastActivityAt: step.threadId === null ? null : (signalByThread.get(step.threadId) ?? null),
-        timeoutMs: step.timeoutMs,
-      }),
-    });
+    const ranked = yield* serverInboxItems(deps, board, inbox.epoch, inbox.acknowledged);
     const clock = boardInboxClockPass(ranked, {
       now: DateTime.toEpochMillis(yield* DateTime.now),
       cardSnoozes: inbox.snoozes,

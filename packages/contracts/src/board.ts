@@ -3949,6 +3949,9 @@ export const BoardInboxSnooze = Schema.Struct({
   stageId: BoardStageId,
   until: IsoDateTime,
   count: PositiveInt,
+  /** T3o: the snoozed item's wait start; a later request on the card (a new wait) is not
+      hidden by it. Absent on snoozes recorded before it, which bind by key alone. */
+  waitingSince: Schema.optionalKey(IsoDateTime),
 });
 export type BoardInboxSnooze = typeof BoardInboxSnooze.Type;
 
