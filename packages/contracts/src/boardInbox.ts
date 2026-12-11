@@ -782,7 +782,11 @@ export function boardInboxReviewStates(input: {
     const first = undated[0];
     if (first === undefined) return [];
     const review = input.reviews?.find((entry) => entry.list === list);
-    const doneAt = Date.parse(review?.doneAt ?? input.epoch ?? first.park![0]);
+    // Measured from the later of the last review and the oldest reviewable park, so parking a
+    // card never raises a reminder (or the overdue chip) at once.
+    const parkedAt = Date.parse(first.park![0]);
+    const reviewedAt = Date.parse(review?.doneAt ?? input.epoch ?? first.park![0]);
+    const doneAt = Number.isFinite(reviewedAt) ? Math.max(reviewedAt, parkedAt) : parkedAt;
     if (!Number.isFinite(doneAt)) return [];
     const interval = BOARD_INBOX_REVIEW_INTERVAL_MS[list];
     const snoozed = review?.snoozedUntil == null ? Number.NaN : Date.parse(review.snoozedUntil);

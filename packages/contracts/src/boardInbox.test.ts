@@ -559,7 +559,7 @@ describe("parked lists and their reviews (T3O-160)", () => {
   });
 
   it("Later falls due a week after the last review and is overdue at two", () => {
-    const cards = [parked("c-1", "later", epochMs + DAY)];
+    const cards = [parked("c-1", "later", epochMs), parked("c-2", "later", epochMs + DAY)];
     const states = boardInboxReviewStates({ cards, reviews: undefined, epoch: EPOCH });
     expect(states).toHaveLength(1);
     const [state] = states;
@@ -569,13 +569,29 @@ describe("parked lists and their reviews (T3O-160)", () => {
     expect(before.nextBoundary).toBe(epochMs + 7 * DAY);
     const due = boardInboxReviewClock(states, epochMs + 7 * DAY);
     expect(due.items.map((item) => [item.key, item.count, item.overdue])).toEqual([
-      ["review:later", 1, false],
+      ["review:later", 2, false],
     ]);
     expect(due.overdue).toEqual([]);
     expect(due.nextBoundary).toBe(epochMs + 14 * DAY);
     const overdue = boardInboxReviewClock(states, epochMs + 14 * DAY);
     expect(overdue.items[0]?.overdue).toBe(true);
-    expect(overdue.overdue.map((item) => item.oldestAt)).toEqual([at(epochMs + DAY)]);
+    expect(overdue.overdue.map((item) => item.oldestAt)).toEqual([at(epochMs)]);
+  });
+
+  it("counts from the oldest park when that is later than the last review", () => {
+    // The epoch is 20 days old when the first card is parked: no reminder, no overdue chip.
+    const parkedAt = epochMs + 20 * DAY;
+    const states = boardInboxReviewStates({
+      cards: [parked("c-1", "later", parkedAt)],
+      reviews: undefined,
+      epoch: EPOCH,
+    });
+    const atPark = boardInboxReviewClock(states, parkedAt);
+    expect(atPark.items).toEqual([]);
+    expect(atPark.overdue).toEqual([]);
+    expect(atPark.nextBoundary).toBe(parkedAt + 7 * DAY);
+    expect(boardInboxReviewClock(states, parkedAt + 7 * DAY).items).toHaveLength(1);
+    expect(boardInboxReviewClock(states, parkedAt + 14 * DAY).overdue).toHaveLength(1);
   });
 
   it("Someday/Maybe falls due at 30 days, counted from its last review", () => {
