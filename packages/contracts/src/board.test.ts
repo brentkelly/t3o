@@ -145,7 +145,7 @@ const INBOX_SHELL_ALLOWANCE = {
   a1: 82, // stageEnteredAt (43, every card in a stage) and parkedAt (39), measured
   a2: 64, // suspension
   b: 64, // the park union keys
-  c: 78, // stallSince and focusedAt
+  c: 79, // stallSince (40) and focusedAt (39), measured
 };
 
 /**
@@ -225,6 +225,9 @@ const fullyPopulatedShell = {
   // T3o (T3O-158): the inbox's wait anchors, populated like every other optional.
   stageEnteredAt: "2026-01-01T00:00:00.000Z",
   parkedAt: "2026-01-01T00:00:00.000Z",
+  // T3o: operator inbox C (T3O-161).
+  stallSince: "2026-01-01T00:00:00.000Z",
+  focusedAt: "2026-01-01T00:00:00.000Z",
 } satisfies BoardCardShell;
 
 const typicalCard = (index: number): BoardCard => ({

@@ -88,6 +88,8 @@ import {
   unsnoozeBoardInboxItem,
   acknowledgeBoardInboxItems,
   unacknowledgeBoardInboxItems,
+  setBoardCardFocus,
+  clearBoardCardFocus,
   archiveBoardCard,
   createBoardCard,
   createBoardLabel,
@@ -157,6 +159,8 @@ import {
   type UnsnoozeBoardInboxItemInput,
   type AcknowledgeBoardInboxItemsInput,
   type UnacknowledgeBoardInboxItemsInput,
+  type SetBoardCardFocusInput,
+  type ClearBoardCardFocusInput,
   type ArchiveBoardCardInput,
   type CreateBoardCardInput,
   type CreateBoardLabelInput,
@@ -1379,6 +1383,15 @@ export function createBoardEnvironmentAtoms<R, ER>(
     unacknowledgeInboxItems: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:board:inbox-unacknowledge",
       execute: (input: UnacknowledgeBoardInboxItemsInput) => unacknowledgeBoardInboxItems(input),
+    }),
+    // T3o: the operator's focus cards (T3O-161).
+    setCardFocus: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:board:set-card-focus",
+      execute: (input: SetBoardCardFocusInput) => setBoardCardFocus(input),
+    }),
+    clearCardFocus: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:board:clear-card-focus",
+      execute: (input: ClearBoardCardFocusInput) => clearBoardCardFocus(input),
     }),
     createLabel: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:board:create-label",

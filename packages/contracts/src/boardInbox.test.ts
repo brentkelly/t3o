@@ -13,8 +13,12 @@ import {
   type BoardCardStepState,
 } from "./index.ts";
 import {
+  BOARD_INBOX_THREAD_STALL_MS,
+  boardCardFocusActive,
   boardCardInboxItem,
   boardCardInboxWorking,
+  boardCardStallNeedsHuman,
+  boardInboxFocusCardIds,
   boardInboxClockPass,
   boardInboxOlderThreadCount,
   boardInboxRecommendedOption,
@@ -254,6 +258,7 @@ const thread = (overrides: Partial<BoardInboxThreadShell> = {}): BoardInboxThrea
   pendingRuntimeRequest: null,
   latestVisibleMessage: null,
   lastVisitedAt: utc(EPOCH),
+  updatedAt: utc(LATER),
   ...overrides,
 });
 
@@ -512,5 +517,167 @@ describe("withBoardStepParkStamp", () => {
     );
     expect(resumed.parkedAt).toBeUndefined();
     expect(withBoardStepParkStamp(resumed, step("paused"), LATER).parkedAt).toBe(LATER);
+  });
+});
+
+// ── T3o: operator inbox C (T3O-161) ────────────────────────────────────────
+
+describe("boardCardStallNeedsHuman", () => {
+  const since = Date.parse(EPOCH);
+  const silence = { lastActivityAt: isoAt(since + 60_000), timeoutMs: 600_000 };
+
+  it("needs a human at once while the step is not running", () => {
+    const card = shell({ stallSince: EPOCH, stepRunning: false, stalled: true });
+    expect(boardCardStallNeedsHuman(card, null, since)).toBe(true);
+    expect(boardCardStallNeedsHuman(shell({ stepRunning: false }), null, since)).toBe(false);
+  });
+
+  it("needs one for a running step only once its thread is silent past the timeout", () => {
+    const card = shell({ stallSince: EPOCH, stepRunning: true });
+    expect(boardCardStallNeedsHuman(card, silence, since + 600_000)).toBe(false);
+    expect(boardCardStallNeedsHuman(card, silence, since + 660_000)).toBe(true);
+    // No known timeout: a running step is never flagged.
+    expect(boardCardStallNeedsHuman(card, { ...silence, timeoutMs: null }, since * 2)).toBe(false);
+    // Silence counts from the episode's start when the thread's last output is older.
+    const old = { lastActivityAt: isoAt(since - 60_000), timeoutMs: 600_000 };
+    expect(boardCardStallNeedsHuman(card, old, since + 599_000)).toBe(false);
+  });
+});
+
+describe("Stalled card items", () => {
+  const since = Date.parse(EPOCH);
+
+  it("raises Stalled from the stall episode, waiting since it began", () => {
+    const item = boardCardInboxItem(
+      shell({ stallSince: EPOCH, stalled: true, stalledReason: "waiting-retry", retryAt: LATER }),
+      ctx(),
+    );
+    expect(item).toMatchObject({
+      type: "stalled",
+      reason: "stalled",
+      waitingSince: EPOCH,
+      settleUntil: null,
+      key: `card:card-1:stalled:${BOARD_SEED_STAGE_IDS.building}`,
+    });
+  });
+
+  it("holds a running step's stall back until silence passes the timeout", () => {
+    const card = shell({ stallSince: EPOCH, stepRunning: true });
+    const item = boardCardInboxItem(
+      card,
+      ctx({ stallSilence: { lastActivityAt: isoAt(since + 1_000), timeoutMs: 60_000 } }),
+    );
+    expect(item?.settleUntil).toBe(since + 61_000);
+    const recent = boardInboxClockPass([item as BoardInboxItem], {
+      now: since + 30_000,
+      cardSnoozes: [],
+    });
+    expect(recent.needsYou).toEqual([]);
+    expect(recent.nextBoundary).toBe(since + 61_000);
+    const silent = boardInboxClockPass([item as BoardInboxItem], {
+      now: since + 61_000,
+      cardSnoozes: [],
+    });
+    expect(silent.needsYou).toHaveLength(1);
+    // A running step stays in Working meanwhile.
+    expect(boardCardInboxWorking(card)).toBe(true);
+  });
+
+  it("never sets a timer for a running stall with no known timeout", () => {
+    const item = boardCardInboxItem(shell({ stallSince: EPOCH, stepRunning: true }), ctx());
+    expect(item?.settleUntil).toBe(Number.POSITIVE_INFINITY);
+    const result = boardInboxClockPass([item as BoardInboxItem], { now: since, cardSnoozes: [] });
+    expect(result.needsYou).toEqual([]);
+    expect(result.nextBoundary).toBeNull();
+  });
+
+  it("raises one item per card: a gate or a failure outranks the stall", () => {
+    const question = boardCardInboxItem(
+      shell({ stallSince: EPOCH, stepAwaiting: "question", stepRunning: false }),
+      ctx(),
+    );
+    expect(question?.type).toBe("question");
+    const gaveUp = boardCardInboxItem(
+      shell({ stallSince: EPOCH, stalled: true, stalledReason: "gave-up" }),
+      ctx(),
+    );
+    expect(gaveUp?.type).toBe("failed");
+  });
+
+  it("raises nothing for a suspended card or a dependency block", () => {
+    expect(
+      boardCardInboxItem(
+        { ...shell({ stallSince: EPOCH, stalled: true }), suspension: { kind: "later" } },
+        ctx(),
+      ),
+    ).toBeNull();
+    expect(
+      boardCardInboxItem(
+        shell({ stallSince: EPOCH, queued: true, blocked: true, dependencyCount: 1 }),
+        ctx(),
+      ),
+    ).toBeNull();
+  });
+});
+
+describe("plain thread stalls", () => {
+  const last = Date.parse(LATER);
+
+  it("raises Stalled for a running thread silent past the stall time", () => {
+    const item = boardThreadInboxItem(thread({ status: "running" }), threadCtx);
+    expect(item).toMatchObject({
+      type: "stalled",
+      reason: "stalled",
+      key: "thread:env-1:thread-a:run-1:stalled",
+      waitingSince: LATER,
+      settleUntil: last + BOARD_INBOX_THREAD_STALL_MS,
+    });
+    const early = boardInboxClockPass([item as BoardInboxItem], {
+      now: last + 60_000,
+      cardSnoozes: [],
+    });
+    expect(early.needsYou).toEqual([]);
+    expect(early.nextBoundary).toBe(last + BOARD_INBOX_THREAD_STALL_MS);
+    const late = boardInboxClockPass([item as BoardInboxItem], {
+      now: last + BOARD_INBOX_THREAD_STALL_MS,
+      cardSnoozes: [],
+    });
+    expect(late.needsYou).toHaveLength(1);
+  });
+
+  it("raises nothing for a card's running thread", () => {
+    expect(
+      boardThreadInboxItem(thread({ status: "running" }), {
+        ...threadCtx,
+        cardThreadIds: new Set(["thread-a"]),
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("focus", () => {
+  it("is active only while set and not parked; eliminating keeps it", () => {
+    expect(boardCardFocusActive({ focusedAt: EPOCH })).toBe(true);
+    expect(boardCardFocusActive({})).toBe(false);
+    expect(boardCardFocusActive({ focusedAt: EPOCH, suspension: { kind: "later" } })).toBe(false);
+    expect(boardCardFocusActive({ focusedAt: EPOCH, suspension: { kind: "eliminating" } })).toBe(
+      true,
+    );
+  });
+
+  it("collects live focus cards, which rank below Urgent and above the rest", () => {
+    const cards = [
+      shell({ cardId: BoardCardId.make("focus"), focusedAt: EPOCH, held: true, priority: "low" }),
+      shell({ cardId: BoardCardId.make("urgent"), held: true, priority: "urgent" }),
+      shell({ cardId: BoardCardId.make("high"), held: true, priority: "high" }),
+      shell({ cardId: BoardCardId.make("gone"), focusedAt: EPOCH, archivedAt: LATER }),
+    ];
+    const focusCardIds = boardInboxFocusCardIds(cards);
+    expect([...focusCardIds]).toEqual(["focus"]);
+    const items = cards
+      .map((card) => boardCardInboxItem(card, ctx()))
+      .filter((item): item is NonNullable<typeof item> => item !== null);
+    const ranked = rankBoardInboxItems(items, { stages: BOARD_SEED_STAGES, focusCardIds });
+    expect(ranked.map((item) => item.cardId)).toEqual(["urgent", "focus", "high"]);
   });
 });

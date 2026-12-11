@@ -91,11 +91,12 @@ export interface BoardInboxCardItem {
   /** When the wait began (`boardInboxWaitingSince`); null when unknown. */
   readonly waitingSince: string | null;
   /** Epoch millis before which the item is still inside the settle grace; the clock pass
-      hides it until then. Null when no grace applies. */
+      hides it until then. Null when no grace applies. A running step's stall uses it too: hidden
+      until its thread is silent past the stage's timeout, for ever when that is unknown. */
   readonly settleUntil: number | null;
 }
 
-export type BoardInboxThreadReason = "request" | "question" | "completed" | "failed";
+export type BoardInboxThreadReason = "request" | "question" | "completed" | "failed" | "stalled";
 
 export interface BoardInboxThreadItem {
   readonly kind: "thread";
@@ -112,6 +113,8 @@ export interface BoardInboxThreadItem {
   readonly waitingSince: string | null;
   /** The thread's own snooze, epoch millis; the clock pass applies it. */
   readonly snoozedUntil: number | null;
+  /** A running thread's stall: hidden until it has been silent this long (epoch millis). */
+  readonly settleUntil?: number | null;
 }
 
 export type BoardInboxItem = BoardInboxCardItem | BoardInboxThreadItem;
@@ -258,6 +261,77 @@ export function boardInboxWaitingSince(
   return Date.parse(parked) >= Date.parse(entered) ? parked : entered;
 }
 
+// ── Stalls and focus ───────────────────────────────────────────────────────
+
+/** A step thread's silence, as the stall rule reads it. */
+export interface BoardCardStallSilence {
+  /** When the step's thread last produced output; null when unknown. */
+  readonly lastActivityAt: string | null;
+  /** The stage's stall timeout; null or non-positive when unknown or off. */
+  readonly timeoutMs: number | null;
+}
+
+/**
+ * The instant (epoch millis) from which a card's stall episode needs a human, or null for never.
+ * A step that is not running (stalled, waiting to retry, queued) needs one from the episode's
+ * start; a running one only once its thread has been silent past the timeout, so an agent that
+ * recovers after a nudge and keeps working stays in Working.
+ */
+function boardCardStallNeedsHumanAt(
+  card: Pick<BoardCardShell, "stallSince" | "stepRunning">,
+  silence: BoardCardStallSilence | null,
+): number | null {
+  const sinceMs = card.stallSince == null ? Number.NaN : Date.parse(card.stallSince);
+  if (!Number.isFinite(sinceMs)) return null;
+  if (!card.stepRunning) return sinceMs;
+  const timeoutMs = silence?.timeoutMs ?? null;
+  if (timeoutMs === null || timeoutMs <= 0) return null;
+  const lastMs = silence?.lastActivityAt == null ? Number.NaN : Date.parse(silence.lastActivityAt);
+  return (Number.isFinite(lastMs) ? Math.max(lastMs, sinceMs) : sinceMs) + timeoutMs;
+}
+
+/**
+ * Whether a card's stall needs a human now: the one rule the inbox, the card face and
+ * notifications share. Reads the clock, so derivation leaves it to the clock pass.
+ */
+export function boardCardStallNeedsHuman(
+  card: Pick<BoardCardShell, "stallSince" | "stepRunning">,
+  silence: BoardCardStallSilence | null,
+  now: number,
+): boolean {
+  const at = boardCardStallNeedsHumanAt(card, silence);
+  return at !== null && now >= at;
+}
+
+/**
+ * Whether a card's focus is active: set, and the card carries no suspension other than
+ * `eliminating` (A2), so a parked card never holds focus whatever order the cards land in.
+ */
+export function boardCardFocusActive(card: {
+  readonly focusedAt?: string | null | undefined;
+  readonly suspension?: unknown;
+}): boolean {
+  if (card.focusedAt == null) return false;
+  const suspension = card.suspension as { readonly kind?: unknown } | null | undefined;
+  return suspension == null || suspension.kind === "eliminating";
+}
+
+/** The card ids whose focus is active, for ranking and the header's chips. */
+export function boardInboxFocusCardIds(
+  cards: ReadonlyArray<{
+    readonly cardId: BoardCardId;
+    readonly archivedAt: string | null;
+    readonly focusedAt?: string | null | undefined;
+    readonly suspension?: unknown;
+  }>,
+): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const card of cards) {
+    if (card.archivedAt === null && boardCardFocusActive(card)) ids.add(card.cardId);
+  }
+  return ids;
+}
+
 export interface BoardCardInboxContext {
   readonly stages: ReadonlyArray<BoardStageDefinition>;
   /** Effective auto-merge (`boardShellAutoMergeArmedByCard`). */
@@ -270,10 +344,9 @@ export interface BoardCardInboxContext {
   readonly epoch: string | null;
   /** Acknowledged card item keys. */
   readonly acknowledged: ReadonlySet<string>;
-  /** C fills this: the card is the operator's focus. Tier 2 when true. */
-  readonly focus?: boolean | undefined;
-  /** C fills this: an early stall the supervisor detected, raised as Stalled. */
-  readonly stall?: { readonly since: string } | null | undefined;
+  /** How long the card's step thread has been silent, for a running step's stall. Absent:
+      a running step's stall stays hidden. */
+  readonly stallSilence?: BoardCardStallSilence | null | undefined;
 }
 
 /** The card shell plus the fields later cards add (A2's `suspension`). */
@@ -380,17 +453,26 @@ export function boardCardInboxItem(
       false,
     );
   }
-  if (card.stalled) {
-    if (!HUMAN_STALLS.has(card.stalledReason ?? "gave-up")) return null;
+  const boardStall = card.stalled && !HUMAN_STALLS.has(card.stalledReason ?? "gave-up");
+  if (card.stalled && !boardStall) {
     return make("failed", "stalled", "The step stalled and recovery gave up", false);
   }
   if (atMergeStage && idle && boardCardNoPullRequest({ atMergeStage, hasPr: card.hasPr })) {
     return make("failed", "no-pr", "No pull request at the merge stage", true);
   }
 
-  if (ctx.stall != null) {
-    return make("stalled", "stalled", "The step has gone quiet", false);
+  if (card.stallSince != null && !(card.blocked && card.dependencyCount > 0)) {
+    // The episode's start is the wait. A running step is hidden by the clock pass until its
+    // thread has been silent past the timeout (`boardCardStallNeedsHuman`).
+    const needsHumanAt = boardCardStallNeedsHumanAt(card, ctx.stallSilence ?? null);
+    return {
+      ...make("stalled", "stalled", "The step has stalled and isn't making progress", false),
+      waitingSince: card.stallSince,
+      settleUntil: card.stepRunning ? (needsHumanAt ?? Number.POSITIVE_INFINITY) : null,
+    };
   }
+  // A stall the board is ending by itself (a retry, a usage-limit wait) is Working's.
+  if (boardStall) return null;
   const attention = boardCardAttention({ card, stages: ctx.stages });
   if (attention === null) return null;
   switch (attention.reason) {
@@ -439,7 +521,11 @@ export type BoardInboxThreadShell = Pick<
   | "pendingRuntimeRequest"
   | "latestVisibleMessage"
   | "lastVisitedAt"
+  | "updatedAt"
 >;
+
+/** A plain thread whose run is still running with no new output for this long raises Stalled. */
+export const BOARD_INBOX_THREAD_STALL_MS = 30 * 60_000;
 
 export interface BoardThreadInboxContext {
   readonly environmentId: string;
@@ -524,6 +610,21 @@ export function boardThreadInboxItem(
   // Not yet known which threads are cards': a card's thread must never flash in as Info.
   if (!ctx.cardThreadIdsComplete) return null;
   const runKey = `thread:${ctx.environmentId}:${thread.id}:${thread.latestRunId ?? "none"}`;
+  if (thread.status === "running") {
+    // Silent past the stall time: the clock pass holds it back until then.
+    const lastMs = toMs(thread.updatedAt);
+    if (lastMs === null) return null;
+    const stalledAt = lastMs + BOARD_INBOX_THREAD_STALL_MS;
+    return {
+      ...base,
+      key: `${runKey}:stalled`,
+      type: "stalled",
+      reason: "stalled",
+      requestId: null,
+      waitingSince: toIso(thread.updatedAt),
+      settleUntil: stalledAt,
+    };
+  }
   const completedAt = toIso(thread.latestRunCompletedAt);
   if (thread.status === "failed") {
     return {
@@ -689,6 +790,8 @@ export function boardInboxClockPass<T extends BoardInboxItem>(
   const returnCounts = new Map<string, number>();
   let nextBoundary: number | null = null;
   const boundary = (at: number) => {
+    // An infinite hold (a running stall with no known timeout) never needs a timer.
+    if (!Number.isFinite(at)) return;
     if (at > now && (nextBoundary === null || at < nextBoundary)) nextBoundary = at;
   };
   for (const item of ranked) {
@@ -707,10 +810,17 @@ export function boardInboxClockPass<T extends BoardInboxItem>(
         }
         returnCounts.set(item.key, snooze.count);
       }
-    } else if (item.snoozedUntil !== null && now < item.snoozedUntil) {
-      boundary(item.snoozedUntil);
-      snoozed.push({ item, until: item.snoozedUntil, count: null });
-      continue;
+    } else {
+      const settleUntil = item.settleUntil ?? null;
+      if (settleUntil !== null && now < settleUntil) {
+        boundary(settleUntil);
+        continue;
+      }
+      if (item.snoozedUntil !== null && now < item.snoozedUntil) {
+        boundary(item.snoozedUntil);
+        snoozed.push({ item, until: item.snoozedUntil, count: null });
+        continue;
+      }
     }
     needsYou.push(item);
   }

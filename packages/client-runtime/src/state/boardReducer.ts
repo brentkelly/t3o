@@ -58,6 +58,8 @@ function preserveAbsentShellFields(
   // T3o: the park stamp rides only the snapshot and `card-stalled`, which strips and
   // re-applies it, so a card delta always keeps it (T3O-158).
   const parkedAt = next.parkedAt ?? existing.parkedAt;
+  // T3o: the stall episode start rides the same way, on a running step too (T3O-161).
+  const stallSince = next.stallSince ?? existing.stallSince;
   // The review slice rides or rests as a whole: `reviewOutcome` present means
   // the producer saw the ledger, so every key it holds is authoritative.
   const carryReview = next.reviewOutcome === undefined && existing.reviewOutcome !== undefined;
@@ -74,6 +76,7 @@ function preserveAbsentShellFields(
     planCount === next.planCount &&
     usage === next.usage &&
     parkedAt === next.parkedAt &&
+    stallSince === next.stallSince &&
     !carryReview &&
     !carryStall &&
     !carryQueuedBy
@@ -99,6 +102,7 @@ function preserveAbsentShellFields(
     ...(planCount === undefined ? {} : { planCount }),
     ...(usage === undefined ? {} : { usage }),
     ...(parkedAt === undefined ? {} : { parkedAt }),
+    ...(stallSince === undefined ? {} : { stallSince }),
     ...(carryQueuedBy ? { queuedBy: existing.queuedBy } : {}),
     ...(carryQueuedBy && existing.queuedDetail !== undefined
       ? { queuedDetail: existing.queuedDetail }
@@ -341,7 +345,8 @@ export function applyBoardShellStreamEvent(
           card.stepChecksFix === event.stepChecksFix &&
           card.stalledReason === nextStalledReason &&
           card.retryAt === nextRetryAt &&
-          card.parkedAt === event.parkedAt
+          card.parkedAt === event.parkedAt &&
+          card.stallSince === event.stallSince
         ) {
           return card;
         }
@@ -354,6 +359,7 @@ export function applyBoardShellStreamEvent(
         // Key-optional and authoritative here too: absent means false.
         delete stripped.stepChecksFix;
         delete stripped.parkedAt;
+        delete stripped.stallSince;
         // Every emitter of this delta leaves the step out of the queue, so the
         // limit that held it goes with it.
         if (!event.queued) delete stripped.queuedBy;
@@ -369,6 +375,7 @@ export function applyBoardShellStreamEvent(
           ...(nextStalledReason === undefined ? {} : { stalledReason: nextStalledReason }),
           ...(nextRetryAt === undefined ? {} : { retryAt: nextRetryAt }),
           ...(event.parkedAt === undefined ? {} : { parkedAt: event.parkedAt }),
+          ...(event.stallSince === undefined ? {} : { stallSince: event.stallSince }),
         };
       });
       return { ...snapshot, cards: nextCards };

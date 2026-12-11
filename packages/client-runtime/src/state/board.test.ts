@@ -407,6 +407,36 @@ describe("board shell reducer", () => {
     expect(resumed.cards?.[0]?.parkedAt).toBeUndefined();
   });
 
+  it("stallSince rides card-stalled on a running step and survives card upserts (T3O-161)", () => {
+    const running = {
+      kind: "card-stalled" as const,
+      cardId: BoardCardId.make("card-1"),
+      stalled: false,
+      stepRunning: true,
+      held: false,
+      stepAwaiting: null,
+      stepConflictFix: false,
+      queued: false,
+    };
+    const nudged = applyBoardShellStreamEvent(
+      snapshot({ cards: [cardShell("card-1", { stage: BOARD_SEED_STAGE_IDS.building })] }),
+      { ...running, sequence: 2, stallSince: NOW },
+    );
+    expect(nudged.cards?.[0]?.stallSince).toBe(NOW);
+    // The same delta again changes nothing.
+    const again = applyBoardShellStreamEvent(nudged, { ...running, sequence: 3, stallSince: NOW });
+    expect(again.cards?.[0]).toBe(nudged.cards?.[0]);
+    const upserted = applyBoardShellStreamEvent(nudged, {
+      kind: "card-upserted",
+      sequence: 3,
+      card: cardShell("card-1", { stage: BOARD_SEED_STAGE_IDS.building, title: "Renamed" }),
+    });
+    expect(upserted.cards?.[0]?.title).toBe("Renamed");
+    expect(upserted.cards?.[0]?.stallSince).toBe(NOW);
+    const cleared = applyBoardShellStreamEvent(upserted, { ...running, sequence: 4 });
+    expect(cleared.cards?.[0]?.stallSince).toBeUndefined();
+  });
+
   it("inbox-changed replaces the state and keeps the epoch; a stage change prunes it (T3O-158)", () => {
     const itemKey = `card:card-1:question:${BOARD_SEED_STAGE_IDS.building}`;
     const start = snapshot({
