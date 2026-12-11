@@ -1007,10 +1007,11 @@ const make = Effect.gen(function* () {
   // T3o: this server's own threads, board or not, to keep builds off a busy board server (T3O-143).
   const localThreads = yield* Effect.serviceOption(LocalThreadGateway);
 
-  // T3o: what `clear-stall`'s recovered event is told apart by (T3O-161).
-  const CLEAR_STALL_COMMAND_PREFIX = "server:board-clear-stall:";
+  const commandIdPrefix = (tag: string) => `server:board-${tag}:`;
   const commandId = (tag: string) =>
-    crypto.uuidV4().pipe(Effect.map((uuid) => CommandId.make(`server:board-${tag}:${uuid}`)));
+    crypto.uuidV4().pipe(Effect.map((uuid) => CommandId.make(`${commandIdPrefix(tag)}${uuid}`)));
+  // T3o: what `clear-stall`'s recovered event is told apart by (T3O-161).
+  const CLEAR_STALL_COMMAND_PREFIX = commandIdPrefix("clear-stall");
   const freshThreadId = crypto.uuidV4().pipe(Effect.map((uuid) => ThreadId.make(`thread-${uuid}`)));
 
   const readBoard = boardEngine.getReadModel.pipe(
