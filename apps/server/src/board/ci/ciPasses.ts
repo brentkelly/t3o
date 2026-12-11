@@ -89,8 +89,9 @@ export interface BoardCiPassEntry {
 export interface BoardCiPasses {
   /** Start a pass now if its card has the room (true), or queue it (false). */
   readonly start: (request: BoardCiPassRequest) => Effect.Effect<boolean>;
-  /** Start every queued pass whose card now has the room, oldest first. */
-  readonly admitQueued: Effect.Effect<void>;
+  /** Start every queued pass whose card now has the room, oldest first. `held` keeps a
+      card's pass queued (T3o: a suspended card, T3O-159). */
+  readonly admitQueued: (held?: (cardId: string) => boolean) => Effect.Effect<void>;
   /** Stop the card's pass, running, finishing or queued, recording nothing;
       returns the run id it stopped, or null. The fiber is interrupted on a
       fiber of its own, so this never waits on it. */
@@ -274,14 +275,17 @@ export const makeBoardCiPasses = Effect.fn("makeBoardCiPasses")(function* (
     return false;
   });
 
-  const admitQueued: BoardCiPasses["admitQueued"] = Effect.gen(function* () {
-    for (const [cardId, request] of queued) {
-      // Capacity is per worker, so a full worker must not hold back the rest.
-      if (!(yield* tryStart(request))) continue;
-      // The runner's first step report moves the card from queued to running.
-      queued.delete(cardId);
-    }
-  });
+  const admitQueued: BoardCiPasses["admitQueued"] = Effect.fn("BoardCiPasses.admitQueued")(
+    function* (held) {
+      for (const [cardId, request] of queued) {
+        if (held?.(cardId) === true) continue;
+        // Capacity is per worker, so a full worker must not hold back the rest.
+        if (!(yield* tryStart(request))) continue;
+        // The runner's first step report moves the card from queued to running.
+        queued.delete(cardId);
+      }
+    },
+  );
 
   const cancel: BoardCiPasses["cancel"] = Effect.fn("BoardCiPasses.cancel")(function* (cardId) {
     const waiting = queued.get(String(cardId));

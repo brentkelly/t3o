@@ -137,6 +137,10 @@ import {
   checkBoardCardWorktree,
   submitBoardCardForMerge,
   unarchiveBoardCard,
+  eliminateBoardCard,
+  uneliminateBoardCard,
+  type EliminateBoardCardInput,
+  type UneliminateBoardCardInput,
   undeleteBoardLabel,
   unlinkBoardCardThread,
   updateBoardCard,
@@ -1340,6 +1344,15 @@ export function createBoardEnvironmentAtoms<R, ER>(
     unarchiveCard: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:board:unarchive-card",
       execute: (input: UnarchiveBoardCardInput) => unarchiveBoardCard(input),
+    }),
+    // T3o: Eliminate and its Undo (T3O-159).
+    eliminateCard: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:board:eliminate-card",
+      execute: (input: EliminateBoardCardInput) => eliminateBoardCard(input),
+    }),
+    uneliminateCard: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:board:uneliminate-card",
+      execute: (input: UneliminateBoardCardInput) => uneliminateBoardCard(input),
     }),
     /** Irreversible: the card, its threads, its worktree and its branches all
         go. Only ever wire this to a confirmed user action. */

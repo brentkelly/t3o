@@ -150,6 +150,8 @@ import {
   DEFAULT_BOARD_BRANCH_UPDATE_PROMPT,
   type BoardMergeFixKind,
   isBoardCardScheduleDue,
+  isBoardCardSuspended,
+  boardSuspensionPausesStep,
   isBoardParkedStepStatus,
   isBoardTerminalStepStatus,
   effectiveBoardRuntimeMode,
@@ -3413,6 +3415,8 @@ const make = Effect.gen(function* () {
     const card = board.cards.find((candidate) => candidate.id === cardId);
     const state = boardCardStepState(board, cardId);
     if (card === undefined || state === null || state.threadId === null) return null;
+    // T3o: a suspended card is sent nothing; the policy stays owed until the lift (T3O-159).
+    if (isBoardCardSuspended(card)) return null;
     if (state.status !== "running" && state.status !== "awaiting-input") return null;
     if (planReviewUnderwayStep({ board, card, settings }) === null) return null;
     const policy = planReviewPolicy({ board, card, settings, state });
@@ -4086,7 +4090,11 @@ const make = Effect.gen(function* () {
       yield* capacityAdmission.value.releaseForWaiting();
       yield* capacityAdmission.value.resizeGrants();
     }
-    yield* ciPasses.admitQueued;
+    // T3o: a suspended card's CI waits with its steps (T3O-159).
+    const suspendedCards = new Set(
+      (yield* readBoard).cards.filter(isBoardCardSuspended).map((card) => String(card.id)),
+    );
+    yield* ciPasses.admitQueued((cardId) => suspendedCards.has(cardId));
     // A snapshot: a retry may settle its own entry while the pass walks them.
     for (const [cardId, waiting] of Array.from(ciWaitingForRoom)) {
       const card = (yield* readBoard).cards.find((candidate) => candidate.id === cardId);
@@ -4098,6 +4106,7 @@ const make = Effect.gen(function* () {
         ciWaitingForRoom.delete(cardId);
         continue;
       }
+      if (isBoardCardSuspended(card)) continue;
       yield* waiting.retry;
     }
     const board = yield* readBoard;
@@ -4119,6 +4128,8 @@ const make = Effect.gen(function* () {
       if (state.status !== "pending" && state.status !== "queued") continue;
       const card = board.cards.find((candidate) => candidate.id === state.cardId);
       if (card === undefined || card.archivedAt !== null) continue;
+      // T3o: a suspended card is held above every branch, Force start included (T3O-159).
+      if (isBoardCardSuspended(card)) continue;
       // A card moving to another worker holds until its new worktree is
       // ready, and one whose move failed until a human retries or picks
       // another worker — its old worktree is gone.
@@ -4856,6 +4867,10 @@ const make = Effect.gen(function* () {
       move, which CI's human rules do not hold back. */
   const advanceFromCi = Effect.fn("board-supervisor-advanceFromCi")(function* (card: BoardCard) {
     const board = yield* readBoard;
+    // T3o: the move would clear a suspension by automation, so a suspended card waits in CI and
+    // the lift moves it (T3O-159).
+    const live = board.cards.find((candidate) => candidate.id === card.id);
+    if (live !== undefined && isBoardCardSuspended(live)) return;
     const next = boardNextStageId(board, BOARD_SEED_STAGE_IDS.ci, card.projectId);
     if (next === null) return;
     yield* dispatch({
@@ -4866,6 +4881,19 @@ const make = Effect.gen(function* () {
       createdAt: yield* nowIso,
     });
   });
+
+  /** T3o: a pass that passed, or CI switched off, while the card was suspended (T3O-159). */
+  const advanceCiPassedWhileSuspended = Effect.fn("board-supervisor-advanceCiPassedWhileSuspended")(
+    function* (cardId: BoardCardId) {
+      const board = yield* readBoard;
+      const card = board.cards.find((candidate) => candidate.id === cardId);
+      if (card === undefined || card.archivedAt !== null || isBoardCardSuspended(card)) return;
+      if (card.stage !== BOARD_SEED_STAGE_IDS.ci || ciPasses.current(card.id) !== null) return;
+      if (card.ci?.phase === "passed" || !isBoardCiSwitchedOn(board, card.projectId)) {
+        yield* advanceFromCi(card);
+      }
+    },
+  );
 
   /**
    * CI was switched off for the card's project while it sat in CI:
@@ -7431,7 +7459,8 @@ const make = Effect.gen(function* () {
   const autoMergeCard = Effect.fn("board-supervisor-autoMergeCard")(function* (card: BoardCard) {
     // A blocked card already shows the callout naming its dependency, so no hold and no rung are
     // recorded. The merge gate is not due while it is blocked and fires once it is not (T3O-116).
-    if (card.blocked) return;
+    // T3o: a suspended card is not merged; the merge gate fires again on the lift (T3O-159).
+    if (card.blocked || isBoardCardSuspended(card)) return;
     const outcome = yield* attemptCardMerge(card.id);
     yield* recordAutoMergeOutcome(card.id, outcome, { resetLadder: false });
     yield* hintMergeQueue(card.id);
@@ -9048,7 +9077,13 @@ const make = Effect.gen(function* () {
     workspace: BoardCardWorkspace,
     worktree: { readonly path: string; readonly branch: string },
     stillWanted: Effect.Effect<boolean>,
+    options?: {
+      /** T3o: never remove unsaved work (T3O-159): a snapshot that can't hold it all hands the
+          worktree to the safety rule instead of forcing it out. */
+      readonly requireSaved?: boolean;
+    },
   ) {
+    const requireSaved = options?.requireSaved === true;
     const gone = yield* workspace
       .goneWorktreePath({ worktreePath: worktree.path, branch: worktree.branch })
       .pipe(Effect.orElseSucceed(() => ({ path: null })));
@@ -9069,6 +9104,11 @@ const make = Effect.gen(function* () {
       );
     if (Result.isFailure(snapshot)) {
       if (snapshot.failure._tag === "WorkerUnavailable") return "failed" as const;
+      if (requireSaved) {
+        return {
+          fallback: `Uncommitted changes could not be saved: ${snapshot.failure.detail}`,
+        } as const;
+      }
       unsaved = `Removed the worktree on ${machine} without saving any uncommitted work or unpushed commits in it, which couldn't be checked or saved: ${snapshot.failure.detail}`;
     } else if (
       snapshot.success.outcome === "over-cap" ||
@@ -9082,6 +9122,9 @@ const make = Effect.gen(function* () {
         snapshot.success.outcome === "over-cap"
           ? ` (${formatBoardBytes(snapshot.success.bytes)}), which are over the ${formatBoardBytes(BOARD_WORKTREE_SNAPSHOT_CAP_BYTES)} snapshot cap`
           : `, since ${snapshot.success.path} is a nested repository or submodule with changes, which a snapshot can't hold`;
+      if (requireSaved) {
+        return { fallback: `Uncommitted changes could not be saved${why}` } as const;
+      }
       unsaved = `Removed the worktree on ${machine} without saving its uncommitted changes${why}`;
     } else if (snapshot.success.outcome === "snapshotted" && snapshot.success.reused !== true) {
       yield* noteSaved(
@@ -9132,7 +9175,11 @@ const make = Effect.gen(function* () {
       return { outcome: "failed" } satisfies BoardCardReclaimAttempt;
     }
     const trigger = options?.trigger ?? "sweep";
-    const mode = (yield* boardSettings).lifecycle.worktreeAtDone;
+    // T3o: an eliminated card's worktree is removed whatever the setting says, but only once its
+    // work is saved; every later pass asks the same, so it never falls back to a forced remove
+    // (T3O-159). An unarchived card has lost the marker, and follows the setting again.
+    const eliminated = worktree.removal === "eliminate" && card.archivedAt !== null;
+    const mode = eliminated ? "remove" : (yield* boardSettings).lifecycle.worktreeAtDone;
     const key = String(card.id);
     if (reclaimingCards.has(key)) return { outcome: "busy" } satisfies BoardCardReclaimAttempt;
     // Claimed before the first yield: a sweep or Check again arriving mid-stop answers busy.
@@ -9156,6 +9203,7 @@ const make = Effect.gen(function* () {
             workspace,
             { path: worktree.path, branch: worktree.branch },
             stillWanted,
+            { requireSaved: eliminated },
           ).pipe(
             Effect.catchCause((cause) =>
               Effect.logWarning("board supervisor: worktree removal failed", {
@@ -9514,6 +9562,8 @@ const make = Effect.gen(function* () {
 
   // Pending group-archive discards the sweep has already retried this process.
   const sweptDiscards = new Set<BoardCardId>();
+  // T3o: when the sweep last retried each eliminated card's pull request close (T3O-159).
+  const eliminatedCloseTriedAt = new Map<BoardCardId, number>();
   // When each worktree was last probed: a kept one is still retried on this interval, since
   // what keeps it (a dirty tree, unpushed or unmerged work) usually clears outside the board.
   const worktreeProbedAt = new Map<BoardCardId, number>();
@@ -9561,6 +9611,16 @@ const make = Effect.gen(function* () {
           yield* discardCardBranchWork(card.id);
         }
         continue;
+      }
+      // T3o: an Eliminate's pull request close that failed or was cut off by a restart (T3O-159).
+      if (
+        card.archivedAt !== null &&
+        card.worktree?.removal === "eliminate" &&
+        card.pullRequest?.state === "open" &&
+        nowMs - (eliminatedCloseTriedAt.get(card.id) ?? -Infinity) >= KEPT_WORKTREE_REPROBE_MS
+      ) {
+        eliminatedCloseTriedAt.set(card.id, nowMs);
+        yield* closeEliminatedPullRequest(card);
       }
       if (card.worktree === null || card.worktree.status !== "ready") continue;
       if (
@@ -10068,8 +10128,10 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           if (mergeQueueWaking.has(keyString)) return null;
           yield* dropAbandonedQueuePlaces(key);
-          // A blocked card keeps its place but waits on its dependency, not its turn.
-          const next = boardMergeQueueOrder(yield* readBoard, key).find((card) => !card.blocked);
+          // A blocked or suspended card keeps its place but is not woken until that clears.
+          const next = boardMergeQueueOrder(yield* readBoard, key).find(
+            (card) => !card.blocked && !isBoardCardSuspended(card),
+          );
           if (next === undefined) return null;
           if ((yield* mergeQueueHolders(key)).length > 0) return null;
           const counts = boardCardMergeStayCounts(next);
@@ -11913,6 +11975,10 @@ const make = Effect.gen(function* () {
   ) {
     const threadId = state.threadId;
     if (threadId === null) return "the planning step has no thread";
+    // T3o: the send alone would wake a suspended card's agent. Nothing is held in memory: the
+    // lift re-runs the whole steer from the card's pending Auto-plan record (T3O-159).
+    const steered = (yield* readBoard).cards.find((candidate) => candidate.id === cardId);
+    if (steered !== undefined && isBoardCardSuspended(steered)) return null;
     const wasHumanInLoop = state.humanInLoop;
     if (wasHumanInLoop) {
       yield* dispatch({
@@ -12011,6 +12077,15 @@ const make = Effect.gen(function* () {
       state.stepId === card.stage &&
       !isBoardTerminalStepStatus(state.status)
     ) {
+      // T3o: a suspended card's thread is steered when the suspension lifts (T3O-159).
+      const live = board.cards.find((candidate) => candidate.id === card.id);
+      if (live !== undefined && isBoardCardSuspended(live)) {
+        yield* autoPlanNote(
+          card.id,
+          "Auto-plan is on. The card is suspended, so the planning thread gets the instruction when it resumes.",
+        );
+        return { outcome: "steered" } as const;
+      }
       yield* autoPlanNote(
         card.id,
         autoSignOff
@@ -12345,6 +12420,58 @@ const make = Effect.gen(function* () {
   });
 
   /** The auto-plan instruction a usage-limited planning thread was waiting for. */
+  /**
+   * T3o: the engine's own limit resume runs a turn on the thread it armed, which a suspension
+   * cannot disarm; on a suspended card that turn is stopped, and a deferred steer waits (T3O-159).
+   */
+  const holdSuspendedLimitResume = Effect.fn("board-supervisor-holdSuspendedLimitResume")(
+    function* (threadId: ThreadId) {
+      const found = stepThreadCard(yield* readBoard, threadId);
+      if (found === null || !isBoardCardSuspended(found.card)) return false;
+      yield* logged(
+        "thread.interrupt",
+        threads.interrupt({ commandId: yield* commandId("interrupt-suspended"), threadId }),
+      );
+      return true;
+    },
+  );
+
+  /**
+   * T3o: a lifted suspension re-runs the Auto-plan steer it held back (T3O-159). The steer's
+   * first act retunes the step unattended, so a pending run on a step still human-in-the-loop
+   * is one that was never steered, which survives a restart where an in-memory note would not.
+   */
+  const steerAutoPlanAfterLift = Effect.fn("board-supervisor-steerAutoPlanAfterLift")(function* (
+    cardId: BoardCardId,
+  ) {
+    const board = yield* readBoard;
+    const card = board.cards.find((candidate) => candidate.id === cardId);
+    if (card === undefined || card.archivedAt !== null || isBoardCardSuspended(card)) return;
+    if (!isBoardCardAutoPlanPending(card)) return;
+    const state = boardCardStepState(board, card.id);
+    if (
+      state === null ||
+      state.threadId === null ||
+      state.stepId !== card.stage ||
+      isBoardTerminalStepStatus(state.status) ||
+      !state.humanInLoop
+    ) {
+      return;
+    }
+    if (planReviewUnderwayStep({ board, card, settings: yield* boardSettings }) !== null) return;
+    const failure = yield* steerPlanningThread(
+      card.id,
+      state,
+      boardAutoPlanInstruction(automationIn(board, card).autoSignOff.value),
+    );
+    if (failure !== null) {
+      yield* endAutoPlan(
+        card.id,
+        `Auto-plan could not reach the planning thread, so nothing will be planned automatically: ${failure}`,
+      );
+    }
+  });
+
   const deliverDeferredSteer = Effect.fn("board-supervisor-deliverDeferredSteer")(function* (
     threadId: ThreadId,
   ) {
@@ -12441,7 +12568,10 @@ const make = Effect.gen(function* () {
           stageRole === "merge" ? (mergeAwaitingConflictFix.get(String(card.id)) ?? null) : null;
         if (
           stageRole === "merge" &&
-          (mergeAwaitingConflictFix.delete(String(card.id)) || (yield* cardAutoMergeArmed(card)))
+          (mergeAwaitingConflictFix.delete(String(card.id)) || (yield* cardAutoMergeArmed(card))) &&
+          // T3o: a fix that lands under a suspension merges nothing; an armed card's merge gate
+          // fires again on the lift (T3O-159).
+          !isBoardCardSuspended((yield* readCard(card.id)) ?? card)
         ) {
           // Release the fix's thread first: left live, `hasLiveStageThread` would make the next
           // Merge click on a re-conflict open nothing while the card claims to be resolving.
@@ -12705,6 +12835,7 @@ const make = Effect.gen(function* () {
     const nowMs = Date.parse(yield* nowIso);
     for (const card of board.cards) {
       if (card.scheduledStartAt === null || card.archivedAt !== null) continue;
+      if (isBoardCardSuspended(card)) continue;
       if (!isBoardCardScheduleDue(card.scheduledStartAt, nowMs)) continue;
       yield* fireCardSchedule(card);
     }
@@ -12745,6 +12876,37 @@ const make = Effect.gen(function* () {
   const sweepAutoArchives = fireDueAutoArchives().pipe(
     Effect.catchCause((cause) =>
       Effect.logWarning("board supervisor: auto-archive sweep failed", {
+        cause: Cause.pretty(cause),
+      }),
+    ),
+  );
+
+  /**
+   * T3o: commit every Eliminate whose window has passed (T3O-159). The suspension is persisted, so
+   * a restart inside the window commits on the first tick after it. The decider re-checks the
+   * window, so an Undo landing between this read and the dispatch wins.
+   */
+  const fireDueEliminations = Effect.fn("board-supervisor-fireDueEliminations")(function* () {
+    const board = yield* readBoard;
+    const now = yield* nowIso;
+    const nowMs = Date.parse(now);
+    for (const card of board.cards) {
+      const suspension = card.suspension;
+      if (card.archivedAt !== null || suspension?.kind !== "eliminating") continue;
+      if (Date.parse(suspension.commitAt) > nowMs) continue;
+      yield* dispatchOptional({
+        type: "board.card.archive",
+        commandId: yield* commandId("eliminate"),
+        cardId: card.id,
+        eliminate: true,
+        createdAt: now,
+      });
+    }
+  });
+
+  const sweepEliminations = fireDueEliminations().pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("board supervisor: eliminate sweep failed", {
         cause: Cause.pretty(cause),
       }),
     ),
@@ -12929,6 +13091,17 @@ const make = Effect.gen(function* () {
   const handleCardUpdated = Effect.fn("board-supervisor-handleCardUpdated")(function* (
     event: Extract<BoardEvent, { type: "board.card-updated" }>,
   ) {
+    // T3o: a suspension stops the card's work as it lands; a lift delivers what it held back
+    // (T3O-159). A plan review policy it held is delivered at the end, as for any edit.
+    const suspensionChange = event.payload.suspensionChange?.change;
+    if (suspensionChange === "started") {
+      yield* pauseSuspendedStep(event.payload.cardId);
+    } else if (suspensionChange !== undefined) {
+      yield* steerAutoPlanAfterLift(event.payload.cardId);
+      yield* advanceCiPassedWhileSuspended(event.payload.cardId);
+    }
+    // A suspension frees the card's merge queue turn; a lift may make it the next one woken.
+    if (suspensionChange !== undefined) yield* hintMergeQueue(event.payload.cardId);
     yield* applyCardUpdate(event);
     // T3o: a parent's plan edit forwarded onto this brief-only child (T3O-156).
     if (event.payload.forwardedFromCardId !== undefined) {
@@ -12941,6 +13114,18 @@ const make = Effect.gen(function* () {
     // T3o: a plan review policy change (rounds, unattended) reaches an idle planning thread
     // now, a busy one at its turn end (T3O-104).
     yield* steerPlanReviewPolicy(event.payload.cardId, { idleOnly: true });
+  });
+
+  /** T3o: pause the step a suspension stops, releasing its slot (T3O-159). */
+  const pauseSuspendedStep = Effect.fn("board-supervisor-pauseSuspendedStep")(function* (
+    cardId: BoardCardId,
+  ) {
+    const board = yield* readBoard;
+    const card = board.cards.find((candidate) => candidate.id === cardId);
+    const state = boardCardStepState(board, cardId);
+    if (card === undefined || state === null || !isBoardCardSuspended(card)) return;
+    if (!boardSuspensionPausesStep(state)) return;
+    yield* pauseStepNow({ card, state });
   });
 
   const applyCardUpdate = Effect.fn("board-supervisor-applyCardUpdate")(function* (
@@ -13042,7 +13227,13 @@ const make = Effect.gen(function* () {
       !(owedPolicy.state.planReviewPolicySent ?? "").includes(
         `unattended=${owedPolicy.policy.unattended};`,
       );
-    if (state.threadId !== null && state.status !== "paused" && !reviewDriven) {
+    // T3o: a suspended card's agent is not woken by a stance turn either (T3O-159).
+    if (
+      state.threadId !== null &&
+      state.status !== "paused" &&
+      !reviewDriven &&
+      !isBoardCardSuspended(card)
+    ) {
       const text = desired
         ? BOARD_HUMAN_IN_LOOP_SWITCH_INSTRUCTION
         : isReviewDecidingStep(state)
@@ -13083,23 +13274,70 @@ const make = Effect.gen(function* () {
 
   /** Close a card's open pull request on the forge. Best-effort: a
       refusal is logged, and the branch deletion that follows a discard closes
-      it on most hosts anyway. */
+      it on most hosts anyway. Whether it was closed now. */
   const closeCardPullRequest = Effect.fn("board-supervisor-closeCardPullRequest")(function* (
     card: BoardCard,
     pullRequest: BoardCard["pullRequest"],
   ) {
-    if (pullRequest === null || pullRequest.state !== "open") return;
+    if (pullRequest === null || pullRequest.state !== "open") return false;
     const workspace = yield* workspaceFor(card);
-    yield* workspace.closePullRequest({ number: pullRequest.number }).pipe(
+    return yield* workspace.closePullRequest({ number: pullRequest.number }).pipe(
+      Effect.as(true),
       Effect.catchCause((cause) =>
         Effect.logWarning("board supervisor: closing a discarded pull request failed", {
           cardId: card.id,
           number: pullRequest.number,
           cause: Cause.pretty(cause),
-        }),
+        }).pipe(Effect.as(false)),
       ),
     );
   });
+
+  /**
+   * T3o: an eliminated card's pull request (T3O-159). Eliminate keeps the branch, so it is closed
+   * here and a landed close recorded. The sweep retries a failed one off the worktree's marker; a
+   * failed close records a PR merged or closed elsewhere, as archived cards are never refreshed.
+   */
+  const closeEliminatedPullRequest = Effect.fn("board-supervisor-closeEliminatedPullRequest")(
+    function* (card: BoardCard, options: { readonly archiveEvent?: boolean } = {}) {
+      const pullRequest = card.pullRequest;
+      if (card.archivedAt === null) return;
+      // The archive event says Eliminate even for a card with no worktree to carry the marker.
+      if (options.archiveEvent !== true && card.worktree?.removal !== "eliminate") return;
+      if (pullRequest === null || pullRequest.state !== "open") return;
+      if (!(yield* closeCardPullRequest(card, pullRequest))) {
+        const found = yield* (yield* workspaceFor(card))
+          .getPullRequest({ number: pullRequest.number, force: true })
+          .pipe(Effect.orElseSucceed(() => null));
+        if (found === null || found.number !== pullRequest.number || found.state === "open") return;
+        yield* dispatchOptional({
+          type: "board.card.record-pull-request",
+          commandId: yield* commandId("eliminate-pr-settled"),
+          cardId: card.id,
+          pullRequest: {
+            ...pullRequest,
+            state: found.state,
+            ...boardClosedAtOf(found),
+            checkedAt: yield* nowIso,
+          },
+          createdAt: yield* nowIso,
+        });
+        return;
+      }
+      yield* dispatchOptional({
+        type: "board.card.record-pull-request",
+        commandId: yield* commandId("eliminate-pr-closed"),
+        cardId: card.id,
+        pullRequest: {
+          ...pullRequest,
+          state: "closed",
+          closedAt: yield* nowIso,
+          checkedAt: yield* nowIso,
+        },
+        createdAt: yield* nowIso,
+      });
+    },
+  );
 
   /** Report a branch deletion onto the card's rail, as Done's cleanup does. */
   const recordBranchDeletion = Effect.fn("board-supervisor-recordBranchDeletion")(function* (
@@ -13288,6 +13526,12 @@ const make = Effect.gen(function* () {
         yield* cardCleanupWorker.enqueue({ kind: "discard", cardId: earlier.id });
       }
     } else {
+      // T3o: an Eliminate stops its agents and closes its pull request; the ordinary reclaim
+      // below removes the worktree (its marker says so) and keeps the branch (T3O-159).
+      if (event.payload.eliminate === true) {
+        yield* stopCardThreads(card);
+        yield* closeEliminatedPullRequest(card, { archiveEvent: true });
+      }
       // Off this worker: the reclaim fetches from the remote first.
       yield* cardCleanupWorker.enqueue({ kind: "reclaim", cardId: card.id });
     }
@@ -13884,12 +14128,30 @@ const make = Effect.gen(function* () {
    */
   const resumeParkedStep = Effect.fn("board-supervisor-resumeParkedStep")(function* (
     threadId: ThreadId,
-    options: { readonly usageLimitOnly?: boolean } = {},
+    options: { readonly usageLimitOnly?: boolean; readonly byHuman?: boolean } = {},
   ) {
     const board = yield* readBoard;
     const found = stepThreadCard(board, threadId);
     if (found === null) return false;
-    if (!isBoardParkedStepStatus(found.state.status)) return false;
+    // T3o: only a person lifts a suspension; every board-originated resume lands here and stops
+    // (T3O-159). A human's turn or answer resumes the step and lifts it in one command.
+    const byHuman = options.byHuman === true;
+    if (isBoardCardSuspended(found.card) && !byHuman) return false;
+    if (!isBoardParkedStepStatus(found.state.status)) {
+      // T3o: a person's turn lifts a suspension whatever the step is doing, a queued one or one
+      // whose pause has not landed yet; the decider lifts without resuming (T3O-159).
+      if (byHuman && isBoardCardSuspended(found.card) && found.card.archivedAt === null) {
+        yield* dispatchOptional({
+          type: "board.card.resume-step",
+          commandId: yield* commandId("resume-step-lift"),
+          cardId: found.card.id,
+          stepId: found.state.stepId,
+          byHuman: true,
+          createdAt: yield* nowIso,
+        });
+      }
+      return false;
+    }
     // The engine's limit resume speaks only for the limit it was holding: a
     // step a human paused, or one waiting on a question, stays parked.
     if (
@@ -13907,6 +14169,7 @@ const make = Effect.gen(function* () {
       commandId: yield* commandId("resume-step"),
       cardId: found.card.id,
       stepId: found.state.stepId,
+      ...(byHuman ? { byHuman: true as const } : {}),
       createdAt: yield* nowIso,
     });
     if (!landed) return false;
@@ -13947,7 +14210,7 @@ const make = Effect.gen(function* () {
 
   const handleTurnStartRequested = Effect.fn("board-supervisor-handleTurnStartRequested")(
     function* (signal: Extract<ThreadSignal, { type: "turn-requested" }>) {
-      yield* resumeParkedStep(signal.threadId);
+      yield* resumeParkedStep(signal.threadId, { byHuman: !signal.byBoard });
       // After the resume: a turn typed into a paused step both resumes and steers it.
       yield* noteHumanTurn(signal);
     },
@@ -14000,6 +14263,16 @@ const make = Effect.gen(function* () {
       humanInLoop: state.humanInLoop,
       hasSucceeded,
     });
+    // T3o: a suspension applied while this step's worker was away paused nothing there; a step
+    // still working is stopped now (T3O-159). A finished one advances, which ends the suspension.
+    if (
+      decision.kind !== "advance" &&
+      isBoardCardSuspended(card) &&
+      boardSuspensionPausesStep(state)
+    ) {
+      yield* pauseStepNow({ card, state });
+      return "reschedule" as const;
+    }
     switch (decision.kind) {
       case "advance":
         yield* settleStep({ card, state, outcome: "succeeded" });
@@ -14636,7 +14909,8 @@ const make = Effect.gen(function* () {
         // (`parkForUsageLimit`): wake the step it parked, and nothing else.
         // Not a human turn, so it buys no free ending.
         return resumeParkedStep(signal.threadId, { usageLimitOnly: true }).pipe(
-          Effect.andThen(deliverDeferredSteer(signal.threadId)),
+          Effect.andThen(holdSuspendedLimitResume(signal.threadId)),
+          Effect.flatMap((held) => (held ? Effect.void : deliverDeferredSteer(signal.threadId))),
         );
       case "interrupt-requested":
         // A human pressing Stop on a board-run step. The board's own
@@ -14674,7 +14948,7 @@ const make = Effect.gen(function* () {
         if (!signal.answered) return Effect.void;
         return signal.byBoard === true
           ? resumeParkedStep(signal.threadId)
-          : resumeParkedStep(signal.threadId).pipe(
+          : resumeParkedStep(signal.threadId, { byHuman: true }).pipe(
               Effect.andThen(humanAnsweredPlanning(signal.threadId)),
             );
       case "todos-changed":
@@ -15044,6 +15318,8 @@ const make = Effect.gen(function* () {
       // A pass with nothing behind it is held on the second tick.
       Effect.andThen(sweepOrphanedCiPasses),
       Effect.andThen(sweepAutoArchives),
+      // T3o: Eliminate's undo window ends here (T3O-159).
+      Effect.andThen(sweepEliminations),
       // T3o: worker capacity's phase rule, settling and sync, then the upgrade (T3O-86).
       Effect.andThen(sweepCapacity),
       // T3o: a pending or queued row whose spawn was lost is `schedule()`'s, not a gate's;

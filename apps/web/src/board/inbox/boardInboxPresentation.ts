@@ -241,3 +241,25 @@ export function boardInboxThreadRef(
     ?.find((entry) => entry.threadId === item.threadId);
   return scopeThreadRef(link?.workerId ?? boardEnvironmentId, item.threadId as ThreadId);
 }
+
+/** What an armed Eliminate on a card item says it will do, before the second press commits. */
+export function boardInboxEliminateCopy(input: {
+  readonly cardKey: string;
+  readonly prNumber: number | null;
+  /** The card's other open items, as their type labels. */
+  readonly otherItems: ReadonlyArray<string>;
+  /** Keys of live cards that depend on this one. */
+  readonly dependents: ReadonlyArray<string>;
+}): ReadonlyArray<string> {
+  const pr = input.prNumber === null ? "" : `, closes PR #${input.prNumber}`;
+  const lines = [
+    `Archives ${input.cardKey}, stops its agents${pr} and deletes its worktree. The branch is kept. Uncommitted changes are saved to a recovery ref first; if they can't all be saved, the worktree is kept.`,
+  ];
+  if (input.otherItems.length > 0) {
+    lines.push(`Also clears its other open items: ${input.otherItems.join(", ")}.`);
+  }
+  if (input.dependents.length > 0) {
+    lines.push(`${input.dependents.join(", ")} will stop waiting on it.`);
+  }
+  return lines;
+}

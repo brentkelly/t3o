@@ -935,6 +935,7 @@ export function BoardCardDetail({
       inDoneStage: doneStageId !== null && card.stage === doneStageId,
       worktreeAtDone: boardSettings.lifecycle.worktreeAtDone,
       cancelledWork: boardCardWorktreeIsCancelledWork(card),
+      keptReason: card.worktree.reclaimBlockedReason,
     })
       ? {
           reason: boardCardWorktreeKeptReason(card.worktree.reclaimBlockedReason),

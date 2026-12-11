@@ -2250,6 +2250,39 @@ it.effect("a blocked queued card keeps its place, and the next card is woken ins
   ),
 );
 
+// T3O-159: a card eliminated while queued must not merge inside the undo window.
+it.effect("a suspended queued card keeps its place and is not merged; the next card is woken", () =>
+  withGovernor(
+    queueSetup({
+      cards: [
+        queueCard("card-one", {
+          suspension: {
+            kind: "eliminating",
+            at: QUEUED_AT,
+            commitAt: "2099-01-01T00:00:00.000Z",
+            resumeStep: false,
+          },
+          mergeStay: { ...emptyBoardCardMergeStay(null), queuedAt: QUEUED_AT },
+        }),
+        queueCard("card-two", {
+          mergeStay: { ...emptyBoardCardMergeStay(null), queuedAt: "2026-01-02T00:00:00.000Z" },
+        }),
+      ],
+      states: new Map(),
+    }),
+    (h) =>
+      Effect.gen(function* () {
+        yield* h.reactor.drain;
+        yield* h.reactor.tick;
+        yield* h.reactor.drain;
+        assert.strictEqual(attemptsOn(yield* h.mergeAttempts, "card-one"), 0);
+        assert.strictEqual(stayOf(yield* h.board, "card-one")?.queuedAt, QUEUED_AT);
+        assert.strictEqual(stageOf(yield* h.board, "card-one"), MERGE);
+        assert.strictEqual(stageOf(yield* h.board, "card-two"), DONE);
+      }),
+  ),
+);
+
 it.effect("Start now on a card that is not queued queues it behind the head", () =>
   withGovernor(
     queueSetup({
