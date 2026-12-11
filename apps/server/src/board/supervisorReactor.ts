@@ -13295,8 +13295,8 @@ const make = Effect.gen(function* () {
 
   /**
    * T3o: an eliminated card's pull request (T3O-159). Eliminate keeps the branch, so it is closed
-   * here and a landed close recorded. The sweep retries a failed one off the worktree's marker, so
-   * a card with no worktree gets the archive's one attempt, its pull request still shown open.
+   * here and a landed close recorded. The sweep retries a failed one off the worktree's marker; a
+   * failed close records a PR merged or closed elsewhere, as archived cards are never refreshed.
    */
   const closeEliminatedPullRequest = Effect.fn("board-supervisor-closeEliminatedPullRequest")(
     function* (card: BoardCard, options: { readonly archiveEvent?: boolean } = {}) {
@@ -13305,7 +13305,25 @@ const make = Effect.gen(function* () {
       // The archive event says Eliminate even for a card with no worktree to carry the marker.
       if (options.archiveEvent !== true && card.worktree?.removal !== "eliminate") return;
       if (pullRequest === null || pullRequest.state !== "open") return;
-      if (!(yield* closeCardPullRequest(card, pullRequest))) return;
+      if (!(yield* closeCardPullRequest(card, pullRequest))) {
+        const found = yield* (yield* workspaceFor(card))
+          .getPullRequest({ number: pullRequest.number, force: true })
+          .pipe(Effect.orElseSucceed(() => null));
+        if (found === null || found.number !== pullRequest.number || found.state === "open") return;
+        yield* dispatchOptional({
+          type: "board.card.record-pull-request",
+          commandId: yield* commandId("eliminate-pr-settled"),
+          cardId: card.id,
+          pullRequest: {
+            ...pullRequest,
+            state: found.state,
+            ...boardClosedAtOf(found),
+            checkedAt: yield* nowIso,
+          },
+          createdAt: yield* nowIso,
+        });
+        return;
+      }
       yield* dispatchOptional({
         type: "board.card.record-pull-request",
         commandId: yield* commandId("eliminate-pr-closed"),

@@ -146,7 +146,7 @@ function ActivityIcon({
       return <ArchiveRestoreIcon className={className} />;
     case "card-suspension":
       return payload?.suspension?.change === "started" ? (
-        <Trash2Icon className={cn(className, "text-destructive-foreground")} />
+        <Trash2Icon className={className} />
       ) : (
         <Undo2Icon className={className} />
       );

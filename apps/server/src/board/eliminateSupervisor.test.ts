@@ -396,6 +396,56 @@ describe("Eliminate's commit", () => {
     );
   });
 
+  it.effect(
+    "a close that keeps failing on a pull request merged elsewhere records it and stops",
+    () => {
+      const attempts = { count: 0 };
+      return withGovernor(
+        {
+          board: { cards: [eliminatedCard()], nextCardNumberByProject: {} },
+          settings: settings("keep"),
+          pullRequest: null,
+          pullRequestByNumber: {
+            number: 41,
+            title: "Card 1",
+            url: openPr.url,
+            baseRef: "main",
+            headRef: "board/card-1",
+            state: "merged",
+            mergedAt: "2026-01-02T00:00:00.000Z",
+          },
+          workspaces: withWorktreeOps({
+            snapshotWorktree: snapshotted,
+            retireWorktree: () =>
+              Effect.succeed({ outcome: "removed", hookWarning: null } as const),
+            closePullRequest: () =>
+              Effect.suspend(() => {
+                attempts.count += 1;
+                return Effect.fail(
+                  new BoardWorkerGitError({
+                    operation: "closePullRequest",
+                    detail: "pull request is already merged",
+                    refusal: "unavailable",
+                  }),
+                );
+              }),
+          }),
+        },
+        (h) =>
+          Effect.gen(function* () {
+            yield* h.pumpDomain(archivedEvent(eliminatedCard(), 1));
+            yield* h.reactor.drainWorktreeSweep;
+            const pullRequest = (yield* currentCard(h)).pullRequest;
+            assert.strictEqual(pullRequest?.state, "merged");
+            assert.strictEqual(pullRequest?.closedAt, "2026-01-02T00:00:00.000Z");
+            const tried = attempts.count;
+            yield* h.reactor.drainWorktreeSweep;
+            assert.strictEqual(attempts.count, tried);
+          }),
+      );
+    },
+  );
+
   it.effect("a card with no worktree record still records its pull request's close", () => {
     const card: BoardCard = { ...eliminatedCard(), worktree: null };
     return withGovernor(
