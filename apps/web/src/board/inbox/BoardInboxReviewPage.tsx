@@ -17,6 +17,7 @@ import { ChevronLeftIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useState } from "react";
 
 import { Checkbox } from "../../components/ui/checkbox";
+import { Sheet, SheetHeader, SheetPopup, SheetTitle } from "../../components/ui/sheet";
 import { SidebarInset } from "../../components/ui/sidebar";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { cn } from "../../lib/utils";
@@ -140,6 +141,8 @@ function ReviewSurface({
   const [focusedId, setFocusedId] = useState<BoardCardId | null>(null);
   const [selected, setSelected] = useState<ReadonlySet<BoardCardId>>(() => new Set());
   const [untilFor, setUntilFor] = useState<BoardCardId | null>(null);
+  // At phone width a row's actions open in a sheet.
+  const [sheetFor, setSheetFor] = useState<BoardCardId | null>(null);
   const [bulkEliminateArmed, setBulkEliminateArmed] = useState(false);
   // Eliminate arms on the first press and runs on the second, as in the inbox.
   const [eliminateArmedFor, setEliminateArmedFor] = useState<BoardCardId | null>(null);
@@ -157,6 +160,8 @@ function ReviewSurface({
       Date.parse(boardCardShellPark(a)?.at ?? "") - Date.parse(boardCardShellPark(b)?.at ?? ""),
   );
   const focused = rows.find((card) => card.cardId === focusedId) ?? rows[0] ?? null;
+  // A card just parked until a date keeps its decided row, with its Undo, rather than a second one.
+  const datedRows = parked.dated.filter((card) => !decided.has(card.cardId));
 
   const decide = (card: BoardCardShell, decision: BoardReviewDecision) =>
     setDecided((previous) =>
@@ -200,6 +205,7 @@ function ReviewSurface({
       return;
     }
     setEliminateArmedFor(null);
+    setSheetFor(null);
     if (action === "keep") decide(card, "kept");
     else if (action === "promote") {
       if (await parkActions.promote(card)) decide(card, "promoted");
@@ -212,6 +218,7 @@ function ReviewSurface({
 
   const parkUntil = async (card: BoardCardShell, until: string) => {
     setUntilFor(null);
+    setSheetFor(null);
     if (await parkActions.setPark(card, { until })) decide(card, "dated");
   };
 
@@ -409,6 +416,7 @@ function ReviewSurface({
                   return entry !== undefined && undoable(entry);
                 })()}
                 focused={card.cardId === focused?.cardId}
+                isPhone={isPhone}
                 key={card.cardId}
                 list={list}
                 now={view.now}
@@ -426,18 +434,26 @@ function ReviewSurface({
                 onUndo={() => void undo(card)}
                 onUntil={(until) => void parkUntil(card, until)}
                 onUntilOpen={(open) => setUntilFor(open ? card.cardId : null)}
+                onSheetOpen={(open) => {
+                  setSheetFor(open ? card.cardId : null);
+                  if (!open) {
+                    setUntilFor(null);
+                    setEliminateArmedFor(null);
+                  }
+                }}
                 selected={selected.has(card.cardId)}
+                sheetOpen={sheetFor === card.cardId}
                 stages={view.stages}
                 untilOpen={untilFor === card.cardId}
               />
             ))
           )}
-          {parked.dated.length > 0 ? (
+          {datedRows.length > 0 ? (
             <section aria-label="Parked until a date">
               <h2 className="border-y border-border/60 bg-muted/40 px-3 py-1.5 font-medium text-board-11-5 text-muted-foreground">
                 Parked until a date: these come back to Later on their own
               </h2>
-              {parked.dated.map((card) => (
+              {datedRows.map((card) => (
                 <div
                   className="flex min-w-0 items-center gap-2 border-b border-border/60 px-3 py-2.5"
                   key={card.cardId}
@@ -525,8 +541,10 @@ function ReviewRow({
   eliminateArmed,
   undoable,
   focused,
+  isPhone,
   selected,
   untilOpen,
+  sheetOpen,
   accentNameFor,
   onAct,
   onUndo,
@@ -534,6 +552,7 @@ function ReviewRow({
   onSelect,
   onUntil,
   onUntilOpen,
+  onSheetOpen,
 }: {
   readonly card: BoardCardShell;
   readonly list: BoardParkList;
@@ -543,8 +562,10 @@ function ReviewRow({
   readonly eliminateArmed: boolean;
   readonly undoable: boolean;
   readonly focused: boolean;
+  readonly isPhone: boolean;
   readonly selected: boolean;
   readonly untilOpen: boolean;
+  readonly sheetOpen: boolean;
   readonly accentNameFor: (projectId: ProjectId) => ReturnType<typeof projectIconColorOf>;
   readonly onAct: (action: "promote" | "keep" | "move" | "eliminate") => void;
   readonly onUndo: () => void;
@@ -552,7 +573,20 @@ function ReviewRow({
   readonly onSelect: (checked: boolean) => void;
   readonly onUntil: (until: string) => void;
   readonly onUntilOpen: (open: boolean) => void;
+  readonly onSheetOpen: (open: boolean) => void;
 }) {
+  const controls = (
+    <ReviewRowControls
+      eliminateArmed={eliminateArmed}
+      focused={focused && !isPhone}
+      list={list}
+      now={now}
+      onAct={onAct}
+      onUntil={onUntil}
+      onUntilOpen={onUntilOpen}
+      untilOpen={untilOpen}
+    />
+  );
   return (
     <div
       aria-current={focused ? "true" : undefined}
@@ -607,78 +641,122 @@ function ReviewRow({
               </span>
             ) : null}
           </>
-        ) : untilOpen ? (
+        ) : isPhone ? (
           <>
-            <span className="text-board-12 text-muted-foreground">Park until</span>
-            {[
-              { label: "In a week", days: 7 },
-              { label: "In a month", days: 30 },
-              { label: "In 3 months", days: 90 },
-            ].map((preset) => (
-              <button
-                className="inline-flex min-h-8 items-center rounded-md border border-input px-2.5 font-medium text-board-12 text-foreground hover:bg-accent max-sm:min-h-11"
-                key={preset.days}
-                onClick={() => onUntil(boardParkUntilPreset(now, preset.days))}
-                type="button"
-              >
-                {preset.label}
-              </button>
-            ))}
-            <input
-              aria-label="Return date"
-              className="min-h-8 rounded-md border border-input bg-background px-2 text-board-12 max-sm:min-h-11"
-              min={new Date(now).toISOString().slice(0, 10)}
-              onChange={(event) => {
-                const value = event.currentTarget.value;
-                if (value === "") return;
-                const date = new Date(`${value}T09:00:00`);
-                if (date.getTime() > now) onUntil(date.toISOString());
-              }}
-              type="date"
-            />
             <button
-              className="font-medium text-board-12 text-muted-foreground hover:text-foreground"
-              onClick={() => onUntilOpen(false)}
+              className="inline-flex min-h-11 items-center rounded-md border border-input px-3 font-medium text-board-12 text-foreground hover:bg-accent"
+              onClick={() => onSheetOpen(true)}
               type="button"
             >
-              Cancel
+              Decide…
             </button>
+            <Sheet open={sheetOpen} onOpenChange={onSheetOpen}>
+              <SheetPopup side="bottom">
+                <SheetHeader>
+                  <SheetTitle>
+                    {card.key} · {card.title}
+                  </SheetTitle>
+                </SheetHeader>
+                <div className="flex flex-col gap-2 px-6 pb-6 [&>button]:justify-center">
+                  {controls}
+                </div>
+              </SheetPopup>
+            </Sheet>
           </>
         ) : (
-          <>
-            {ROW_ACTIONS.map((entry) => (
-              <button
-                className="inline-flex min-h-8 items-center gap-1 rounded-md border border-input px-2.5 font-medium text-board-12 text-foreground hover:bg-accent max-sm:min-h-11"
-                key={entry.action}
-                onClick={() => onAct(entry.action)}
-                type="button"
-              >
-                {entry.action === "move"
-                  ? `Move to ${BOARD_PARK_LIST_LABELS[OTHER_LIST[list]]}`
-                  : entry.action === "eliminate" && eliminateArmed
-                    ? "Press again to eliminate"
-                    : entry.label}
-                {focused ? (
-                  <kbd className="text-board-11 text-muted-foreground max-sm:hidden">
-                    Alt+{entry.key}
-                  </kbd>
-                ) : null}
-              </button>
-            ))}
-            <button
-              className="inline-flex min-h-8 items-center gap-1 rounded-md border border-input px-2.5 font-medium text-board-12 text-foreground hover:bg-accent max-sm:min-h-11"
-              onClick={() => onUntilOpen(true)}
-              type="button"
-            >
-              Park until…
-              {focused ? (
-                <kbd className="text-board-11 text-muted-foreground max-sm:hidden">Alt+U</kbd>
-              ) : null}
-            </button>
-          </>
+          controls
         )}
       </div>
     </div>
+  );
+}
+
+function ReviewRowControls({
+  list,
+  now,
+  focused,
+  eliminateArmed,
+  untilOpen,
+  onAct,
+  onUntil,
+  onUntilOpen,
+}: {
+  readonly list: BoardParkList;
+  readonly now: number;
+  readonly focused: boolean;
+  readonly eliminateArmed: boolean;
+  readonly untilOpen: boolean;
+  readonly onAct: (action: "promote" | "keep" | "move" | "eliminate") => void;
+  readonly onUntil: (until: string) => void;
+  readonly onUntilOpen: (open: boolean) => void;
+}) {
+  return untilOpen ? (
+    <>
+      <span className="text-board-12 text-muted-foreground">Park until</span>
+      {[
+        { label: "In a week", days: 7 },
+        { label: "In a month", days: 30 },
+        { label: "In 3 months", days: 90 },
+      ].map((preset) => (
+        <button
+          className="inline-flex min-h-8 items-center rounded-md border border-input px-2.5 font-medium text-board-12 text-foreground hover:bg-accent max-sm:min-h-11"
+          key={preset.days}
+          onClick={() => onUntil(boardParkUntilPreset(now, preset.days))}
+          type="button"
+        >
+          {preset.label}
+        </button>
+      ))}
+      <input
+        aria-label="Return date"
+        className="min-h-8 rounded-md border border-input bg-background px-2 text-board-12 max-sm:min-h-11"
+        min={new Date(now).toISOString().slice(0, 10)}
+        onChange={(event) => {
+          const value = event.currentTarget.value;
+          if (value === "") return;
+          const date = new Date(`${value}T09:00:00`);
+          if (date.getTime() > now) onUntil(date.toISOString());
+        }}
+        type="date"
+      />
+      <button
+        className="font-medium text-board-12 text-muted-foreground hover:text-foreground"
+        onClick={() => onUntilOpen(false)}
+        type="button"
+      >
+        Cancel
+      </button>
+    </>
+  ) : (
+    <>
+      {ROW_ACTIONS.map((entry) => (
+        <button
+          className="inline-flex min-h-8 items-center gap-1 rounded-md border border-input px-2.5 font-medium text-board-12 text-foreground hover:bg-accent max-sm:min-h-11"
+          key={entry.action}
+          onClick={() => onAct(entry.action)}
+          type="button"
+        >
+          {entry.action === "move"
+            ? `Move to ${BOARD_PARK_LIST_LABELS[OTHER_LIST[list]]}`
+            : entry.action === "eliminate" && eliminateArmed
+              ? "Press again to eliminate"
+              : entry.label}
+          {focused ? (
+            <kbd className="text-board-11 text-muted-foreground max-sm:hidden">Alt+{entry.key}</kbd>
+          ) : null}
+        </button>
+      ))}
+      <button
+        className="inline-flex min-h-8 items-center gap-1 rounded-md border border-input px-2.5 font-medium text-board-12 text-foreground hover:bg-accent max-sm:min-h-11"
+        onClick={() => onUntilOpen(true)}
+        type="button"
+      >
+        Park until…
+        {focused ? (
+          <kbd className="text-board-11 text-muted-foreground max-sm:hidden">Alt+U</kbd>
+        ) : null}
+      </button>
+    </>
   );
 }
 

@@ -11,6 +11,9 @@ import {
   type BoardCardShell,
 } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
+
+import { useSyncExternalStore } from "react";
 
 import { render } from "../../../test/render";
 import type { BoardInboxView } from "./useBoardInbox";
@@ -56,16 +59,35 @@ const view = (cards: ReadonlyArray<BoardCardShell>): BoardInboxView => ({
   reviews: { items: [], overdue: [] },
 });
 
-const state = vi.hoisted(() => ({ view: null as BoardInboxView | null }));
+const state = vi.hoisted(() => ({
+  view: null as BoardInboxView | null,
+  listeners: new Set<() => void>(),
+}));
+// A server update: the page re-reads the inbox, as the live atom would make it.
+const publish = (next: BoardInboxView) => {
+  state.view = next;
+  for (const listener of state.listeners) listener();
+};
 const commands = vi.hoisted(() => ({
   calls: [] as Array<{ readonly label: string; readonly input: unknown }>,
   refuse: new Set<string>(),
+  onCall: null as ((label: string) => void) | null,
 }));
 
-vi.mock("./useBoardInbox", () => ({ useBoardInbox: () => state.view }));
+vi.mock("./useBoardInbox", () => ({
+  useBoardInbox: () =>
+    useSyncExternalStore(
+      (listener) => {
+        state.listeners.add(listener);
+        return () => state.listeners.delete(listener);
+      },
+      () => state.view,
+    ),
+}));
 vi.mock(import("../../state/use-atom-command"), () => ({
   useAtomCommand: ((command: { readonly label: string }) => async (value: { input: unknown }) => {
     commands.calls.push({ label: command.label, input: value.input });
+    commands.onCall?.(command.label);
     if ([...commands.refuse].some((suffix) => command.label.endsWith(`:${suffix}`))) {
       return { _tag: "Failure", cause: { _tag: "Fail", error: new Error("refused") } };
     }
@@ -84,6 +106,7 @@ const { default: BoardInboxReviewPage } = await import("./BoardInboxReviewPage")
 describe("BoardInboxReviewPage", () => {
   it("promotes a row with Alt+P, shows the result, and undoes it", async () => {
     commands.calls.length = 0;
+    await page.viewport(1280, 800);
     state.view = view([newer, older]);
     await using screen = await render(<BoardInboxReviewPage list="later" />, {
       router: "/inbox/review/later",
@@ -114,6 +137,7 @@ describe("BoardInboxReviewPage", () => {
 
   it("eliminates a row only on a second Alt+E, and says when its Undo is refused", async () => {
     commands.calls.length = 0;
+    await page.viewport(1280, 800);
     commands.refuse = new Set(["uneliminate-card"]);
     state.view = view([older, newer]);
     await using screen = await render(<BoardInboxReviewPage list="later" />, {
@@ -143,6 +167,7 @@ describe("BoardInboxReviewPage", () => {
 
   it("eliminates the selected rows after one confirmation, then marks the review done", async () => {
     commands.calls.length = 0;
+    await page.viewport(1280, 800);
     state.view = view([older, newer, third]);
     await using screen = await render(<BoardInboxReviewPage list="later" />, {
       router: "/inbox/review/later",
@@ -165,5 +190,53 @@ describe("BoardInboxReviewPage", () => {
       new KeyboardEvent("keydown", { key: "∂", code: "KeyD", altKey: true, bubbles: true }),
     );
     await vi.waitFor(() => expect(labelled("inbox-review-done")).toEqual([{ list: "later" }]));
+  });
+
+  it("keeps a card parked until a date as one decided row, not also in the dated section", async () => {
+    commands.calls.length = 0;
+    await page.viewport(1280, 800);
+    const base = view([older, newer]);
+    state.view = base;
+    // The server's answer: the card leaves the undated list for the dated one.
+    commands.onCall = (label) => {
+      if (!label.endsWith(":set-card-park")) return;
+      const dated: BoardCardShell = {
+        ...older,
+        park: [older.park![0], "2026-12-01T09:00:00.000Z"],
+      };
+      publish({
+        ...base,
+        parked: { ...base.parked, later: { undated: [newer], dated: [dated] } },
+      });
+    };
+    await using screen = await render(<BoardInboxReviewPage list="later" />, {
+      router: "/inbox/review/later",
+    });
+
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ˆ", code: "KeyU", altKey: true, bubbles: true }),
+    );
+    await screen.getByRole("button", { name: "In a week" }).click();
+    await expect.element(screen.getByText("Parked until a date", { exact: true })).toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: "Clear date" }))
+      .not.toBeInTheDocument();
+    commands.onCall = null;
+  });
+
+  it("puts a row's actions in a sheet at phone width", async () => {
+    commands.calls.length = 0;
+    state.view = view([older]);
+    await page.viewport(390, 844);
+    await using screen = await render(<BoardInboxReviewPage list="later" />, {
+      router: "/inbox/review/later",
+    });
+
+    await expect.element(screen.getByRole("button", { name: "Keep" })).not.toBeInTheDocument();
+    await screen.getByRole("button", { name: "Decide…" }).click();
+    await screen.getByRole("button", { name: "Promote" }).click();
+    await expect.element(screen.getByText("Promoted")).toBeVisible();
+    expect(labelled("promote-card")).toEqual([{ cardId: "card-1" }]);
+    await expect.element(screen.getByRole("button", { name: "Keep" })).not.toBeInTheDocument();
   });
 });
