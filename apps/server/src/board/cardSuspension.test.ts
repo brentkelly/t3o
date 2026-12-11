@@ -185,8 +185,10 @@ const eliminate = (createdAt = NOW) =>
   command("board.card.eliminate", { cardId, confirmCardKey: "T3-1", createdAt });
 const uneliminate = (createdAt = IN_WINDOW) =>
   command("board.card.uneliminate", { cardId, createdAt });
-const park = (list: "later" | "someday", fields: { until?: string; createdAt?: string } = {}) =>
-  command("board.card.park", { cardId, list, ...fields });
+const park = (
+  list: "later" | "someday",
+  fields: { until?: string; parkedAt?: string; createdAt?: string } = {},
+) => command("board.card.park", { cardId, list, ...fields });
 const promote = (createdAt = IN_WINDOW) => command("board.card.promote", { cardId, createdAt });
 /** Each kind of suspension, started on a card: the lifecycle tests run once per kind. */
 const SUSPENSIONS = [
@@ -619,6 +621,17 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("card suspension"
           command("board.card.update", { cardId, scheduledStartAt: null }),
         );
         assert.strictEqual(cardOf(cleared.model).scheduledStartAt, null);
+      }),
+    );
+
+    it.effect("an Undo re-park keeps the park's original time, never a future one", () =>
+      Effect.gen(function* () {
+        const earlier = "2025-12-01T00:00:00.000Z";
+        const { model } = yield* run(board({}), park("later", { parkedAt: earlier }));
+        expect(cardOf(model).suspension).toMatchObject({ kind: "later", at: earlier });
+        expect(yield* refused(board({}), park("later", { parkedAt: LATER_ON }))).toContain(
+          "in the future",
+        );
       }),
     );
 

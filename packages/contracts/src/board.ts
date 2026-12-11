@@ -6130,6 +6130,8 @@ export const BoardCardParkCommand = Schema.Struct({
   list: BoardParkList,
   /** Parked until this date: the card skips reviews until then, then returns to Later. */
   until: Schema.optionalKey(IsoDateTime),
+  /** An Undo re-parking a card keeps the park's original time, and so its age; never future. */
+  parkedAt: Schema.optionalKey(IsoDateTime),
   createdAt: IsoDateTime,
 });
 export type BoardCardParkCommand = typeof BoardCardParkCommand.Type;

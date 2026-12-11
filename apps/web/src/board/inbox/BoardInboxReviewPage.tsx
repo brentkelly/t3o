@@ -218,11 +218,14 @@ function ReviewSurface({
   const undo = async (card: BoardCardShell) => {
     const entry = decided.get(card.cardId);
     if (entry === undefined) return;
+    // A promote's Undo re-parks it where it was, with its age; the row's Undo is the notice.
+    const previousAt = boardCardShellPark(card)?.at;
+    const parkedAt = previousAt === undefined ? {} : { parkedAt: previousAt };
     const ok =
       entry.decision === "kept"
         ? true
         : entry.decision === "promoted"
-          ? await parkActions.park(card, list, { notice: "toast" })
+          ? await parkActions.park(card, list, { notice: "none", ...parkedAt })
           : entry.decision === "moved"
             ? await parkActions.setPark(card, { list })
             : entry.decision === "dated"

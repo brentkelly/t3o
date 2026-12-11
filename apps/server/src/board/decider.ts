@@ -4087,10 +4087,16 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
       ) {
         return yield* invariant(command, "A park date must be in the future.");
       }
+      if (
+        command.parkedAt !== undefined &&
+        Date.parse(command.parkedAt) > Date.parse(command.createdAt)
+      ) {
+        return yield* invariant(command, "A park cannot have begun in the future.");
+      }
       const previous = boardCardPark(card);
       const suspension = {
         kind: command.list,
-        at: command.createdAt,
+        at: command.parkedAt ?? command.createdAt,
         until: command.until ?? null,
       };
       // A park replacing a park keeps the first one's resume: its pause is still in force.

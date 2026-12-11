@@ -46,7 +46,11 @@ export function useBoardCardParkActions(environmentId: EnvironmentId | null) {
   const park = async (
     card: BoardParkTarget,
     list: BoardParkList,
-    options: { readonly until?: string; readonly notice?: "inbox" | "toast" } = {},
+    options: {
+      readonly until?: string;
+      readonly parkedAt?: string;
+      readonly notice?: "inbox" | "toast" | "none";
+    } = {},
   ): Promise<boolean> => {
     if (environmentId === null) return false;
     const ok = report(`${card.key} was not parked`)(
@@ -56,10 +60,11 @@ export function useBoardCardParkActions(environmentId: EnvironmentId | null) {
           cardId: card.cardId,
           list,
           ...(options.until === undefined ? {} : { until: options.until }),
+          ...(options.parkedAt === undefined ? {} : { parkedAt: options.parkedAt }),
         },
       }),
     );
-    if (!ok) return false;
+    if (!ok || options.notice === "none") return ok;
     const summary = `Parked ${card.key} in ${BOARD_PARK_LIST_LABELS[list]}`;
     if (options.notice === "inbox") {
       showThreadUndoNotice({

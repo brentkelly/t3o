@@ -104,7 +104,10 @@ describe("BoardInboxReviewPage", () => {
 
     await screen.getByRole("button", { name: "Undo" }).click();
     await vi.waitFor(() =>
-      expect(labelled("park-card")).toEqual([{ cardId: "card-1", list: "later" }]),
+      // Re-parked with its original time, so it keeps its place and its age.
+      expect(labelled("park-card")).toEqual([
+        { cardId: "card-1", list: "later", parkedAt: "2026-10-01T00:00:00.000Z" },
+      ]),
     );
     await expect.element(screen.getByText("Promoted")).not.toBeInTheDocument();
   });
