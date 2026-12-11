@@ -40,6 +40,7 @@ import {
   ServerOffIcon,
   FastForwardIcon,
   ChevronsRightIcon,
+  Trash2Icon,
   Undo2Icon,
 } from "lucide-react";
 import { PullRequestGlyph } from "../components/pullRequest/pullRequestIcons";
@@ -143,6 +144,12 @@ function ActivityIcon({
       return <ArchiveIcon className={className} />;
     case "card-unarchived":
       return <ArchiveRestoreIcon className={className} />;
+    case "card-suspension":
+      return payload?.suspension?.change === "started" ? (
+        <Trash2Icon className={cn(className, "text-destructive-foreground")} />
+      ) : (
+        <Undo2Icon className={className} />
+      );
     case "card-worktree-failed":
       return <TriangleAlertIcon className={cn(className, "text-destructive-foreground")} />;
     case "card-pull-request-linked":
@@ -433,6 +440,16 @@ function activitySentence(
       return <>archived the card</>;
     case "card-unarchived":
       return <>restored the card</>;
+    case "card-suspension":
+      return payload.suspension?.change === "started" ? (
+        <>started eliminating the card</>
+      ) : payload.suspension?.change === "stage-change" ? (
+        <>stopped eliminating the card: it moved stage</>
+      ) : payload.suspension?.change === "human-turn" ? (
+        <>stopped eliminating the card: a person took over its thread</>
+      ) : (
+        <>undid eliminating the card</>
+      );
     case "card-worktree-failed":
       return payload.detail === undefined ? (
         <>could not prepare the worktree</>

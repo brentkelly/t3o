@@ -69,6 +69,7 @@ const actions = vi.hoisted(() => ({
   unsnooze: vi.fn(),
   acknowledge: vi.fn(),
   eliminateThread: vi.fn(),
+  eliminateCard: vi.fn(),
   retry: vi.fn(),
   merge: vi.fn(),
   approveSplit: vi.fn(),
@@ -139,6 +140,37 @@ describe("BoardInboxPage", () => {
     await expect.element(confirm).toBeVisible();
     await confirm.click();
     expect(actions.eliminateThread).toHaveBeenCalledWith(threadItem);
+  });
+
+  it("eliminates a card on a second Alt+E, after saying what it deletes and keeps", async () => {
+    vi.clearAllMocks();
+    await page.viewport(1280, 800);
+    const question = {
+      ...cardItem,
+      key: "card:card-1:question:planning",
+      type: "question" as const,
+    };
+    state.view = view([cardItem, question]);
+    actions.eliminateCard.mockResolvedValue(true);
+    await using screen = await render(<BoardInboxPage />, { router: "/inbox" });
+
+    await expect.element(screen.getByRole("button", { name: /^Eliminate/ })).toBeVisible();
+    const altE = () =>
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "e", code: "KeyE", altKey: true, bubbles: true }),
+      );
+    altE();
+    await expect
+      .element(screen.getByText(/Archives T3-7, stops its agents and deletes its worktree/))
+      .toBeVisible();
+    await expect.element(screen.getByText(/The branch is kept/)).toBeVisible();
+    await expect
+      .element(screen.getByText("Also clears its other open items: Question."))
+      .toBeVisible();
+    expect(actions.eliminateCard).not.toHaveBeenCalled();
+    altE();
+    await vi.waitFor(() => expect(actions.eliminateCard).toHaveBeenCalledWith(cardItem));
+    expect(actions.eliminateThread).not.toHaveBeenCalled();
   });
 
   it("answers with the pane's own primary action on Alt+A: a plan's sign-off", async () => {

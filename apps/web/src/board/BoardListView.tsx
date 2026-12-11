@@ -62,6 +62,7 @@ import { boardEnvironment } from "../state/board";
 import { useAtomCommand } from "../state/use-atom-command";
 import { BoardDialogShell } from "./BoardDialogShell";
 import { BoardArchiveGroupDialog, BoardStartedParentDialog } from "./BoardGroupDialogs";
+import { BoardCardEliminatingMark } from "./BoardCardEliminatingMark";
 import { BoardHint } from "./BoardHint";
 import { BoardCardPriorityIcon } from "./BoardCardPriority";
 import { BOARD_CARD_PRIORITY_NAME } from "./boardCardPriority";
@@ -1141,6 +1142,9 @@ const BoardListRowView = memo(function BoardListRowView(props: BoardListRowViewP
         >
           {card.title}
         </span>
+        {card.suspension === "eliminating" ? (
+          <BoardCardEliminatingMark cardId={card.cardId} />
+        ) : null}
         {props.isGroup ? (
           <span className="shrink-0 text-board-11 text-muted-foreground tabular-nums">
             {props.childCount}

@@ -50,6 +50,7 @@ import {
   BoardInboxTypeLabel,
 } from "./BoardInboxRow";
 import {
+  BOARD_INBOX_TYPE_LABELS,
   boardInboxAge,
   boardInboxAnsweredPhases,
   boardInboxReturnLabel,
@@ -243,16 +244,26 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
     });
   };
   const eliminate = () => {
-    if (current?.kind !== "thread") return;
+    if (current === null) return;
     if (eliminateArmed !== current.key) {
       setEliminateArmed(current.key);
       return;
     }
     setEliminateArmed(null);
-    void actions.eliminateThread(current).then((ok) => {
+    const work =
+      current.kind === "thread" ? actions.eliminateThread(current) : actions.eliminateCard(current);
+    void work.then((ok) => {
       if (ok) advance();
     });
   };
+  const eliminateOtherItems =
+    current?.kind === "card"
+      ? needsYou.flatMap((item) =>
+          item.kind === "card" && item.cardId === current.cardId && item.key !== current.key
+            ? [BOARD_INBOX_TYPE_LABELS[item.type]]
+            : [],
+        )
+      : [];
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a timer: a first Archive press disarms itself
   useEffect(() => {
     if (eliminateArmed === null) return;
@@ -336,6 +347,7 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
         actions={actions}
         boardEnvironmentId={environmentId}
         eliminateArmed={eliminateArmed === current.key}
+        eliminateOtherItems={eliminateOtherItems}
         gone={gone}
         item={current}
         key={current.key}

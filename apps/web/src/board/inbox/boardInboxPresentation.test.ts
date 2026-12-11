@@ -11,6 +11,7 @@ import {
   boardInboxAnsweredPhases,
   boardInboxWorkingRows,
   boardInboxCustomSnooze,
+  boardInboxEliminateCopy,
   boardInboxRetryAction,
   boardInboxSnoozePresets,
   boardInboxThreadRef,
@@ -151,5 +152,32 @@ describe("boardInboxThreadRef", () => {
       threadId: "t",
     } as unknown as BoardInboxThreadItem;
     expect(boardInboxThreadRef(item, board, new Map())?.environmentId).toBe(worker);
+  });
+});
+
+describe("boardInboxEliminateCopy", () => {
+  it("says what is deleted and what is kept, then what else it touches", () => {
+    expect(
+      boardInboxEliminateCopy({
+        cardKey: "T3O-141",
+        prNumber: 12,
+        otherItems: ["Question"],
+        dependents: ["T3O-150", "T3O-151"],
+      }),
+    ).toEqual([
+      "Archives T3O-141, stops its agents, closes PR #12 and deletes its worktree. The branch is kept. Uncommitted changes are saved to a recovery ref first; if they can't all be saved, the worktree is kept.",
+      "Also clears its other open items: Question.",
+      "T3O-150, T3O-151 will stop waiting on it.",
+    ]);
+  });
+
+  it("names no pull request when the card has none", () => {
+    const [lead] = boardInboxEliminateCopy({
+      cardKey: "T3O-9",
+      prNumber: null,
+      otherItems: [],
+      dependents: [],
+    });
+    expect(lead).toMatch(/^Archives T3O-9, stops its agents and deletes its worktree\./);
   });
 });

@@ -8,7 +8,12 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { useAtomValue } from "@effect/atom-react";
-import { boardNextStageId, type BoardStageId, type ProjectId } from "@t3tools/contracts";
+import {
+  BOARD_ELIMINATE_UNDO_MS,
+  boardNextStageId,
+  type BoardStageId,
+  type ProjectId,
+} from "@t3tools/contracts";
 import type {
   BoardInboxCardItem,
   BoardInboxItem,
@@ -48,6 +53,12 @@ export function useBoardInboxActions(boardEnvironmentId: EnvironmentId) {
     reportFailure: false,
   });
   const unacknowledgeCards = useAtomCommand(boardEnvironment.unacknowledgeInboxItems, {
+    reportFailure: false,
+  });
+  const eliminateCardCommand = useAtomCommand(boardEnvironment.eliminateCard, {
+    reportFailure: false,
+  });
+  const uneliminateCard = useAtomCommand(boardEnvironment.uneliminateCard, {
     reportFailure: false,
   });
   const requeueStep = useAtomCommand(boardEnvironment.requeueStep, { reportFailure: false });
@@ -162,6 +173,31 @@ export function useBoardInboxActions(boardEnvironmentId: EnvironmentId) {
   const eliminateThread = async (item: BoardInboxThreadItem): Promise<boolean> =>
     report("The thread was not archived")(await threadActions.archiveThread(threadRef(item)));
 
+  /** Starts a card's Eliminate: the board commits it once the undo window has passed, so the
+      toast's Undo is `uneliminate`, never an unarchive. */
+  const eliminateCard = async (item: BoardInboxCardItem): Promise<boolean> => {
+    const ok = report("The card was not eliminated")(
+      await eliminateCardCommand({
+        environmentId: boardEnvironmentId,
+        input: { cardId: item.cardId, confirmCardKey: item.cardKey },
+      }),
+    );
+    if (!ok) return false;
+    showThreadUndoNotice({
+      action: "Archived",
+      claim: ThreadUndo.begin("inbox-eliminate", item.cardId),
+      undo: () =>
+        uneliminateCard({ environmentId: boardEnvironmentId, input: { cardId: item.cardId } }),
+      failureTitle: "The eliminate was not undone",
+      inbox: {
+        summary: `Eliminating ${item.cardKey}`,
+        undone: `${item.cardKey} is back`,
+        expiresMs: BOARD_ELIMINATE_UNDO_MS,
+      },
+    });
+    return true;
+  };
+
   const retry = async (item: BoardInboxCardItem): Promise<boolean> => {
     const action = boardInboxRetryAction(item);
     if (action === null) return false;
@@ -248,6 +284,7 @@ export function useBoardInboxActions(boardEnvironmentId: EnvironmentId) {
     unsnooze,
     acknowledge,
     eliminateThread,
+    eliminateCard,
     retry,
     merge,
     approveSplit,

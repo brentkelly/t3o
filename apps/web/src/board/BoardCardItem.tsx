@@ -69,6 +69,7 @@ import { useBoardWorkersState } from "./workers/BoardWorkersContext";
 import { boardCardWorkerChip } from "./workers/cardWorker";
 import { BoardHint } from "./BoardHint";
 import { sameBoardCardItemProps } from "./boardCardItemProps";
+import { BoardCardEliminatingMark } from "./BoardCardEliminatingMark";
 import type { BoardQueueInfo } from "./boardQueueInfo";
 import type { BoardGroupCardVm } from "./boardGroups";
 import { BOARD_GROUP_PIP_CLASS } from "./boardGroupPips";
@@ -588,6 +589,9 @@ export function BoardCardContent({
               Waiting
             </span>
           </BoardHint>
+        ) : null}
+        {card.suspension === "eliminating" ? (
+          <BoardCardEliminatingMark cardId={card.cardId} />
         ) : null}
         {notice === null ? null : (
           // The face has room for one status word; `boardCardNotice` ranks the
