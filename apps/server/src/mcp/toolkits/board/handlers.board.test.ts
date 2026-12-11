@@ -2668,7 +2668,7 @@ it.layer(makeLayer("t3o-board-mcp-test-"))("board mcp toolkit", (it) => {
   // The card lifecycle verbs take an explicit card id, so each case works on a card of its own
   // (`seedOwnCard`), never the shared `card-1` that earlier tests assert on.
 
-  it.effect("board_inbox_act snoozes a card's item by its key and brings it back (T3O-158)", () =>
+  it.effect("board_inbox_act snoozes a card's item and brings it back (T3O-158)", () =>
     Effect.gen(function* () {
       const { ownCard } = yield* seedOwnCard("inbox-act");
       const stageOf = Effect.map(
@@ -2678,7 +2678,8 @@ it.layer(makeLayer("t3o-board-mcp-test-"))("board mcp toolkit", (it) => {
       const stage = yield* stageOf;
       const snoozed = yield* boardHandlers
         .board_inbox_act({
-          itemKey: `card:CARD-1:plan:${stage}`,
+          // By id: every seeded card in this shared database is CARD-1 in its own project.
+          itemKey: `card:${ownCard}:plan:${stage}`,
           action: "snooze",
           until: "2099-01-01T09:00:00.000Z",
         })
