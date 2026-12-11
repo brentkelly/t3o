@@ -78,6 +78,8 @@ import {
   type BoardPlanWithBody,
   type BoardState,
   type BoardCardShell,
+  type BoardInboxMeasures,
+  type BoardInboxShell,
   type BoardShellSnapshot,
   IsoDateTime,
   NonNegativeInt,
@@ -109,6 +111,11 @@ import {
 import { listCardActualsRows } from "./actuals/boardActualsStore.ts";
 import { makeBoardEventStore } from "./boardEventStore.ts";
 import { boardInboxShellFromRows, makeBoardInboxQueries } from "./boardInboxStore.ts";
+import {
+  makeBoardInboxLogQueries,
+  type BoardInboxLogDiff,
+  type BoardInboxLogItem,
+} from "./boardInboxLog.ts";
 import { boardCardDependentRefs } from "./cardDetailRelations.ts";
 import {
   boardCardFromCreatedPayload,
@@ -5047,6 +5054,18 @@ export interface BoardQueriesShape {
   readonly boardSweepThreadTodos: (
     deletedThreadIds: ReadonlyArray<ThreadId>,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
+  /** T3o: the inbox's epoch, snoozes and acknowledgements (T3O-161), for server-side derivation. */
+  readonly boardInboxShell: () => Effect.Effect<BoardInboxShell, ProjectionRepositoryError>;
+  /** T3o: the wait log (T3O-161): match its open rows to the blocking items listed now. */
+  readonly boardInboxLogSync: (input: {
+    readonly items: ReadonlyArray<BoardInboxLogItem>;
+    readonly now: string;
+    readonly uncertainCardIds?: ReadonlySet<string>;
+  }) => Effect.Effect<BoardInboxLogDiff, ProjectionRepositoryError>;
+  /** T3o: the inbox header's wait measures (T3O-161). */
+  readonly boardInboxMeasures: (
+    now: number,
+  ) => Effect.Effect<BoardInboxMeasures, ProjectionRepositoryError>;
 }
 
 /** What the supervisor reads off one cached todo row. */
@@ -5060,6 +5079,7 @@ export interface BoardThreadTodoState {
 
 export function makeBoardQueries(sql: SqlClient.SqlClient): BoardQueriesShape {
   const queries = makeBoardCardQueries(sql);
+  const inboxLog = makeBoardInboxLogQueries(sql);
   const eventStore = makeBoardEventStore(sql);
   /* The cache is a projection, so a leaked row is invisible until it resurfaces
      on a reused id; sweeping at boot is the cheap, total answer. The deleted
@@ -5163,5 +5183,21 @@ export function makeBoardQueries(sql: SqlClient.SqlClient): BoardQueriesShape {
       sweepOrphans({ deletedThreadIdsJson: JSON.stringify(deletedThreadIds) }).pipe(
         Effect.mapError(toPersistenceSqlError("BoardCardsProjection.threadTodoSweep:query")),
       ),
+    // T3o: the operator inbox's server reads and wait log (T3O-161).
+    boardInboxShell: () =>
+      queries.inbox
+        .listRows()
+        .pipe(
+          Effect.map(boardInboxShellFromRows),
+          Effect.mapError(toPersistenceSqlError("BoardCardsProjection.inboxShell:query")),
+        ),
+    boardInboxLogSync: (input) =>
+      inboxLog
+        .sync(input)
+        .pipe(Effect.mapError(toPersistenceSqlError("BoardCardsProjection.inboxLog:query"))),
+    boardInboxMeasures: (now) =>
+      inboxLog
+        .measures(now)
+        .pipe(Effect.mapError(toPersistenceSqlError("BoardCardsProjection.inboxMeasures:query"))),
   };
 }

@@ -3840,6 +3840,21 @@ export const BoardInboxShell = Schema.Struct({
 });
 export type BoardInboxShell = typeof BoardInboxShell.Type;
 
+/** T3o: the inbox measures' window, in days (T3O-161). */
+export const BOARD_INBOX_MEASURES_WINDOW_DAYS = 7;
+
+/** T3o: how long card requests waited for the operator over the last window (T3O-161). Read
+    from the wait log when the inbox header mounts; never on the snapshot or a delta. */
+export const BoardInboxMeasures = Schema.Struct({
+  windowDays: PositiveInt,
+  /** Waits that ended in the window. */
+  count: NonNegativeInt,
+  /** Null when no wait ended in the window. */
+  medianWaitMs: Schema.NullOr(Schema.Number),
+  totalWaitMs: Schema.Number,
+});
+export type BoardInboxMeasures = typeof BoardInboxMeasures.Type;
+
 /** The whole inbox state after a snooze or acknowledgement changed it. */
 export const BoardInboxChangedPayload = Schema.Struct({
   state: BoardInboxState,
@@ -10002,6 +10017,8 @@ export const BOARD_WS_METHODS = {
   dispatchCommand: "board.dispatchCommand",
   /** Archived cards, for the archive page. */
   getArchivedCards: "board.getArchivedCards",
+  /** T3o: the inbox header's wait measures (T3O-161), read when it mounts. */
+  inboxMeasures: "board.inboxMeasures",
   subscribeCard: "board.subscribeCard",
   /** Re-resolve a card's pull request from the forge. Two of the refresh
       triggers are client-side moments (the card detail opening, the View PR
@@ -10879,6 +10896,11 @@ export const BOARD_RPCS = [
     success: BoardArchivedCards,
     error: Schema.Union([BoardSnapshotError, EnvironmentAuthorizationError]),
   }),
+  Rpc.make(BOARD_WS_METHODS.inboxMeasures, {
+    payload: Schema.Struct({}),
+    success: BoardInboxMeasures,
+    error: Schema.Union([BoardSnapshotError, EnvironmentAuthorizationError]),
+  }),
   Rpc.make(BOARD_WS_METHODS.subscribeCard, {
     payload: BoardSubscribeCardInput,
     success: BoardCardDetailStreamItem,
@@ -11020,6 +11042,7 @@ export const BOARD_RPC_SCOPES = {
   // The board's summary and archive are reads, at the thread-shell tier.
   [BOARD_WS_METHODS.subscribeBoard]: AuthOrchestrationReadScope,
   [BOARD_WS_METHODS.getArchivedCards]: AuthOrchestrationReadScope,
+  [BOARD_WS_METHODS.inboxMeasures]: AuthOrchestrationReadScope,
   // Every client board command is a board write, at the same tier as
   // `orchestration.dispatchCommand`, which carried them before.
   [BOARD_WS_METHODS.dispatchCommand]: AuthOrchestrationOperateScope,

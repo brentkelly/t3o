@@ -43,6 +43,11 @@ import {
   boardCardPlacementTarget,
   boardRepositoryGroupingKey,
   boardThreadLinkWorkerId,
+  // T3o: the inbox wait log (T3O-161).
+  activeBoardCardThreadId,
+  boardWideAutoMergeOn,
+  BOARD_INBOX_BLOCKING_TYPES,
+  type BoardThreadStateSource,
   EMPTY_BOARD_WORKERS_STATE,
   type BoardStepQueuedBy,
   type BoardWorkerId,
@@ -266,6 +271,7 @@ import {
   type UnknownThreadState,
 } from "./ThreadGateway.ts";
 import type { BoardCommand } from "./decider.ts";
+import { boardCardInboxItemsForServer, boardThreadStateSource } from "./boardInboxServer.ts";
 import { syncCardThreadPullRequests } from "./cardThreadPullRequests.ts";
 import {
   confirmsRenamedRepositoryTarget,
@@ -15056,6 +15062,53 @@ const make = Effect.gen(function* () {
     ),
   );
 
+  /**
+   * T3o: the inbox wait log (T3O-161): one row per blocking card item, opened and closed as the
+   * server's own derivation lists it. A Stalled row ignores the silence clause, so one stall is
+   * one wait. A card whose thread can't be read this tick keeps its rows as they are.
+   */
+  const sweepInboxLog = Effect.gen(function* () {
+    const board = yield* readBoard;
+    const settings = yield* boardSettings;
+    const paused = yield* workerPausedNow;
+    const inbox = yield* boardQueries.boardInboxShell();
+    const threadByCard = new Map<string, BoardThreadStateSource>();
+    const uncertainCardIds = new Set<string>();
+    for (const card of board.cards) {
+      if (card.archivedAt !== null) continue;
+      const threadId = activeBoardCardThreadId(card.threadLinks);
+      if (threadId === null) continue;
+      const link = card.threadLinks.find((candidate) => candidate.threadId === threadId);
+      const workerId =
+        link === undefined ? boardCardEffectiveWorkerId(card) : boardThreadLinkWorkerId(link);
+      const state = paused(workerId)
+        ? UNKNOWN_THREAD_STATE
+        : yield* sweepThreadState(threadId).pipe(Effect.orElseSucceed(() => UNKNOWN_THREAD_STATE));
+      if (state === UNKNOWN_THREAD_STATE) uncertainCardIds.add(card.id);
+      else if (state !== null) threadByCard.set(card.id, boardThreadStateSource(state));
+    }
+    const items = boardCardInboxItemsForServer({
+      board,
+      boardWideAutoMerge: boardWideAutoMergeOn(board, settings),
+      epoch: inbox.epoch,
+      acknowledged: new Set(inbox.acknowledged.map((entry) => entry.itemKey)),
+      threadOf: (card) => threadByCard.get(card.id) ?? null,
+    });
+    yield* boardQueries.boardInboxLogSync({
+      items: items
+        .filter((item) => BOARD_INBOX_BLOCKING_TYPES.has(item.type))
+        .map((item) => ({ itemKey: item.key, cardId: item.cardId, type: item.type })),
+      now: yield* nowIso,
+      uncertainCardIds,
+    });
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("board supervisor: inbox wait log sweep failed", {
+        cause: Cause.pretty(cause),
+      }),
+    ),
+  );
+
   // T3o: the 30s tick, one effect for production and tests (T3O-115).
   const tick = Effect.suspend(() =>
     // These sweeps ride the 30s tick: each is a board read plus an in-memory pass serialised
@@ -15065,6 +15118,8 @@ const make = Effect.gen(function* () {
       Effect.andThen(sweepTimeouts),
       // T3o: a stall episode ends on real progress (T3O-161).
       Effect.andThen(sweepStallProgress),
+      // T3o: and the inbox wait log follows what the inbox lists (T3O-161).
+      Effect.andThen(sweepInboxLog),
       Effect.andThen(releaseFinishedThreads),
       Effect.andThen(sweepSchedules),
       Effect.andThen(sweepGates),

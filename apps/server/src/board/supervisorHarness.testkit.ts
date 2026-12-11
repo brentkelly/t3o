@@ -876,6 +876,9 @@ export function withGovernor(
       },
       boardThreadTodoThreadIds: () => Effect.succeed([]),
       boardSweepThreadTodos: () => Effect.void,
+      // T3o: the inbox wait log is telemetry the harness does not keep (T3O-161).
+      boardInboxShell: () => Effect.succeed({ epoch: null, snoozes: [], acknowledged: [] }),
+      boardInboxLogSync: () => Effect.succeed({ opened: [], closedIds: [] }),
       loadBoardState: () => Ref.get(model).pipe(Effect.map((current) => current.board ?? null)),
     } as unknown as BoardQueries["Service"];
 
