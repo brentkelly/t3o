@@ -735,7 +735,7 @@ export const BOARD_INBOX_REVIEW_INTERVAL_MS: Readonly<Record<BoardParkList, numb
   someday: 30 * DAY_MS,
 };
 
-export const BOARD_PARK_LISTS: ReadonlyArray<BoardParkList> = ["later", "someday"];
+const BOARD_PARK_LISTS: ReadonlyArray<BoardParkList> = ["later", "someday"];
 
 /** A parked card as the lists read it: its shell, which carries the park pair. */
 export type BoardParkedCardInput = Pick<
@@ -861,7 +861,7 @@ export type BoardInboxCommand =
   | BoardInboxSnoozeReviewCommand;
 
 /** The aggregate review commands record against: they name a list, not a card. */
-export const BOARD_INBOX_REVIEW_AGGREGATE = "inbox" as BoardCardId;
+const BOARD_INBOX_REVIEW_AGGREGATE = "inbox" as BoardCardId;
 
 /** A review snooze puts the reminder off by at most this. */
 export const BOARD_INBOX_REVIEW_SNOOZE_MAX_MS = 24 * 60 * 60 * 1000;

@@ -4,7 +4,9 @@
  */
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type {
+  BoardCardActivityEntry,
   BoardCardId,
+  BoardParkList,
   BoardCardShell,
   BoardCardThreadShell,
   BoardInboxCardItem,
@@ -262,4 +264,52 @@ export function boardInboxEliminateCopy(input: {
     lines.push(`${input.dependents.join(", ")} will stop waiting on it.`);
   }
   return lines;
+}
+
+// ── Parking (T3O-160) ──────────────────────────────────────────────────────
+
+/** The items that can be parked from the inbox: requests, failures and stalls. */
+export function boardInboxCanPark(item: BoardInboxItem): item is BoardInboxCardItem {
+  return (
+    item.kind === "card" &&
+    (item.type === "question" ||
+      item.type === "approval" ||
+      item.type === "failed" ||
+      item.type === "stalled")
+  );
+}
+
+/** What a park button does, said on the button's hint. */
+export function boardInboxParkEffect(
+  cardKey: string,
+  list: BoardParkList,
+  otherItemCount: number,
+): string {
+  const others =
+    otherItemCount === 0
+      ? ""
+      : ` and its ${String(otherItemCount)} other open ${otherItemCount === 1 ? "request" : "requests"}`;
+  return `Parks ${cardKey}${others} in ${list === "later" ? "Later" : "Someday/Maybe"}: it stops where it stands until promoted`;
+}
+
+/** The turn "Ask agent to re-check" sends into a question asked before a park. */
+export const BOARD_INBOX_RECHECK_TEXT =
+  "This card was parked after you asked this, and has now been promoted. Before I answer: does the question still stand? If it does, ask it again; if it no longer applies, withdraw it and continue.";
+
+/**
+ * When the card was last parked, if the open request was asked before that park: the pane then
+ * says so and offers the re-check. Read from the card's Activity rail, newest last.
+ */
+export function boardInboxAskedBeforePark(
+  activity: ReadonlyArray<Pick<BoardCardActivityEntry, "kind" | "payload">>,
+  askedAt: string,
+): string | null {
+  for (let index = activity.length - 1; index >= 0; index -= 1) {
+    const entry = activity[index]!;
+    if (entry.kind !== "card-suspension") continue;
+    const change = entry.payload.suspension;
+    if (change?.change !== "promoted" || change.since === undefined) continue;
+    return Date.parse(askedAt) < Date.parse(change.since) ? change.since : null;
+  }
+  return null;
 }

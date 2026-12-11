@@ -8,8 +8,15 @@ import { useAtomValue } from "@effect/atom-react";
 import { boardCardLinkedThreadIds } from "@t3tools/client-runtime/state/shell";
 import {
   boardInboxClockPass,
+  boardInboxReviewClock,
+  boardInboxReviewStates,
+  boardParkedCards,
+  type BoardCardShell,
   type BoardInboxClockResult,
   type BoardInboxItem,
+  type BoardInboxReviewItem,
+  type BoardInboxReviewState,
+  type BoardParkList,
   type BoardInboxShell,
   type BoardStageDefinition,
   type EnvironmentId,
@@ -30,11 +37,26 @@ import {
   type BoardInboxEnvironmentThreads,
 } from "./boardInboxModel";
 
+/** T3o: one parked list (T3O-160): cards with no return date, oldest first, and dated ones. */
+export interface BoardInboxParkedList {
+  readonly undated: ReadonlyArray<BoardCardShell>;
+  readonly dated: ReadonlyArray<BoardCardShell>;
+}
+
 export interface BoardInboxSnapshot extends BoardInboxDerived {
   readonly boardEnvironmentId: EnvironmentId;
   readonly inbox: BoardInboxShell | null;
   readonly stages: ReadonlyArray<BoardStageDefinition>;
+  /** T3o: the Later and Someday/Maybe lists, and their review reminders' clock-free state. */
+  readonly parked: Readonly<Record<BoardParkList, BoardInboxParkedList>>;
+  readonly reviewStates: ReadonlyArray<BoardInboxReviewState>;
 }
+
+const sameCards = (a: ReadonlyArray<BoardCardShell>, b: ReadonlyArray<BoardCardShell>) =>
+  a.length === b.length && a.every((card, index) => card === b[index]);
+
+const sameParkedList = (a: BoardInboxParkedList, b: BoardInboxParkedList) =>
+  sameCards(a.undated, b.undated) && sameCards(a.dated, b.dated);
 
 /** Keyed by `[boardEnvironmentId, ...connected environment ids]`. */
 const boardInboxAtom = Atom.family((key: string) => {
@@ -86,17 +108,39 @@ const boardInboxAtom = Atom.family((key: string) => {
     previousEnvironments = environments;
     const inbox = get(boardEnvironment.inboxAtom(environmentId));
     const derived = derive({ observations, stages, inbox, environments });
+    // A shell push that touches no parked card keeps the lists, and so the snapshot.
+    const later = boardParkedCards(board.cards, "later");
+    const someday = boardParkedCards(board.cards, "someday");
+    const parked =
+      previous !== null &&
+      sameParkedList(previous.parked.later, later) &&
+      sameParkedList(previous.parked.someday, someday)
+        ? previous.parked
+        : { later, someday };
     if (
       previous !== null &&
       previous.ranked === derived.ranked &&
       previous.working === derived.working &&
       previous.olderThreadCount === derived.olderThreadCount &&
       previous.inbox === inbox &&
-      previous.stages === stages
+      previous.stages === stages &&
+      previous.parked === parked
     ) {
       return previous;
     }
-    previous = { ...derived, boardEnvironmentId: environmentId, inbox, stages };
+    const reviewStates = boardInboxReviewStates({
+      cards: [...parked.later.undated, ...parked.someday.undated],
+      reviews: inbox?.reviews,
+      epoch: inbox?.epoch ?? null,
+    });
+    previous = {
+      ...derived,
+      boardEnvironmentId: environmentId,
+      inbox,
+      stages,
+      parked,
+      reviewStates,
+    };
     return previous;
   }).pipe(Atom.withLabel(`t3o-board-inbox:${key}`));
 });
@@ -123,6 +167,11 @@ const noInboxAtom = Atom.make((): BoardInboxSnapshot | null => null).pipe(
 
 export interface BoardInboxView extends BoardInboxSnapshot {
   readonly clock: BoardInboxClockResult<BoardInboxItem>;
+  /** T3o: due review reminders, listed after every ranked item, and the overdue ones (T3O-160). */
+  readonly reviews: {
+    readonly items: ReadonlyArray<BoardInboxReviewItem>;
+    readonly overdue: ReadonlyArray<BoardInboxReviewItem>;
+  };
   readonly now: number;
 }
 
@@ -150,7 +199,11 @@ export function useBoardInbox(options?: { readonly displayTick?: boolean }): Boa
           now,
           cardSnoozes: snapshot.inbox?.snoozes ?? [],
         });
-  const nextBoundary = clock?.nextBoundary ?? null;
+  const reviewClock = snapshot === null ? null : boardInboxReviewClock(snapshot.reviewStates, now);
+  const boundaries = [clock?.nextBoundary ?? null, reviewClock?.nextBoundary ?? null].filter(
+    (at): at is number => at !== null,
+  );
+  const nextBoundary = boundaries.length === 0 ? null : Math.min(...boundaries);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a timer: re-runs the clock pass when a snooze ends or a settle grace runs out
   useEffect(() => {
     if (nextBoundary === null) return;
@@ -163,6 +216,11 @@ export function useBoardInbox(options?: { readonly displayTick?: boolean }): Boa
     const timer = setInterval(() => setNow(Date.now()), DISPLAY_TICK_MS);
     return () => clearInterval(timer);
   }, [displayTick]);
-  if (snapshot === null || clock === null) return null;
-  return { ...snapshot, clock, now };
+  if (snapshot === null || clock === null || reviewClock === null) return null;
+  return {
+    ...snapshot,
+    clock,
+    reviews: { items: reviewClock.items, overdue: reviewClock.overdue },
+    now,
+  };
 }

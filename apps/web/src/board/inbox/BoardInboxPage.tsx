@@ -1,7 +1,8 @@
 /**
  * T3o: the operator inbox. Everything waiting on a human, card gates and plain threads alike, in
  * one ranked list with a decision pane beside it. At phone width an item opens full screen
- * (`?item=`) with a fixed triage bar. The Working and Snoozed lists sit behind the header pills.
+ * (`?item=`) with a fixed triage bar. The Working, Snoozed, Later and Someday/Maybe lists sit behind the
+ * header pills.
  */
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -10,6 +11,7 @@ import {
   resolveBoardStageExecution,
   type BoardCardShell,
   type BoardInboxItem,
+  type BoardParkList,
   type EnvironmentId,
   type ProjectId,
   type ThreadId,
@@ -28,7 +30,11 @@ import {
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { shortcutLabelForCommand } from "../../keybindings";
 import { cn } from "../../lib/utils";
-import { validateBoardInboxSearch, type BoardInboxSearch } from "../../routes/inbox";
+import {
+  validateBoardInboxSearch,
+  type BoardInboxList,
+  type BoardInboxSearch,
+} from "../../routes/inbox";
 import { useThreadShells } from "../../state/entities";
 import { environmentProjects } from "../../state/projects";
 import { boardEnvironment } from "../../state/board";
@@ -52,6 +58,7 @@ import {
 import {
   BOARD_INBOX_TYPE_LABELS,
   boardInboxAge,
+  boardInboxCanPark,
   boardInboxAnsweredPhases,
   boardInboxReturnLabel,
   boardInboxWorkingRows,
@@ -59,6 +66,12 @@ import {
 } from "./boardInboxPresentation";
 import { useBoardInbox, type BoardInboxView } from "./useBoardInbox";
 import { useBoardInboxActions } from "./useBoardInboxActions";
+import { useBoardCardParkActions } from "../useBoardCardParkActions";
+import {
+  BoardInboxOverdueReviewChip,
+  BoardInboxParkedList,
+  BoardInboxReviewRow,
+} from "./BoardInboxParked";
 import { useInboxRowWindow } from "./useInboxRowWindow";
 
 const ELIMINATE_ARM_MS = 4_000;
@@ -120,6 +133,7 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
   const allProjects = useAtomValue(environmentProjects.environmentProjectsAtom(environmentId));
   const boardSettings = useBoardSettings((settings) => settings.board);
   const actions = useBoardInboxActions(environmentId);
+  const parkActions = useBoardCardParkActions(environmentId);
 
   const accentByProject = new Map(
     allProjects.map((project) => [project.id, projectIconColorOf(project)] as const),
@@ -146,7 +160,7 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
       search: (previous) => updater(validateBoardInboxSearch(previous)),
       replace,
     });
-  const setList = (next: "needs-you" | "working" | "snoozed") =>
+  const setList = (next: BoardInboxList) =>
     patchSearch(({ list: _list, item: _item, ...rest }) =>
       next === "needs-you" ? rest : { ...rest, list: next },
     );
@@ -264,6 +278,14 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
             : [],
         )
       : [];
+  const park = (list: BoardParkList) => {
+    if (current === null || !boardInboxCanPark(current)) return;
+    void parkActions
+      .park({ cardId: current.cardId, key: current.cardKey }, list, { notice: "inbox" })
+      .then((ok) => {
+        if (ok) advance();
+      });
+  };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a timer: a first Archive press disarms itself
   useEffect(() => {
     if (eliminateArmed === null) return;
@@ -277,17 +299,29 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
     eliminate: shortcutLabelForCommand(keybindings, "inbox.eliminate", {
       context: { inboxFocus: true },
     }),
+    later: shortcutLabelForCommand(keybindings, "inbox.later", { context: { inboxFocus: true } }),
+    someday: shortcutLabelForCommand(keybindings, "inbox.someday", {
+      context: { inboxFocus: true },
+    }),
   };
 
   const onKey = useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented || event.isComposing || event.repeat) return;
     const command = resolveShortcutCommand(event, keybindings, { context: { inboxFocus: true } });
-    if (command === "inbox.answer" || command === "inbox.snooze" || command === "inbox.eliminate") {
+    if (
+      command === "inbox.answer" ||
+      command === "inbox.snooze" ||
+      command === "inbox.eliminate" ||
+      command === "inbox.later" ||
+      command === "inbox.someday"
+    ) {
       // Option+letter types a character on macOS, and an answer sent mid-reply has no undo.
       if (list !== "needs-you" || current === null || isTypingTarget(event.target)) return;
       event.preventDefault();
       if (command === "inbox.snooze") setSnoozeOpen(true);
       else if (command === "inbox.eliminate") eliminate();
+      else if (command === "inbox.later") park("later");
+      else if (command === "inbox.someday") park("someday");
       else paneRef.current?.answer();
       return;
     }
@@ -295,7 +329,14 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
     const key = event.key;
     if (key === "Tab" && !event.shiftKey && event.target === document.body) {
       event.preventDefault();
-      setList(list === "needs-you" ? "working" : list === "working" ? "snoozed" : "needs-you");
+      const order: ReadonlyArray<BoardInboxList> = [
+        "needs-you",
+        "working",
+        "snoozed",
+        "later",
+        "someday",
+      ];
+      setList(order[(order.indexOf(list) + 1) % order.length] ?? "needs-you");
       return;
     }
     if (list !== "needs-you") return;
@@ -337,6 +378,20 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
     { id: "needs-you" as const, label: "Needs you", count: needsYou.length },
     { id: "working" as const, label: "Working", count: working.length },
     { id: "snoozed" as const, label: "Snoozed", count: snoozed.length },
+    {
+      id: "later" as const,
+      label: "Later",
+      count: [...view.parked.later.undated, ...view.parked.later.dated].filter((card) =>
+        inScope(card.projectId),
+      ).length,
+    },
+    {
+      id: "someday" as const,
+      label: "Someday/Maybe",
+      count: [...view.parked.someday.undated, ...view.parked.someday.dated].filter((card) =>
+        inScope(card.projectId),
+      ).length,
+    },
   ];
 
   const phoneItemOpen = isPhone && list === "needs-you" && current !== null;
@@ -354,6 +409,7 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
         now={view.now}
         onAnswered={advance}
         onEliminate={eliminate}
+        onPark={park}
         onOpen={() => openItem(current)}
         onSnoozeOpenChange={setSnoozeOpen}
         paneRef={paneRef}
@@ -372,6 +428,7 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
         index={index}
         onBack={() => select(null)}
         onMove={move}
+        onSwipeLater={() => park("later")}
         onSwipeSnooze={() => setSnoozeOpen(true)}
         total={needsYou.length}
       >
@@ -413,6 +470,7 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
           ))}
         </div>
         <span className="flex-1" />
+        <BoardInboxOverdueReviewChip overdue={view.reviews.overdue} />
         <BoardProjectFilter
           accentNameFor={accentNameFor}
           isHidden={(projectId) => isBoardProjectHidden(boardSettings, projectId)}
@@ -444,7 +502,7 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
               </div>
             ) : null}
             <div className="min-h-0 flex-1 overflow-y-auto" onScroll={onListScroll} ref={listRef}>
-              {needsYou.length === 0 ? (
+              {needsYou.length === 0 && view.reviews.items.length === 0 ? (
                 <p className="p-6 text-center text-board-13 text-muted-foreground">
                   {selection.length === 0
                     ? "Nothing needs you."
@@ -464,6 +522,14 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
                       selected={!isPhone && item.key === current?.key}
                     />
                   ))}
+                  {view.reviews.items.map((item) => (
+                    <BoardInboxReviewRow
+                      environmentId={environmentId}
+                      item={item}
+                      key={item.key}
+                      now={view.now}
+                    />
+                  ))}
                 </div>
               )}
             </div>
@@ -478,6 +544,16 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
           cards={working}
           environmentId={environmentId}
           now={view.now}
+          stages={view.stages}
+        />
+      ) : list === "later" || list === "someday" ? (
+        <BoardInboxParkedList
+          accentNameFor={accentNameFor}
+          environmentId={environmentId}
+          inScope={inScope}
+          list={list}
+          now={view.now}
+          parked={view.parked[list]}
           stages={view.stages}
         />
       ) : (
@@ -531,6 +607,7 @@ function PhoneItemView({
   onBack,
   onMove,
   onSwipeSnooze,
+  onSwipeLater,
   children,
 }: {
   readonly index: number;
@@ -538,6 +615,7 @@ function PhoneItemView({
   readonly onBack: () => void;
   readonly onMove: (delta: 1 | -1) => void;
   readonly onSwipeSnooze: () => void;
+  readonly onSwipeLater: () => void;
   readonly children: React.ReactNode;
 }) {
   const start = useRef<{ x: number; y: number } | null>(null);
@@ -551,8 +629,10 @@ function PhoneItemView({
         if (from === null || touch === undefined) return;
         const dx = touch.clientX - from.x;
         const dy = touch.clientY - from.y;
-        // Right snoozes. Left is B's Later and does nothing yet; Eliminate is never a swipe.
-        if (dx > 80 && Math.abs(dy) < 40) onSwipeSnooze();
+        // Right snoozes, left parks in Later. Eliminate is never a swipe.
+        if (Math.abs(dy) >= 40) return;
+        if (dx > 80) onSwipeSnooze();
+        else if (dx < -80) onSwipeLater();
       }}
       onTouchStart={(event) => {
         const touch = event.touches[0];

@@ -15,7 +15,7 @@ import { useBoardEnvironment } from "./useBoardEnvironmentId";
 type ParkMenuId = "park-later" | "park-someday" | "promote" | "move-later" | "move-someday";
 
 /** The menu's rows for a card: what a parked card offers, or the two parks. */
-export function boardCardParkMenuItems(
+function boardCardParkMenuItems(
   card: Pick<BoardCardShell, "suspension" | "park">,
 ): ReadonlyArray<{ readonly id: ParkMenuId; readonly label: string }> {
   if (card.suspension === "eliminating") return [];

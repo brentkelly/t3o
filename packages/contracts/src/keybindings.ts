@@ -120,6 +120,9 @@ export const STATIC_KEYBINDING_COMMANDS = [
   "inbox.answer",
   "inbox.snooze",
   "inbox.eliminate",
+  // T3o: park the item's card in Later or Someday/Maybe (T3O-160).
+  "inbox.later",
+  "inbox.someday",
   ...MODEL_PICKER_KEYBINDING_COMMANDS,
   ...THREAD_KEYBINDING_COMMANDS,
 ] as const;

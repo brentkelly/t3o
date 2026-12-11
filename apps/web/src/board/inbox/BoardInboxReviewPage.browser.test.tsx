@@ -1,0 +1,133 @@
+import "~/index.css";
+
+import {
+  BOARD_SEED_STAGES,
+  BoardCardId,
+  BoardStageId,
+  EnvironmentId,
+  makeBoardCardShell,
+  ProjectId,
+  ThreadId,
+  type BoardCardShell,
+} from "@t3tools/contracts";
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import { render } from "../../../test/render";
+import type { BoardInboxView } from "./useBoardInbox";
+
+const ENVIRONMENT = EnvironmentId.make("env-review-test");
+const NOW = Date.parse("2026-11-11T00:00:00.000Z");
+
+function parked(id: string, key: string, title: string, at: string): BoardCardShell {
+  return {
+    ...makeBoardCardShell({
+      cardId: BoardCardId.make(id),
+      key,
+      projectId: ProjectId.make("project-1"),
+      labelIds: [],
+      stage: BoardStageId.make("building"),
+      orderKey: "m",
+      title,
+      blocked: false,
+      dependencyCount: 0,
+      hasBrief: false,
+      activeThreadId: ThreadId.make(`thread-${id}`),
+    }),
+    suspension: "later",
+    park: [at, null],
+  };
+}
+
+const older = parked("card-1", "T3-1", "Rework the importer", "2026-10-01T00:00:00.000Z");
+const newer = parked("card-2", "T3-2", "Try the new parser", "2026-11-01T00:00:00.000Z");
+const third = parked("card-3", "T3-3", "Drop the legacy flag", "2026-11-05T00:00:00.000Z");
+
+const view = (cards: ReadonlyArray<BoardCardShell>): BoardInboxView => ({
+  boardEnvironmentId: ENVIRONMENT,
+  inbox: null,
+  stages: BOARD_SEED_STAGES,
+  ranked: [],
+  working: [],
+  olderThreadCount: 0,
+  now: NOW,
+  clock: { needsYou: [], snoozed: [], returnCounts: new Map(), nextBoundary: null },
+  parked: { later: { undated: cards, dated: [] }, someday: { undated: [], dated: [] } },
+  reviewStates: [],
+  reviews: { items: [], overdue: [] },
+});
+
+const state = vi.hoisted(() => ({ view: null as BoardInboxView | null }));
+const commands = vi.hoisted(() => ({
+  calls: [] as Array<{ readonly label: string; readonly input: unknown }>,
+}));
+
+vi.mock("./useBoardInbox", () => ({ useBoardInbox: () => state.view }));
+vi.mock(import("../../state/use-atom-command"), () => ({
+  useAtomCommand: ((command: { readonly label: string }) => async (value: { input: unknown }) => {
+    commands.calls.push({ label: command.label, input: value.input });
+    return { _tag: "Success", value: undefined };
+  }) as never,
+}));
+vi.mock("../useBoardEnvironmentId", () => ({
+  useBoardEnvironment: () => ({ kind: "ready", environmentId: ENVIRONMENT }),
+}));
+
+const labelled = (suffix: string) =>
+  commands.calls.filter((call) => call.label.endsWith(`:${suffix}`)).map((call) => call.input);
+
+const { default: BoardInboxReviewPage } = await import("./BoardInboxReviewPage");
+
+describe("BoardInboxReviewPage", () => {
+  it("promotes a row with Alt+P, shows the result, and undoes it", async () => {
+    commands.calls.length = 0;
+    state.view = view([newer, older]);
+    await using screen = await render(<BoardInboxReviewPage list="later" />, {
+      router: "/inbox/review/later",
+    });
+
+    // Oldest first, and the first row has the keyboard.
+    const rows = document.querySelectorAll("[data-review-card]");
+    expect([...rows].map((row) => row.getAttribute("data-review-card"))).toEqual([
+      "card-1",
+      "card-2",
+    ]);
+    await expect.element(screen.getByText("Rework the importer")).toBeVisible();
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "π", code: "KeyP", altKey: true, bubbles: true }),
+    );
+    await expect.element(screen.getByText("Promoted")).toBeVisible();
+    expect(labelled("promote-card")).toEqual([{ cardId: "card-1" }]);
+
+    await screen.getByRole("button", { name: "Undo" }).click();
+    await vi.waitFor(() =>
+      expect(labelled("park-card")).toEqual([{ cardId: "card-1", list: "later" }]),
+    );
+    await expect.element(screen.getByText("Promoted")).not.toBeInTheDocument();
+  });
+
+  it("eliminates the selected rows after one confirmation, then marks the review done", async () => {
+    commands.calls.length = 0;
+    state.view = view([older, newer, third]);
+    await using screen = await render(<BoardInboxReviewPage list="later" />, {
+      router: "/inbox/review/later",
+    });
+
+    await screen.getByRole("checkbox", { name: "Select T3-1" }).click();
+    await screen.getByRole("checkbox", { name: "Select T3-3" }).click();
+    await screen.getByRole("button", { name: "Eliminate 2" }).click();
+    expect(labelled("eliminate-card")).toEqual([]);
+    await screen.getByRole("button", { name: "Confirm: eliminate 2" }).click();
+    await vi.waitFor(() =>
+      expect(labelled("eliminate-card")).toEqual([
+        { cardId: "card-1", confirmCardKey: "T3-1" },
+        { cardId: "card-3", confirmCardKey: "T3-3" },
+      ]),
+    );
+    await expect.element(screen.getByText("2 of 3 decided")).toBeVisible();
+
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "∂", code: "KeyD", altKey: true, bubbles: true }),
+    );
+    await vi.waitFor(() => expect(labelled("inbox-review-done")).toEqual([{ list: "later" }]));
+  });
+});

@@ -539,6 +539,29 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("card suspension"
       }),
     );
 
+    it.effect("eliminating a parked card, then undoing it, parks it again", () =>
+      Effect.gen(function* () {
+        const parked = yield* run(
+          board({ step: step("running") }),
+          park("someday", { until: LATER_ON }),
+        );
+        const eliminated = yield* run(parked.model, eliminate());
+        expect(cardOf(eliminated.model).suspension).toMatchObject({
+          kind: "eliminating",
+          resumeStep: true,
+          parked: { list: "someday", at: NOW, until: LATER_ON },
+        });
+        const { model, events } = yield* run(eliminated.model, uneliminate());
+        expect(cardOf(model).suspension).toEqual({
+          kind: "someday",
+          at: NOW,
+          until: LATER_ON,
+          resumeStep: true,
+        });
+        expect(events.map((event) => event.type)).toEqual(["board.card-updated"]);
+      }),
+    );
+
     it.effect("a park replaces a park, keeping the first one's resume", () =>
       Effect.gen(function* () {
         const first = yield* run(board({ step: step("running") }), park("later"));

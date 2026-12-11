@@ -1,0 +1,619 @@
+/**
+ * T3o: the review of a parked list (T3O-160). Each undated card, oldest first, gets one decision:
+ * Promote, Keep, Move to the other list, Eliminate, or Park until a date. A decided row stays on
+ * screen with its result and an Undo. Review done restarts the list's reminder. Later's weekly
+ * review also shows what is snoozed, so one pass covers everything put off.
+ */
+import { useAtomValue } from "@effect/atom-react";
+import {
+  type BoardCardId,
+  type BoardCardShell,
+  type BoardParkList,
+  type ProjectId,
+} from "@t3tools/contracts";
+import { useNavigate } from "@tanstack/react-router";
+import { ChevronLeftIcon } from "lucide-react";
+import { useEffect, useEffectEvent, useState } from "react";
+
+import { Checkbox } from "../../components/ui/checkbox";
+import { SidebarInset } from "../../components/ui/sidebar";
+import { useMediaQuery } from "../../hooks/useMediaQuery";
+import { cn } from "../../lib/utils";
+import { boardEnvironment } from "../../state/board";
+import { environmentProjects } from "../../state/projects";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { BOARD_PARK_LIST_LABELS, boardCardShellPark, boardParkUntilPreset } from "../boardCardPark";
+import { describeBoardCommandFailure } from "../boardCommandFeedback";
+import { boardToast } from "../boardToast";
+import { BoardTopBar } from "../BoardTopBar";
+import { projectIconColorOf } from "../projectAccent";
+import { useBoardCardParkActions } from "../useBoardCardParkActions";
+import { BoardParkedFacts } from "./BoardInboxParked";
+import { BoardInboxCardKeyTag, BoardInboxTag, BoardInboxTypeLabel } from "./BoardInboxRow";
+import { boardInboxReturnLabel } from "./boardInboxPresentation";
+import { useBoardInbox, type BoardInboxView } from "./useBoardInbox";
+import { useBoardInboxActions } from "./useBoardInboxActions";
+
+const OTHER_LIST: Readonly<Record<BoardParkList, BoardParkList>> = {
+  later: "someday",
+  someday: "later",
+};
+
+type BoardReviewDecision = "promoted" | "kept" | "moved" | "eliminated" | "dated";
+
+/** A decided row's result, in words. */
+function boardReviewResultLabel(decision: BoardReviewDecision, list: BoardParkList): string {
+  switch (decision) {
+    case "promoted":
+      return "Promoted";
+    case "kept":
+      return "Kept";
+    case "moved":
+      return `Moved to ${BOARD_PARK_LIST_LABELS[OTHER_LIST[list]]}`;
+    case "eliminated":
+      return "Eliminated";
+    case "dated":
+      return "Parked until a date";
+  }
+}
+
+/** The row key for a review action, read from `event.code` so macOS Option letters still match. */
+function boardReviewKeyAction(
+  event: Pick<KeyboardEvent, "altKey" | "metaKey" | "ctrlKey" | "code">,
+): "promote" | "keep" | "move" | "eliminate" | "until" | "done" | null {
+  if (!event.altKey || event.metaKey || event.ctrlKey) return null;
+  switch (event.code) {
+    case "KeyP":
+      return "promote";
+    case "KeyK":
+      return "keep";
+    case "KeyM":
+      return "move";
+    case "KeyE":
+      return "eliminate";
+    case "KeyU":
+      return "until";
+    case "KeyD":
+      return "done";
+    default:
+      return null;
+  }
+}
+
+interface Decided {
+  readonly decision: BoardReviewDecision;
+  readonly card: BoardCardShell;
+}
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLElement &&
+    (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)
+  );
+}
+
+function BoardInboxReviewPage({ list }: { readonly list: BoardParkList }) {
+  const view = useBoardInbox({ displayTick: true });
+  return (
+    <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background">
+        <BoardTopBar mode="inbox" />
+        {view === null ? (
+          <div className="flex flex-1 items-center justify-center p-6 text-board-13 text-muted-foreground">
+            Loading the inbox…
+          </div>
+        ) : (
+          <ReviewSurface key={list} list={list} view={view} />
+        )}
+      </div>
+    </SidebarInset>
+  );
+}
+
+function ReviewSurface({
+  list,
+  view,
+}: {
+  readonly list: BoardParkList;
+  readonly view: BoardInboxView;
+}) {
+  const environmentId = view.boardEnvironmentId;
+  const navigate = useNavigate();
+  const isPhone = useMediaQuery("(max-width: 639px)");
+  const allProjects = useAtomValue(environmentProjects.environmentProjectsAtom(environmentId));
+  const accentByProject = new Map(
+    allProjects.map((project) => [project.id, projectIconColorOf(project)] as const),
+  );
+  const accentNameFor = (projectId: ProjectId) => accentByProject.get(projectId) ?? null;
+  const parkActions = useBoardCardParkActions(environmentId);
+  const inboxActions = useBoardInboxActions(environmentId);
+  const eliminateCommand = useAtomCommand(boardEnvironment.eliminateCard, { reportFailure: false });
+  const uneliminateCommand = useAtomCommand(boardEnvironment.uneliminateCard, {
+    reportFailure: false,
+  });
+  const reviewDone = useAtomCommand(boardEnvironment.markInboxReviewDone);
+
+  const [decided, setDecided] = useState<ReadonlyMap<BoardCardId, Decided>>(() => new Map());
+  const [focusedId, setFocusedId] = useState<BoardCardId | null>(null);
+  const [selected, setSelected] = useState<ReadonlySet<BoardCardId>>(() => new Set());
+  const [untilFor, setUntilFor] = useState<BoardCardId | null>(null);
+  const [bulkEliminateArmed, setBulkEliminateArmed] = useState(false);
+
+  const parked = view.parked[list];
+  // A decided card has usually left the list; it stays on screen, where it was, with its result.
+  const live = new Map(parked.undated.map((card) => [card.cardId, card] as const));
+  const rows = [
+    ...parked.undated,
+    ...[...decided.values()]
+      .filter((entry) => !live.has(entry.card.cardId))
+      .map((entry) => entry.card),
+  ].toSorted(
+    (a, b) =>
+      Date.parse(boardCardShellPark(a)?.at ?? "") - Date.parse(boardCardShellPark(b)?.at ?? ""),
+  );
+  const focused = rows.find((card) => card.cardId === focusedId) ?? rows[0] ?? null;
+
+  const decide = (card: BoardCardShell, decision: BoardReviewDecision) =>
+    setDecided((previous) => new Map(previous).set(card.cardId, { decision, card }));
+  const forget = (cardId: BoardCardId) =>
+    setDecided((previous) => {
+      const next = new Map(previous);
+      next.delete(cardId);
+      return next;
+    });
+
+  const eliminate = async (card: BoardCardShell): Promise<boolean> => {
+    const result = await eliminateCommand({
+      environmentId,
+      input: { cardId: card.cardId, confirmCardKey: card.key },
+    });
+    if (result._tag !== "Success") {
+      boardToast({
+        title: `${card.key} was not eliminated`,
+        description: describeBoardCommandFailure(result),
+        tone: "error",
+      });
+      return false;
+    }
+    decide(card, "eliminated");
+    return true;
+  };
+
+  const act = async (
+    card: BoardCardShell,
+    action: "promote" | "keep" | "move" | "eliminate",
+  ): Promise<void> => {
+    if (decided.has(card.cardId)) return;
+    if (action === "keep") decide(card, "kept");
+    else if (action === "promote") {
+      if (await parkActions.promote(card)) decide(card, "promoted");
+    } else if (action === "move") {
+      if (await parkActions.setPark(card, { list: OTHER_LIST[list] })) decide(card, "moved");
+    } else {
+      await eliminate(card);
+    }
+  };
+
+  const parkUntil = async (card: BoardCardShell, until: string) => {
+    setUntilFor(null);
+    if (await parkActions.setPark(card, { until })) decide(card, "dated");
+  };
+
+  const undo = async (card: BoardCardShell) => {
+    const entry = decided.get(card.cardId);
+    if (entry === undefined) return;
+    const ok =
+      entry.decision === "kept"
+        ? true
+        : entry.decision === "promoted"
+          ? await parkActions.park(card, list, { notice: "toast" })
+          : entry.decision === "moved"
+            ? await parkActions.setPark(card, { list })
+            : entry.decision === "dated"
+              ? await parkActions.setPark(card, { until: null })
+              : (await uneliminateCommand({ environmentId, input: { cardId: card.cardId } }))
+                  ._tag === "Success";
+    if (ok) forget(card.cardId);
+  };
+
+  const finish = async () => {
+    const result = await reviewDone({ environmentId, input: { list } });
+    if (result._tag !== "Success") return;
+    boardToast({ title: `${BOARD_PARK_LIST_LABELS[list]} reviewed` });
+    void navigate({ to: "/inbox", search: { list } });
+  };
+
+  const selectedOpen = rows.filter(
+    (card) => selected.has(card.cardId) && !decided.has(card.cardId),
+  );
+  const bulkMove = async () => {
+    for (const card of selectedOpen) await act(card, "move");
+    setSelected(new Set());
+  };
+  const bulkEliminate = async () => {
+    if (!bulkEliminateArmed) {
+      setBulkEliminateArmed(true);
+      return;
+    }
+    setBulkEliminateArmed(false);
+    for (const card of selectedOpen) await eliminate(card);
+    setSelected(new Set());
+  };
+
+  const onKey = useEffectEvent((event: KeyboardEvent) => {
+    if (event.defaultPrevented || event.isComposing || event.repeat) return;
+    if (isTypingTarget(event.target)) return;
+    const action = boardReviewKeyAction(event);
+    if (action === "done") {
+      event.preventDefault();
+      void finish();
+      return;
+    }
+    if (action !== null) {
+      if (focused === null) return;
+      event.preventDefault();
+      if (action === "until") setUntilFor(focused.cardId);
+      else void act(focused, action);
+      return;
+    }
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    if (rows.length === 0) return;
+    event.preventDefault();
+    const index = focused === null ? -1 : rows.indexOf(focused);
+    const to = Math.min(rows.length - 1, Math.max(0, index + (event.key === "ArrowDown" ? 1 : -1)));
+    const next = rows[to];
+    if (next === undefined) return;
+    setFocusedId(next.cardId);
+    document
+      .querySelector(`[data-review-card="${next.cardId}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to window key events for the review's own keys
+  useEffect(() => {
+    const listener = (event: KeyboardEvent) => onKey(event);
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
+  }, []);
+
+  const showSnoozed = list === "later";
+  const label = BOARD_PARK_LIST_LABELS[list];
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
+        <button
+          aria-label="Back to the inbox"
+          className="inline-flex size-8 items-center justify-center rounded-md hover:bg-accent max-sm:size-11"
+          onClick={() => void navigate({ to: "/inbox", search: { list } })}
+          type="button"
+        >
+          <ChevronLeftIcon className="size-4" />
+        </button>
+        <h1 className="font-medium text-board-13 text-foreground">Review {label}</h1>
+        <span className="text-board-12 text-muted-foreground tabular-nums">
+          {decided.size} of {rows.length} decided
+        </span>
+        <span className="flex-1" />
+        <button
+          className="inline-flex min-h-8 items-center gap-1.5 rounded-md bg-foreground px-3 font-medium text-board-12-5 text-background hover:opacity-90 max-sm:min-h-11"
+          onClick={() => void finish()}
+          type="button"
+        >
+          Review done
+          <kbd className="text-board-11 opacity-70">Alt+D</kbd>
+        </button>
+      </div>
+      {selectedOpen.length > 0 ? (
+        <div
+          className="flex flex-wrap items-center gap-2 border-b border-border bg-muted/40 px-3 py-1.5 text-board-12"
+          role="toolbar"
+          aria-label="Selected cards"
+        >
+          <span className="text-muted-foreground">{selectedOpen.length} selected</span>
+          <button
+            className="inline-flex min-h-8 items-center rounded-md border border-input px-2.5 font-medium text-foreground hover:bg-accent max-sm:min-h-11"
+            onClick={() => void bulkMove()}
+            type="button"
+          >
+            Move to {BOARD_PARK_LIST_LABELS[OTHER_LIST[list]]}
+          </button>
+          <button
+            className="inline-flex min-h-8 items-center rounded-md border border-input px-2.5 font-medium text-foreground hover:bg-accent max-sm:min-h-11"
+            onClick={() => void bulkEliminate()}
+            type="button"
+          >
+            {bulkEliminateArmed
+              ? `Confirm: eliminate ${selectedOpen.length}`
+              : `Eliminate ${selectedOpen.length}`}
+          </button>
+          <button
+            className="font-medium text-muted-foreground hover:text-foreground"
+            onClick={() => {
+              setSelected(new Set());
+              setBulkEliminateArmed(false);
+            }}
+            type="button"
+          >
+            Clear
+          </button>
+        </div>
+      ) : null}
+      <div className={cn("flex min-h-0 flex-1", isPhone ? "flex-col overflow-y-auto" : "")}>
+        <div className={cn("flex min-w-0 flex-1 flex-col", isPhone ? "" : "overflow-y-auto")}>
+          <p className="border-b border-border/60 px-3 py-1.5 text-board-11-5 text-muted-foreground">
+            Decide each card: Promote it, keep it here, move it, eliminate it, or park it until a
+            date. Oldest first.
+          </p>
+          {rows.length === 0 ? (
+            <p className="p-6 text-center text-board-13 text-muted-foreground">
+              Nothing in {label} to review.
+            </p>
+          ) : (
+            rows.map((card) => (
+              <ReviewRow
+                accentNameFor={accentNameFor}
+                card={card}
+                decided={decided.get(card.cardId)?.decision ?? null}
+                focused={card.cardId === focused?.cardId}
+                key={card.cardId}
+                list={list}
+                now={view.now}
+                onAct={(action) => void act(card, action)}
+                onFocus={() => setFocusedId(card.cardId)}
+                onSelect={(checked) =>
+                  setSelected((previous) => {
+                    const next = new Set(previous);
+                    if (checked) next.add(card.cardId);
+                    else next.delete(card.cardId);
+                    return next;
+                  })
+                }
+                onUndo={() => void undo(card)}
+                onUntil={(until) => void parkUntil(card, until)}
+                onUntilOpen={(open) => setUntilFor(open ? card.cardId : null)}
+                selected={selected.has(card.cardId)}
+                stages={view.stages}
+                untilOpen={untilFor === card.cardId}
+              />
+            ))
+          )}
+          {parked.dated.length > 0 ? (
+            <section aria-label="Parked until a date">
+              <h2 className="border-y border-border/60 bg-muted/40 px-3 py-1.5 font-medium text-board-11-5 text-muted-foreground">
+                Parked until a date: these come back to Later on their own
+              </h2>
+              {parked.dated.map((card) => (
+                <div
+                  className="flex min-w-0 items-center gap-2 border-b border-border/60 px-3 py-2.5"
+                  key={card.cardId}
+                >
+                  <BoardInboxCardKeyTag
+                    accentNameFor={accentNameFor}
+                    cardKey={card.key}
+                    projectId={card.projectId}
+                  />
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="truncate text-board-13 text-foreground">{card.title}</span>
+                    <BoardParkedFacts card={card} now={view.now} stages={view.stages} />
+                  </span>
+                  <button
+                    className="inline-flex min-h-8 shrink-0 items-center rounded-md border border-input px-2.5 font-medium text-board-12 text-foreground hover:bg-accent max-sm:min-h-11"
+                    onClick={() => void parkActions.setPark(card, { until: null })}
+                    type="button"
+                  >
+                    Clear date
+                  </button>
+                </div>
+              ))}
+            </section>
+          ) : null}
+        </div>
+        {showSnoozed ? (
+          <aside
+            aria-label="Snoozed"
+            className={cn(
+              "flex min-h-0 flex-col",
+              isPhone
+                ? "border-t border-border"
+                : "w-[320px] shrink-0 overflow-y-auto border-l border-border",
+            )}
+          >
+            <h2 className="border-b border-border/60 px-3 py-1.5 font-medium text-board-11-5 text-muted-foreground">
+              Also put off: snoozed items
+            </h2>
+            {view.clock.snoozed.length === 0 ? (
+              <p className="p-4 text-board-12 text-muted-foreground">Nothing is snoozed.</p>
+            ) : (
+              view.clock.snoozed.map(({ item, until }) => (
+                <div
+                  className="flex min-w-0 flex-col gap-1 border-b border-border/60 px-3 py-2"
+                  key={item.key}
+                >
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <BoardInboxTypeLabel item={item} />
+                    <BoardInboxTag accentNameFor={accentNameFor} item={item} />
+                  </span>
+                  <span className="truncate text-board-12-5 text-foreground">{item.title}</span>
+                  <span className="flex items-center gap-2 text-board-11-5 text-muted-foreground">
+                    <span className="flex-1">Returns {boardInboxReturnLabel(until, view.now)}</span>
+                    <button
+                      className="font-medium text-foreground hover:underline"
+                      onClick={() => void inboxActions.unsnooze(item)}
+                      type="button"
+                    >
+                      Bring back
+                    </button>
+                  </span>
+                </div>
+              ))
+            )}
+          </aside>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+const ROW_ACTIONS = [
+  { action: "promote", label: "Promote", key: "P" },
+  { action: "keep", label: "Keep", key: "K" },
+  { action: "move", label: "Move", key: "M" },
+  { action: "eliminate", label: "Eliminate", key: "E" },
+] as const;
+
+function ReviewRow({
+  card,
+  list,
+  now,
+  stages,
+  decided,
+  focused,
+  selected,
+  untilOpen,
+  accentNameFor,
+  onAct,
+  onUndo,
+  onFocus,
+  onSelect,
+  onUntil,
+  onUntilOpen,
+}: {
+  readonly card: BoardCardShell;
+  readonly list: BoardParkList;
+  readonly now: number;
+  readonly stages: BoardInboxView["stages"];
+  readonly decided: BoardReviewDecision | null;
+  readonly focused: boolean;
+  readonly selected: boolean;
+  readonly untilOpen: boolean;
+  readonly accentNameFor: (projectId: ProjectId) => ReturnType<typeof projectIconColorOf>;
+  readonly onAct: (action: "promote" | "keep" | "move" | "eliminate") => void;
+  readonly onUndo: () => void;
+  readonly onFocus: () => void;
+  readonly onSelect: (checked: boolean) => void;
+  readonly onUntil: (until: string) => void;
+  readonly onUntilOpen: (open: boolean) => void;
+}) {
+  return (
+    <div
+      aria-current={focused ? "true" : undefined}
+      className={cn(
+        "flex min-w-0 flex-col gap-1.5 border-b border-border/60 px-3 py-2.5",
+        focused && "bg-accent/50",
+      )}
+      data-review-card={card.cardId}
+      onClick={onFocus}
+    >
+      <div className="flex min-w-0 items-center gap-2">
+        <Checkbox
+          aria-label={`Select ${card.key}`}
+          checked={selected}
+          disabled={decided !== null}
+          onCheckedChange={(checked) => onSelect(checked === true)}
+        />
+        <BoardInboxCardKeyTag
+          accentNameFor={accentNameFor}
+          cardKey={card.key}
+          projectId={card.projectId}
+        />
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span
+            className={cn(
+              "truncate text-board-13",
+              decided === null ? "text-foreground" : "text-muted-foreground",
+            )}
+          >
+            {card.title}
+          </span>
+          <BoardParkedFacts card={card} now={now} stages={stages} />
+        </span>
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5 pl-7">
+        {decided !== null ? (
+          <>
+            <span className="font-medium text-board-12 text-foreground" data-review-result>
+              {boardReviewResultLabel(decided, list)}
+            </span>
+            <button
+              className="inline-flex min-h-8 items-center rounded-md px-2 font-medium text-board-12 text-muted-foreground hover:bg-accent hover:text-foreground max-sm:min-h-11"
+              onClick={onUndo}
+              type="button"
+            >
+              Undo
+            </button>
+          </>
+        ) : untilOpen ? (
+          <>
+            <span className="text-board-12 text-muted-foreground">Park until</span>
+            {[
+              { label: "In a week", days: 7 },
+              { label: "In a month", days: 30 },
+              { label: "In 3 months", days: 90 },
+            ].map((preset) => (
+              <button
+                className="inline-flex min-h-8 items-center rounded-md border border-input px-2.5 font-medium text-board-12 text-foreground hover:bg-accent max-sm:min-h-11"
+                key={preset.days}
+                onClick={() => onUntil(boardParkUntilPreset(now, preset.days))}
+                type="button"
+              >
+                {preset.label}
+              </button>
+            ))}
+            <input
+              aria-label="Return date"
+              className="min-h-8 rounded-md border border-input bg-background px-2 text-board-12 max-sm:min-h-11"
+              min={new Date(now).toISOString().slice(0, 10)}
+              onChange={(event) => {
+                const value = event.currentTarget.value;
+                if (value === "") return;
+                const date = new Date(`${value}T09:00:00`);
+                if (date.getTime() > now) onUntil(date.toISOString());
+              }}
+              type="date"
+            />
+            <button
+              className="font-medium text-board-12 text-muted-foreground hover:text-foreground"
+              onClick={() => onUntilOpen(false)}
+              type="button"
+            >
+              Cancel
+            </button>
+          </>
+        ) : (
+          <>
+            {ROW_ACTIONS.map((entry) => (
+              <button
+                className="inline-flex min-h-8 items-center gap-1 rounded-md border border-input px-2.5 font-medium text-board-12 text-foreground hover:bg-accent max-sm:min-h-11"
+                key={entry.action}
+                onClick={() => onAct(entry.action)}
+                type="button"
+              >
+                {entry.action === "move"
+                  ? `Move to ${BOARD_PARK_LIST_LABELS[OTHER_LIST[list]]}`
+                  : entry.label}
+                {focused ? (
+                  <kbd className="text-board-11 text-muted-foreground max-sm:hidden">
+                    Alt+{entry.key}
+                  </kbd>
+                ) : null}
+              </button>
+            ))}
+            <button
+              className="inline-flex min-h-8 items-center gap-1 rounded-md border border-input px-2.5 font-medium text-board-12 text-foreground hover:bg-accent max-sm:min-h-11"
+              onClick={() => onUntilOpen(true)}
+              type="button"
+            >
+              Park until…
+              {focused ? (
+                <kbd className="text-board-11 text-muted-foreground max-sm:hidden">Alt+U</kbd>
+              ) : null}
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default BoardInboxReviewPage;

@@ -3,6 +3,7 @@
  * payload + actor; the server never writes English, so this file is the only place
  * the wording lives. Keep the kinds curated: the full step lifecycle is unreadable.
  */
+import { boardParkActivityLabel } from "./boardCardPark";
 import type {
   BoardCardActivityEntry,
   BoardCiPassOutcome,
@@ -441,6 +442,10 @@ function activitySentence(
     case "card-unarchived":
       return <>restored the card</>;
     case "card-suspension":
+      // T3o: a park's changes read in their own words (T3O-160).
+      if (payload.suspension !== undefined && payload.suspension.kind !== "eliminating") {
+        return <>{boardParkActivityLabel(payload.suspension)}</>;
+      }
       return payload.suspension?.change === "started" ? (
         <>started eliminating the card</>
       ) : payload.suspension?.change === "stage-change" ? (

@@ -524,7 +524,7 @@ describe("withBoardStepParkStamp", () => {
 
 describe("parked lists and their reviews (T3O-160)", () => {
   const DAY = 24 * 60 * 60 * 1000;
-  const at = (ms: number) => new Date(ms).toISOString();
+  const at = isoAt;
   const epochMs = Date.parse(EPOCH);
   const parked = (
     id: string,

@@ -3990,6 +3990,19 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
         },
         at: command.createdAt,
       });
+      // T3o: eliminating a parked card keeps the park, and the step it paused, for the Undo.
+      const park = boardCardPark(card);
+      const eliminating =
+        park === null || applied.card.suspension?.kind !== "eliminating"
+          ? applied.card
+          : {
+              ...applied.card,
+              suspension: {
+                ...applied.card.suspension,
+                resumeStep: park.resumeStep,
+                parked: { list: park.kind, at: park.at, until: park.until },
+              },
+            };
       return {
         ...(yield* makeBoardEventBase({
           cardId: card.id,
@@ -3997,7 +4010,7 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
           commandId: command.commandId,
         })),
         type: "board.card-updated",
-        payload: { cardId: card.id, card: applied.card, suspensionChange: applied.change },
+        payload: { cardId: card.id, card: eliminating, suspensionChange: applied.change },
       };
     }
 
@@ -4008,6 +4021,32 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
       }
       if (!isBoardCardEliminating(card)) {
         return yield* invariant(command, `Card '${card.key}' is not being eliminated.`);
+      }
+      // T3o: an eliminated parked card goes back to its list, still parked (T3O-160).
+      const parked = card.suspension?.kind === "eliminating" ? card.suspension.parked : undefined;
+      if (parked !== undefined && card.suspension !== undefined) {
+        return {
+          ...(yield* makeBoardEventBase({
+            cardId: card.id,
+            occurredAt: command.createdAt,
+            commandId: command.commandId,
+          })),
+          type: "board.card-updated",
+          payload: {
+            cardId: card.id,
+            card: {
+              ...card,
+              suspension: {
+                kind: parked.list,
+                at: parked.at,
+                until: parked.until,
+                resumeStep: card.suspension.resumeStep,
+              },
+              updatedAt: command.createdAt,
+            },
+            suspensionChange: { kind: parked.list, change: "started" },
+          },
+        };
       }
       return yield* liftCardSuspensionEvents({
         board,

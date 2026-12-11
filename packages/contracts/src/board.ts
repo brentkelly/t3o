@@ -2388,6 +2388,14 @@ export const BoardCardEliminatingSuspension = Schema.Struct({
   at: IsoDateTime,
   commitAt: IsoDateTime,
   resumeStep: Schema.Boolean,
+  /** T3o: the park an Eliminate replaced (T3O-160), so its Undo parks the card again. */
+  parked: Schema.optionalKey(
+    Schema.Struct({
+      list: Schema.Literals(["later", "someday"]),
+      at: IsoDateTime,
+      until: Schema.NullOr(IsoDateTime),
+    }),
+  ),
 });
 
 /** T3o: the two lists a card can be parked in (T3O-160). The UI says "parked"; in code it is a

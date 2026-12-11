@@ -53,9 +53,10 @@ included.
   question ("is this gate due now?"), so they cannot disagree. A card resting at a gate whose
   toggle is on, past one tick, is a bug.
 - **A suspended card holds every gate except merged-done** (`T3O-159`). While a card is being
-  eliminated, `boardGateDue` answers no for it, scheduled starts and the build queue skip it, and
+  eliminated or is parked in Later or Someday/Maybe (`T3O-160`), `boardGateDue` answers no for it, scheduled starts and the build queue skip it, and
   its running step is paused; only a merged card still moves to Done. Automation never lifts a
-  suspension: an undo, a stage move, archiving or a human turn does. The held gates fire on the next
+  suspension: an undo, a promote, a stage move, archiving or a human turn does. A park's return
+  date is not a lift: the tick moves the card back to Later, still parked. The held gates fire on the next
   tick after the lift.
 - **Never stall silently.** When a toggle cannot act (dependencies not met, no capacity, a refused
   move, a merge it cannot resolve), the card shows why, in the status colour for that state
