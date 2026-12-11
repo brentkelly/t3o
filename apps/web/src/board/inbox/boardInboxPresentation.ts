@@ -159,7 +159,7 @@ export interface BoardInboxWorkingRow {
   readonly card: BoardCardShell;
   /** Epoch millis of the active thread's last output; null when its shell is not to hand. */
   readonly lastOutputAt: number | null;
-  /** Quiet longer than this turns amber: half the stage's timeout. */
+  /** Quiet longer than this turns amber: half the stage's timeout; never for a dependency wait. */
   readonly quietWarnMs: number;
   readonly preview: string | null;
   readonly todo: {
@@ -172,6 +172,26 @@ export interface BoardInboxWorkingRow {
 interface WorkingThread {
   readonly updatedAt: string;
   readonly source: { readonly latestVisibleMessage?: { readonly text: string } | null | undefined };
+}
+
+/**
+ * The first of a card's dependencies that is parked, which is why it waits: the Working row names
+ * it instead of a generic dependency wait. Shells carry the park; the detail carries the edges.
+ */
+export function boardInboxParkedBlocker(input: {
+  readonly dependencies: ReadonlyArray<{ readonly cardId: BoardCardId; readonly key: string }>;
+  readonly shellOf: (
+    cardId: BoardCardId,
+  ) => Pick<BoardCardShell, "archivedAt" | "suspension"> | undefined;
+}): { readonly cardId: BoardCardId; readonly key: string; readonly list: BoardParkList } | null {
+  for (const dependency of input.dependencies) {
+    const shell = input.shellOf(dependency.cardId);
+    if (shell === undefined || shell.archivedAt != null) continue;
+    if (shell.suspension === "later" || shell.suspension === "someday") {
+      return { cardId: dependency.cardId, key: dependency.key, list: shell.suspension };
+    }
+  }
+  return null;
 }
 
 /** Used when a card's stage timeout is unknown, e.g. a stage missing from the settings. */
@@ -195,8 +215,13 @@ export function boardInboxWorkingRows(input: {
     return {
       card,
       lastOutputAt: Number.isFinite(parsed) ? parsed : null,
+      // A card waiting on a dependency has no agent to go quiet: it is never flagged as stalled.
       quietWarnMs:
-        timeoutMs === null || timeoutMs <= 0 ? BOARD_INBOX_QUIET_WARN_FALLBACK_MS : timeoutMs / 2,
+        card.blocked && card.dependencyCount > 0
+          ? Number.POSITIVE_INFINITY
+          : timeoutMs === null || timeoutMs <= 0
+            ? BOARD_INBOX_QUIET_WARN_FALLBACK_MS
+            : timeoutMs / 2,
       preview: thread?.source.latestVisibleMessage?.text.replace(/\s+/g, " ").trim() || null,
       todo:
         link === null || total === 0

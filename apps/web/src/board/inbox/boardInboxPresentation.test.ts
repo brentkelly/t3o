@@ -1,8 +1,9 @@
-import type {
-  BoardCardShell,
-  BoardInboxCardItem,
-  BoardInboxThreadItem,
-  EnvironmentId,
+import {
+  BoardCardId,
+  type BoardCardShell,
+  type BoardInboxCardItem,
+  type BoardInboxThreadItem,
+  type EnvironmentId,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -12,6 +13,7 @@ import {
   boardInboxAskedBeforePark,
   boardInboxCanPark,
   boardInboxParkEffect,
+  boardInboxParkedBlocker,
   boardInboxWorkingRows,
   boardInboxCustomSnooze,
   boardInboxEliminateCopy,
@@ -112,6 +114,22 @@ describe("boardInboxWorkingRows", () => {
       timed: 60 * 60_000,
       unknown: 15 * 60_000,
     });
+  });
+
+  it("never flags a card waiting on a dependency as quiet", () => {
+    const waiting = {
+      cardId: "waiting",
+      activeThreadId: null,
+      blocked: true,
+      dependencyCount: 1,
+    } as unknown as BoardCardShell;
+    const [row] = boardInboxWorkingRows({
+      cards: [waiting],
+      threadOf: () => null,
+      todoOf: () => null,
+      stageTimeoutMsOf: () => 60_000,
+    });
+    expect(row?.quietWarnMs).toBe(Number.POSITIVE_INFINITY);
   });
 });
 
@@ -218,5 +236,25 @@ describe("parking from the inbox (T3O-160)", () => {
     );
     expect(boardInboxAskedBeforePark(activity as never, "2026-11-06T00:00:00.000Z")).toBeNull();
     expect(boardInboxAskedBeforePark([], "2026-11-06T00:00:00.000Z")).toBeNull();
+  });
+
+  it("names the parked dependency a card waits on, skipping live and archived ones", () => {
+    const id = (value: string) => BoardCardId.make(value);
+    const shells: Record<string, Pick<BoardCardShell, "archivedAt" | "suspension">> = {
+      live: { archivedAt: null },
+      gone: { archivedAt: "2026-11-01T00:00:00.000Z", suspension: "later" },
+      parked: { archivedAt: null, suspension: "someday" },
+    };
+    const blocker = (keys: ReadonlyArray<string>) =>
+      boardInboxParkedBlocker({
+        dependencies: keys.map((key) => ({ cardId: id(key), key: key.toUpperCase() })),
+        shellOf: (cardId) => shells[cardId],
+      });
+    expect(blocker(["live", "gone", "missing", "parked"])).toEqual({
+      cardId: "parked",
+      key: "PARKED",
+      list: "someday",
+    });
+    expect(blocker(["live", "gone"])).toBeNull();
   });
 });

@@ -59,6 +59,7 @@ import {
   BOARD_INBOX_TYPE_LABELS,
   boardInboxAge,
   boardInboxCanPark,
+  boardInboxParkedBlocker,
   boardInboxAnsweredPhases,
   boardInboxReturnLabel,
   boardInboxWorkingRows,
@@ -731,7 +732,9 @@ function WorkingList({
           {rows.slice(start, end).map((row) => (
             <WorkingRow
               accentNameFor={accentNameFor}
+              environmentId={environmentId}
               key={row.card.cardId}
+              shellOf={(cardId) => board?.cards.find((card) => card.cardId === cardId)}
               now={now}
               row={row}
               stages={stages}
@@ -748,8 +751,12 @@ function WorkingRow({
   stages,
   now,
   accentNameFor,
+  environmentId,
+  shellOf,
 }: {
   readonly row: BoardInboxWorkingRow;
+  readonly environmentId: EnvironmentId;
+  readonly shellOf: (cardId: BoardCardId) => BoardCardShell | undefined;
   readonly stages: BoardInboxView["stages"];
   readonly now: number;
   readonly accentNameFor: (projectId: ProjectId) => ReturnType<typeof projectIconColorOf>;
@@ -805,11 +812,41 @@ function WorkingRow({
           </span>
         )}
         {card.blocked && card.dependencyCount > 0 ? (
-          <span className="shrink-0">· waiting on a dependency</span>
+          <WorkingRowDependencyWait
+            cardId={card.cardId}
+            environmentId={environmentId}
+            shellOf={shellOf}
+          />
         ) : null}
         <span className="min-w-0 flex-1 truncate">{todo?.current ?? preview ?? ""}</span>
       </span>
     </button>
+  );
+}
+
+/** Names a parked blocker, read from the card's detail; mounted only on dependency-blocked rows. */
+function WorkingRowDependencyWait({
+  cardId,
+  environmentId,
+  shellOf,
+}: {
+  readonly cardId: BoardCardId;
+  readonly environmentId: EnvironmentId;
+  readonly shellOf: (cardId: BoardCardId) => BoardCardShell | undefined;
+}) {
+  const detail = useAtomValue(boardEnvironment.cardDetailValueAtom({ environmentId, cardId }));
+  const blocker =
+    detail === null
+      ? null
+      : boardInboxParkedBlocker({
+          dependencies: [...detail.dependencies, ...detail.groupDependencies],
+          shellOf,
+        });
+  if (blocker === null) return <span className="shrink-0">· waiting on a dependency</span>;
+  return (
+    <span className="shrink-0 font-medium text-warning-foreground">
+      · Waiting on parked card {blocker.key}
+    </span>
   );
 }
 
