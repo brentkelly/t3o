@@ -70,7 +70,9 @@ export function diffBoardInboxLog(
 
 /** The cards a person set aside, and how, so their open waits close as not answered. */
 export function inboxLogSetAside(
-  cards: ReadonlyArray<Pick<BoardCard, "id" | "archivedAt" | "suspension" | "worktree">>,
+  cards: ReadonlyArray<
+    Pick<BoardCard, "id" | "archivedAt"> & Partial<Pick<BoardCard, "suspension" | "worktree">>
+  >,
 ): ReadonlyMap<string, Exclude<BoardInboxLogCloseReason, "resolved">> {
   const setAside = new Map<string, Exclude<BoardInboxLogCloseReason, "resolved">>();
   for (const card of cards) {

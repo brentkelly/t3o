@@ -2323,18 +2323,27 @@ it.layer(makeLayer("t3o-board-mcp-test-"))("board mcp toolkit", (it) => {
       const leaf = yield* boardHandlers
         .board_create_card({ projectId, title: "Other", stage: BoardStageId.make("backlog") })
         .pipe(withScope(orphanThread));
-      const triage = [
-        boardHandlers.board_update_card({ cardId: leaf.cardId, park: { list: "later" } }),
-        boardHandlers.board_set_focus({ card: leaf.key, focus: true }),
-        boardHandlers.board_inbox_act({
-          itemKey: `card:${leaf.cardId}:failed:backlog`,
-          action: "snooze",
-          until: "2099-01-01T09:00:00.000Z",
-        }),
-      ];
-      for (const call of triage) {
-        for (const scope of [withScope(own.ownThread), withSubagentScope(orphanThread)]) {
-          const failure = yield* Effect.flip(call.pipe(scope));
+      for (const scope of [withScope(own.ownThread), withSubagentScope(orphanThread)]) {
+        const failures = [
+          yield* Effect.flip(
+            boardHandlers
+              .board_update_card({ cardId: leaf.cardId, park: { list: "later" } })
+              .pipe(scope),
+          ),
+          yield* Effect.flip(
+            boardHandlers.board_set_focus({ card: leaf.key, focus: true }).pipe(scope),
+          ),
+          yield* Effect.flip(
+            boardHandlers
+              .board_inbox_act({
+                itemKey: `card:${leaf.cardId}:failed:backlog`,
+                action: "snooze",
+                until: "2099-01-01T09:00:00.000Z",
+              })
+              .pipe(scope),
+          ),
+        ];
+        for (const failure of failures) {
           assert.strictEqual(failure.code, "invalid-input");
           assert.include(failure.message, "the operator's call");
         }

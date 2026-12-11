@@ -93,7 +93,20 @@ const actions = vi.hoisted(() => ({
   sendInstruction: vi.fn(),
 }));
 
-vi.mock("./useBoardInbox", () => ({ useBoardInbox: () => state.view }));
+const viewListeners = vi.hoisted(() => new Set<() => void>());
+/** Swaps the view under a mounted page, as a live inbox update does. */
+const pushView = (next: BoardInboxView) => {
+  state.view = next;
+  for (const listener of viewListeners) listener();
+};
+vi.mock("./useBoardInbox", async () => {
+  const { useSyncExternalStore } = await import("react");
+  const subscribe = (listener: () => void) => {
+    viewListeners.add(listener);
+    return () => viewListeners.delete(listener);
+  };
+  return { useBoardInbox: () => useSyncExternalStore(subscribe, () => state.view) };
+});
 vi.mock("./useBoardInboxActions", async (importOriginal) => {
   const original = await importOriginal<typeof import("./useBoardInboxActions")>();
   return {
@@ -118,6 +131,7 @@ vi.mock("../useBoardEnvironmentId", () => ({
 }));
 
 const { default: BoardInboxPage } = await import("./BoardInboxPage");
+const { boardInboxSwipeStartsOnItem } = await import("./inboxDom");
 const { BoardCardEliminatingMark } = await import("../BoardCardEliminatingMark");
 
 describe("BoardInboxPage", () => {
@@ -351,5 +365,94 @@ describe("BoardInboxPage", () => {
     await screen.getByRole("tab", { name: /Working/ }).click();
     await screen.getByRole("tab", { name: /Needs you/ }).click();
     await expect.element(screen.getByRole("button", { name: /Thread number 2\b/ })).toBeVisible();
+  });
+
+  it("keeps the item it shows when a higher-ranked one arrives", async () => {
+    vi.clearAllMocks();
+    await page.viewport(1280, 800);
+    state.view = view([cardItem]);
+    await using screen = await render(<BoardInboxPage />, { router: "/inbox" });
+    const pane = screen.getByRole("region", { name: "Inbox item" });
+    await expect
+      .element(pane.getByRole("button", { name: /Paginate the audit log/ }))
+      .toBeVisible();
+
+    pushView(view([threadItem, cardItem]));
+    await expect.element(screen.getByRole("button", { name: /Tidy the changelog/ })).toBeVisible();
+    await expect
+      .element(pane.getByRole("button", { name: /Paginate the audit log/ }))
+      .toBeVisible();
+  });
+
+  it("holds triage while an eliminate is in flight, and leaves a moved selection", async () => {
+    vi.clearAllMocks();
+    await page.viewport(1280, 800);
+    const threads = [0, 1, 2].map((index) => ({
+      ...threadItem,
+      key: `thread:env-inbox-test:thread-${index}:run-1`,
+      threadId: `thread-${index}`,
+      title: `Thread number ${index}`,
+    }));
+    state.view = view(threads);
+    let finish: (ok: boolean) => void = () => {};
+    actions.eliminateThread.mockImplementation(
+      () => new Promise<boolean>((resolve) => (finish = resolve)),
+    );
+    await using screen = await render(<BoardInboxPage />, { router: "/inbox" });
+    const pane = screen.getByRole("region", { name: "Inbox item" });
+    await expect.element(pane.getByRole("button", { name: /Thread number 0/ })).toBeVisible();
+
+    const altE = () =>
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "´", code: "KeyE", altKey: true, bubbles: true }),
+      );
+    altE();
+    await expect
+      .element(pane.getByRole("button", { name: /Press again to archive/ }))
+      .toBeVisible();
+    altE();
+    await vi.waitFor(() => expect(actions.eliminateThread).toHaveBeenCalledTimes(1));
+    // In flight: another eliminate is neither armed nor started.
+    await expect.element(pane.getByRole("button", { name: /^Archive/ })).toBeDisabled();
+    altE();
+    await expect.element(pane.getByRole("button", { name: /^Archive/ })).toBeVisible();
+    altE();
+    expect(actions.eliminateThread).toHaveBeenCalledTimes(1);
+    // The operator moves on before it lands; the landing must not move them again.
+    for (const index of [1, 2]) {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      await expect
+        .element(pane.getByRole("button", { name: new RegExp(`Thread number ${index}`) }))
+        .toBeVisible();
+    }
+    finish(true);
+    await expect.element(pane.getByRole("button", { name: /^Archive/ })).toBeEnabled();
+    await expect.element(pane.getByRole("button", { name: /Thread number 2/ })).toBeVisible();
+  });
+});
+
+describe("boardInboxSwipeStartsOnItem", () => {
+  it("swipes only from the item itself, never a field, a popup or a sideways scroller", () => {
+    const container = document.createElement("div");
+    container.innerHTML = `
+      <p id="body">Question</p>
+      <textarea id="reply"></textarea>
+      <div id="scroller" style="overflow-x: auto; width: 40px"><div style="width: 400px">wide</div></div>
+    `;
+    const portal = document.createElement("div");
+    portal.setAttribute("role", "dialog");
+    document.body.append(container, portal);
+    try {
+      const byId = (id: string) => container.querySelector(`#${id}`)!;
+      expect(boardInboxSwipeStartsOnItem(byId("body"), container)).toBe(true);
+      expect(boardInboxSwipeStartsOnItem(byId("reply"), container)).toBe(false);
+      expect(boardInboxSwipeStartsOnItem(byId("scroller").firstElementChild!, container)).toBe(
+        false,
+      );
+      expect(boardInboxSwipeStartsOnItem(portal, container)).toBe(false);
+    } finally {
+      container.remove();
+      portal.remove();
+    }
   });
 });

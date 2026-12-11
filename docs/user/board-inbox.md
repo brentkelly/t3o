@@ -137,7 +137,6 @@ wait and the total.
 | <kbd>Alt</kbd>+<kbd>L</kbd>             | Park the card in Later                             |
 | <kbd>Alt</kbd>+<kbd>M</kbd>             | Park the card in Someday/Maybe                     |
 | <kbd>R</kbd>                            | Write a reply                                      |
-| <kbd>Tab</kbd>                          | Switch between the lists                           |
 | <kbd>Esc</kbd>                          | Back to the list from an item on a phone           |
 
 The <kbd>Alt</kbd> keys can be changed in [Keybindings](./keybindings.md) (`inbox.answer`,

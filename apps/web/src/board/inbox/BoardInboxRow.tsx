@@ -125,7 +125,7 @@ export function BoardInboxRow({
       aria-current={selected ? "true" : undefined}
       className={cn(
         "flex h-[60px] w-full min-w-0 flex-col justify-center gap-1 overflow-hidden border-b border-border/60 px-3 text-left transition-colors",
-        selected ? "bg-accent" : focus ? "bg-info/6 hover:bg-info/10" : "hover:bg-accent/60",
+        selected ? "bg-accent" : focus ? "bg-accent/40 hover:bg-accent/60" : "hover:bg-accent/60",
       )}
       data-inbox-item={item.key}
       onClick={onSelect}
@@ -135,7 +135,7 @@ export function BoardInboxRow({
         {focus ? (
           <CrosshairIcon
             aria-label="Focus card"
-            className="size-3.5 shrink-0 text-info-foreground"
+            className="size-3.5 shrink-0 text-foreground"
             role="img"
           />
         ) : null}

@@ -69,10 +69,10 @@ export function BoardInboxFocusBar({
       <span className="font-medium">Focus</span>
       {focused.map((card) => (
         <span
-          className="inline-flex max-w-56 items-center gap-1 rounded-full border border-info/40 bg-info/8 py-0.5 pr-0.5 pl-2 text-foreground"
+          className="inline-flex max-w-56 items-center gap-1 rounded-full border border-border bg-accent/60 py-0.5 pr-0.5 pl-2 text-foreground"
           key={card.cardId}
         >
-          <CrosshairIcon aria-hidden className="size-3 shrink-0 text-info-foreground" />
+          <CrosshairIcon aria-hidden className="size-3 shrink-0 text-foreground" />
           <span className="shrink-0 font-medium">{card.key}</span>
           <span className="min-w-0 truncate">{card.title}</span>
           <BoardHint label="Clear focus">

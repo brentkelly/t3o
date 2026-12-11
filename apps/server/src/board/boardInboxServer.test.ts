@@ -259,12 +259,12 @@ describe("boardCardInboxItemsForServer", () => {
   });
 });
 
-const parkedLater = {
+const parkedLater: NonNullable<BoardCard["suspension"]> = {
   kind: "later",
   at: NOW,
   until: null,
   resumeStep: false,
-} as BoardCard["suspension"];
+};
 
 describe("wait log", () => {
   it("opens new items, closes gone ones, and leaves an unreadable card's rows open", () => {

@@ -35,6 +35,7 @@ import { BoardInboxCardKeyTag, BoardInboxTag, BoardInboxTypeLabel } from "./Boar
 import { boardInboxReturnLabel } from "./boardInboxPresentation";
 import { useBoardInbox, type BoardInboxView } from "./useBoardInbox";
 import { useBoardInboxActions } from "./useBoardInboxActions";
+import { isTypingTarget } from "./inboxDom";
 
 const OTHER_LIST: Readonly<Record<BoardParkList, BoardParkList>> = {
   later: "someday",
@@ -87,13 +88,6 @@ interface Decided {
   readonly card: BoardCardShell;
   /** Epoch millis of the decision: an elimination's Undo lasts only the server's window. */
   readonly at: number;
-}
-
-function isTypingTarget(target: EventTarget | null): boolean {
-  return (
-    target instanceof HTMLElement &&
-    (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)
-  );
 }
 
 function BoardInboxReviewPage({ list }: { readonly list: BoardParkList }) {
@@ -305,10 +299,16 @@ function ReviewSurface({
       return;
     }
     if (action !== null) {
-      if (focused === null) return;
+      // A row with keyboard focus is the one acted on, over the highlighted one.
+      const focusedRowId =
+        event.target instanceof HTMLElement
+          ? event.target.closest<HTMLElement>("[data-review-card]")?.dataset.reviewCard
+          : undefined;
+      const target = rows.find((card) => card.cardId === focusedRowId) ?? focused;
+      if (target === null) return;
       event.preventDefault();
-      if (action === "until") setUntilFor(focused.cardId);
-      else void act(focused, action);
+      if (action === "until") setUntilFor(target.cardId);
+      else void act(target, action);
       return;
     }
     if (event.altKey || event.metaKey || event.ctrlKey) return;

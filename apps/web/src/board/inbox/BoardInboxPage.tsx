@@ -52,6 +52,7 @@ import { useBoardCardFocus } from "../useBoardCardFocus";
 import { useBoardEnvironment, useBoardSettings } from "../useBoardEnvironmentId";
 import { BoardInboxFocusBar } from "./BoardInboxFocusBar";
 import { BoardInboxItemPane, type BoardInboxPaneHandle } from "./BoardInboxItemPane";
+import { boardInboxSwipeStartsOnItem, isTypingTarget } from "./inboxDom";
 import {
   BoardInboxCardKeyTag,
   BoardInboxRow,
@@ -79,17 +80,6 @@ import {
 import { useInboxRowWindow } from "./useInboxRowWindow";
 
 const ELIMINATE_ARM_MS = 4_000;
-
-function isTypingTarget(target: EventTarget | null): boolean {
-  return (
-    target instanceof HTMLElement &&
-    (target.tagName === "INPUT" ||
-      target.tagName === "TEXTAREA" ||
-      target.tagName === "SELECT" ||
-      target.isContentEditable ||
-      target.closest('[role="dialog"], [aria-modal="true"], [data-slot$="popup"]') !== null)
-  );
-}
 
 function BoardInboxPage() {
   const board = useBoardEnvironment();
@@ -178,8 +168,11 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
     () => new Map(),
   );
   const paneRef = useRef<BoardInboxPaneHandle | null>(null);
-  const [snoozeOpen, setSnoozeOpen] = useState(false);
+  // Keyed by item, so an open snooze never carries over to the item shown next.
+  const [snoozeOpenFor, setSnoozeOpenFor] = useState<string | null>(null);
   const [eliminateArmed, setEliminateArmed] = useState<string | null>(null);
+  // The item a park or eliminate is in flight for; triage waits for it.
+  const [pendingKey, setPendingKey] = useState<string | null>(null);
   const replyRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Gone means gone from the inbox, not hidden by the project filter: a filtered-out selection
@@ -193,6 +186,9 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
       ? null
       : chosen
     : ((filteredOut ? null : chosen) ?? needsYou[0]?.key ?? null);
+  // The top item shown by default is pinned, so a higher-ranked arrival never swaps the pane
+  // under an action.
+  if (!isPhone && activeKey !== null && activeKey !== selectedKey) setSelectedKey(activeKey);
   const live =
     activeKey === null ? null : (needsYou.find((item) => item.key === activeKey) ?? null);
   const nextAnswered = boardInboxAnsweredPhases(answered, waitingKeys);
@@ -206,10 +202,12 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
         ? "answered"
         : "cleared";
   const index = current === null ? -1 : needsYou.findIndex((item) => item.key === current.key);
+  const snoozeOpen = current !== null && snoozeOpenFor === current.key;
+  const setSnoozeOpen = (open: boolean) => setSnoozeOpenFor(open ? (current?.key ?? null) : null);
 
   const select = (key: string | null) => {
     setEliminateArmed(null);
-    setSnoozeOpen(false);
+    setSnoozeOpenFor(null);
     if (isPhone) {
       // Only opening from the list pushes; moving between items or closing replaces, so the
       // browser's Back never reopens an item the user already left.
@@ -239,13 +237,22 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
     select(next.key);
     reveal(to);
   };
-  // After a triage action succeeds the selection moves to the next item.
-  const advance = () => {
-    if (current === null) return;
-    setAnswered((previous) => new Map(previous).set(current.key, "pending"));
-    const rest = needsYou.filter((item) => item.key !== current.key);
+  // After a triage action succeeds the selection moves to the next item, read when the action
+  // lands: if the operator has moved on meanwhile, their selection stays.
+  const advance = useEffectEvent((actedKey: string) => {
+    setAnswered((previous) => new Map(previous).set(actedKey, "pending"));
+    if (current?.key !== actedKey) return;
+    const rest = needsYou.filter((item) => item.key !== actedKey);
     const position = Math.max(0, index);
     select(rest[Math.min(position, rest.length - 1)]?.key ?? null);
+  });
+  const triage = (acted: string, work: Promise<boolean>) => {
+    setPendingKey(acted);
+    void work
+      .then((ok) => {
+        if (ok) advance(acted);
+      })
+      .finally(() => setPendingKey((key) => (key === acted ? null : key)));
   };
 
   const openItem = (item: BoardInboxItem) => {
@@ -262,17 +269,16 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
     });
   };
   const eliminate = () => {
-    if (current === null) return;
+    if (current === null || pendingKey !== null) return;
     if (eliminateArmed !== current.key) {
       setEliminateArmed(current.key);
       return;
     }
     setEliminateArmed(null);
-    const work =
-      current.kind === "thread" ? actions.eliminateThread(current) : actions.eliminateCard(current);
-    void work.then((ok) => {
-      if (ok) advance();
-    });
+    triage(
+      current.key,
+      current.kind === "thread" ? actions.eliminateThread(current) : actions.eliminateCard(current),
+    );
   };
   const eliminateOtherItems =
     current?.kind === "card"
@@ -283,12 +289,13 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
         )
       : [];
   const park = (list: BoardParkList) => {
-    if (current === null || !boardInboxCanPark(current)) return;
-    void parkActions
-      .park({ cardId: current.cardId, key: current.cardKey }, list, { notice: "inbox" })
-      .then((ok) => {
-        if (ok) advance();
-      });
+    if (current === null || pendingKey !== null || !boardInboxCanPark(current)) return;
+    triage(
+      current.key,
+      parkActions.park({ cardId: current.cardId, key: current.cardKey }, list, {
+        notice: "inbox",
+      }),
+    );
   };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a timer: a first Archive press disarms itself
   useEffect(() => {
@@ -322,6 +329,7 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
       // Option+letter types a character on macOS, and an answer sent mid-reply has no undo.
       if (list !== "needs-you" || current === null || isTypingTarget(event.target)) return;
       event.preventDefault();
+      if (pendingKey !== null) return;
       if (command === "inbox.snooze") setSnoozeOpen(true);
       else if (command === "inbox.eliminate") eliminate();
       else if (command === "inbox.later") park("later");
@@ -331,18 +339,6 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
     }
     if (isTypingTarget(event.target) || event.metaKey || event.ctrlKey || event.altKey) return;
     const key = event.key;
-    if (key === "Tab" && !event.shiftKey && event.target === document.body) {
-      event.preventDefault();
-      const order: ReadonlyArray<BoardInboxList> = [
-        "needs-you",
-        "working",
-        "snoozed",
-        "later",
-        "someday",
-      ];
-      setList(order[(order.indexOf(list) + 1) % order.length] ?? "needs-you");
-      return;
-    }
     if (list !== "needs-you") return;
     if (key === "ArrowDown" || key === "j") {
       event.preventDefault();
@@ -411,7 +407,8 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
         item={current}
         key={current.key}
         now={view.now}
-        onAnswered={advance}
+        busy={pendingKey !== null}
+        onAnswered={() => advance(current.key)}
         onEliminate={eliminate}
         onPark={park}
         onOpen={() => openItem(current)}
@@ -432,6 +429,7 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
         index={index}
         onBack={() => select(null)}
         onMove={move}
+        busy={pendingKey !== null}
         onSwipeLater={() => park("later")}
         onSwipeSnooze={() => setSnoozeOpen(true)}
         total={needsYou.length}
@@ -617,6 +615,7 @@ function InboxNotes({ olderThreadCount }: { readonly olderThreadCount: number })
 function PhoneItemView({
   index,
   total,
+  busy,
   onBack,
   onMove,
   onSwipeSnooze,
@@ -625,21 +624,27 @@ function PhoneItemView({
 }: {
   readonly index: number;
   readonly total: number;
+  readonly busy: boolean;
   readonly onBack: () => void;
   readonly onMove: (delta: 1 | -1) => void;
   readonly onSwipeSnooze: () => void;
   readonly onSwipeLater: () => void;
   readonly children: React.ReactNode;
 }) {
-  const start = useRef<{ x: number; y: number } | null>(null);
+  const start = useRef<{ id: number; x: number; y: number } | null>(null);
   return (
     <div
       className="flex min-h-0 flex-1 flex-col"
+      onTouchCancel={() => {
+        start.current = null;
+      }}
       onTouchEnd={(event) => {
         const from = start.current;
+        if (from === null) return;
+        const touch = Array.from(event.changedTouches).find((t) => t.identifier === from.id);
+        if (touch === undefined) return;
         start.current = null;
-        const touch = event.changedTouches[0];
-        if (from === null || touch === undefined) return;
+        if (busy) return;
         const dx = touch.clientX - from.x;
         const dy = touch.clientY - from.y;
         // Right snoozes, left parks in Later. Eliminate is never a swipe.
@@ -648,8 +653,15 @@ function PhoneItemView({
         else if (dx < -80) onSwipeLater();
       }}
       onTouchStart={(event) => {
+        // One finger on the item itself: a second finger, or a start in a field, a popup
+        // (portalled, so outside this element) or a sideways scroller, is no swipe.
         const touch = event.touches[0];
-        start.current = touch === undefined ? null : { x: touch.clientX, y: touch.clientY };
+        start.current =
+          event.touches.length === 1 &&
+          touch !== undefined &&
+          boardInboxSwipeStartsOnItem(event.target, event.currentTarget)
+            ? { id: touch.identifier, x: touch.clientX, y: touch.clientY }
+            : null;
       }}
     >
       <div className="flex items-center gap-1 border-b border-border px-1 py-1">
@@ -795,7 +807,7 @@ function WorkingRow({
     <div
       className={cn(
         "flex h-[60px] w-full min-w-0 items-center border-b border-border/60",
-        focus ? "bg-info/6" : null,
+        focus ? "bg-accent/40" : null,
       )}
     >
       <button
@@ -862,7 +874,7 @@ function WorkingRow({
           aria-pressed={focus}
           className={cn(
             "mr-2 inline-flex size-8 shrink-0 items-center justify-center rounded-md hover:bg-accent max-sm:size-11",
-            focus ? "text-info-foreground" : "text-muted-foreground",
+            focus ? "text-foreground" : "text-muted-foreground",
           )}
           onClick={onToggleFocus}
           type="button"

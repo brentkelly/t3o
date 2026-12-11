@@ -1056,8 +1056,8 @@ export function decideBoardInboxCommand(
       const step = (board.stepStates ?? []).find((entry) => entry.cardId === parsed.cardId);
       // The wait start the item shows, read as the card shell reads it (`boardStepShellFields`).
       const waitingSince = boardInboxWaitingSince({
-        parkedAt: step?.parkedAt ?? null,
-        stageEnteredAt: card?.stageEnteredAt ?? null,
+        ...(step?.parkedAt === undefined ? {} : { parkedAt: step.parkedAt }),
+        ...(card?.stageEnteredAt === undefined ? {} : { stageEnteredAt: card.stageEnteredAt }),
       });
       const previous = inbox.snoozes.find((entry) => entry.itemKey === command.itemKey);
       const sameWait =

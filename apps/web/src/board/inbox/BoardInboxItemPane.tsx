@@ -205,6 +205,7 @@ export function BoardInboxItemPane({
   item,
   gone,
   now,
+  busy,
   stageLabel,
   boardEnvironmentId,
   accentNameFor,
@@ -225,6 +226,8 @@ export function BoardInboxItemPane({
   /** Set when the item left the list while open: someone answered, or its cause cleared. */
   readonly gone: "answered" | "cleared" | null;
   readonly now: number;
+  /** A park or eliminate the page started is still in flight. */
+  readonly busy: boolean;
   readonly stageLabel: string | null;
   readonly boardEnvironmentId: EnvironmentId;
   readonly accentNameFor: (projectId: ProjectId) => ProjectIconColor | null;
@@ -408,8 +411,8 @@ export function BoardInboxItemPane({
   }
 
   return (
-    <section aria-label="Inbox item" className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-      <div className="flex flex-col gap-3 p-4 max-sm:pb-28">
+    <section aria-label="Inbox item" className="flex min-h-0 flex-1 flex-col">
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
         {gone !== null ? (
           <div
             className="rounded-md border border-border bg-muted px-3 py-2 text-board-12-5 text-muted-foreground"
@@ -557,7 +560,7 @@ export function BoardInboxItemPane({
           </div>
         ) : null}
       </div>
-      <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-border bg-background p-3 max-sm:fixed max-sm:inset-x-0 max-sm:bottom-0 max-sm:z-10 max-sm:pb-safe">
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border bg-background p-3 max-sm:pb-safe">
         {card !== null && eliminateArmed && gone === null ? (
           <EliminateConfirm
             boardEnvironmentId={boardEnvironmentId}
@@ -636,14 +639,14 @@ export function BoardInboxItemPane({
         {gone === null && boardInboxCanPark(item) ? (
           <>
             <TriageButton
-              disabled={sending}
+              disabled={sending || busy}
               effect={boardInboxParkEffect(item.cardKey, "later", eliminateOtherItems.length)}
               label="Later"
               onClick={() => onPark("later")}
               shortcut={shortcuts.later}
             />
             <TriageButton
-              disabled={sending}
+              disabled={sending || busy}
               effect={boardInboxParkEffect(item.cardKey, "someday", eliminateOtherItems.length)}
               label="Someday/Maybe"
               onClick={() => onPark("someday")}
@@ -653,6 +656,7 @@ export function BoardInboxItemPane({
         ) : null}
         {item.kind === "thread" && gone === null ? (
           <TriageButton
+            disabled={busy}
             effect="Archives the thread; it is never deleted"
             label={
               eliminateArmed
@@ -668,6 +672,7 @@ export function BoardInboxItemPane({
         ) : null}
         {card !== null && gone === null ? (
           <TriageButton
+            disabled={busy}
             effect="Archives the card and deletes its worktree; undo for a few seconds after"
             label={
               eliminateArmed
