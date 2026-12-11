@@ -4,6 +4,7 @@
  */
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { boardPromoteIsParkUndo } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import type {
   BoardCardActivityEntry,
   BoardCardId,
@@ -14,6 +15,7 @@ import type {
   BoardInboxCardReason,
   BoardInboxItem,
   BoardInboxItemType,
+  BoardInboxMeasures,
   EnvironmentId,
   ThreadId,
 } from "@t3tools/contracts";
@@ -57,6 +59,8 @@ export function boardInboxPrompt(item: BoardInboxItem): string {
       return "The run failed";
     case "completed":
       return "The run finished";
+    case "stalled":
+      return "Still running with no new output for 30 minutes";
   }
 }
 
@@ -251,6 +255,35 @@ export function boardInboxRetryAction(
   return null;
 }
 
+/**
+ * A stall episode the operator can nudge (T3O-161): a card step making no progress, or a plain
+ * thread silent for 30 minutes. A stall recovery gave up on is Failed, and Retry's.
+ */
+export function boardInboxNudgeable(item: BoardInboxItem): boolean {
+  return item.type === "stalled" && item.reason === "stalled";
+}
+
+/** The turn Nudge sends when the operator wrote nothing. */
+export const BOARD_INBOX_NUDGE_TEXT =
+  "You seem to have stopped making progress. Continue the task, or say what is blocking you.";
+
+/**
+ * When the step's thread last took a turn inside this wait (epoch millis), or null. A turn
+ * before the wait began belongs to an earlier episode, so the next episode starts without the
+ * note. Read from the thread itself, so it survives a reload and shows on every device.
+ */
+export function boardInboxLastNudgeAt(
+  messages: ReadonlyArray<{ readonly role: string; readonly createdAt: DateTime.Utc }>,
+  item: Pick<BoardInboxItem, "waitingSince">,
+): number | null {
+  const sinceMs = item.waitingSince === null ? Number.NaN : Date.parse(item.waitingSince);
+  if (!Number.isFinite(sinceMs)) return null;
+  const last = messages.findLast((message) => message.role === "user");
+  if (last === undefined) return null;
+  const at = DateTime.toEpochMillis(last.createdAt);
+  return at >= sinceMs ? at : null;
+}
+
 /** A card item's thread lives on the worker its link names, else on the board's own server. */
 export function boardInboxThreadRef(
   item: BoardInboxItem,
@@ -268,6 +301,12 @@ export function boardInboxThreadRef(
     .get(item.cardId as BoardCardId)
     ?.find((entry) => entry.threadId === item.threadId);
   return scopeThreadRef(link?.workerId ?? boardEnvironmentId, item.threadId as ThreadId);
+}
+
+/** `median 12m · 3h total`, or null before any request has closed in the window. */
+export function boardInboxMeasuresLabel(measures: BoardInboxMeasures | null): string | null {
+  if (measures === null || measures.count === 0 || measures.medianWaitMs === null) return null;
+  return `median ${boardInboxAge(0, measures.medianWaitMs)} · ${boardInboxAge(0, measures.totalWaitMs)} total`;
 }
 
 /** What an armed Eliminate on a card item says it will do, before the second press commits. */

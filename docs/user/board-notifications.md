@@ -12,13 +12,15 @@ is on by default, with a switch for each kind of wait:
 
 - **Input needed**: a question, a permission prompt, a plan or split to approve, a review that is
   stuck, or CI that stopped and waits for your decision.
-- **Needs a human**: a stage stopped and only you can move the card on, recovery gave up, the
-  review loop stopped, auto-merge gave up (**Merge needs you**), or a card reached Ready for merge
-  with no pull request.
+- **Needs a human**: a stage stopped and only you can move the card on, recovery gave up, a step
+  stalled and the board's retry did not fix it, the review loop stopped, auto-merge gave up
+  (**Merge needs you**), or a card reached Ready for merge with no pull request.
 - **Ready for merge**: a pull request waits at the merge stage and auto-merge is off.
 - **Blocked**: a card's dependencies stop it. Off by default, because it usually clears by itself.
 
-An alert fires once when a card starts waiting, and it closes when the card stops waiting. Waits
+An alert fires once when a card starts waiting, and it closes when the card stops waiting. A
+stalled step alerts once per stall: a running agent only once it has been silent past the stage's
+time limit. No alert fires for a request on the thread you have open. Waits
 the board ends by itself never alert: a usage limit, a retry, a held merge, conflicts being fixed,
 or a worker that is offline. Neither does a card you paused, a finished card, or a card in a project
 hidden from the board. A group or split parent stays quiet; the child that waits alerts under its
@@ -33,6 +35,13 @@ always alerts from the card.
 **Mute routine card-thread alerts**, on by default, drops "Thread completed" and usage-limit alerts
 for card threads. Board agents finish turns all the time, and those alerts would bury the ones that
 need you. Questions, approvals and failures from card threads still alert.
+
+## Quiet while focused
+
+**Quiet while focused**, off by default, keeps other cards quiet while any card has your focus
+(see [the inbox](./board-inbox.md#focus)). Focus cards alert as usual. Other cards still alert when
+they fail or wait on a sign-off. The waits held back still count in the tab's badge, and stay in
+the inbox.
 
 ## Limits
 

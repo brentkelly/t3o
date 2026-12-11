@@ -474,6 +474,19 @@ function makeBoardRpcHandlers(
         ),
       ),
 
+    /** T3o: the inbox header's wait measures (T3O-161), read when it mounts. */
+    [BOARD_WS_METHODS.inboxMeasures]: (_input: Record<string, never>) =>
+      authorized(
+        BOARD_WS_METHODS.inboxMeasures,
+        DateTime.now.pipe(
+          Effect.flatMap((now) => boardQueries.boardInboxMeasures(DateTime.toEpochMillis(now))),
+          Effect.mapError(
+            (cause) =>
+              new BoardSnapshotError({ message: "Failed to load the inbox measures.", cause }),
+          ),
+        ),
+      ),
+
     /**
      * Re-resolve the card's pull request from the forge. A failed lookup is not an error: the
      * reactor keeps the last known link, so a rate limit never blanks a card's PR badge.

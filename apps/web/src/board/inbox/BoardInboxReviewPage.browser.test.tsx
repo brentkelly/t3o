@@ -52,6 +52,7 @@ const view = (cards: ReadonlyArray<BoardCardShell>): BoardInboxView => ({
   ranked: [],
   working: [],
   olderThreadCount: 0,
+  focusCardIds: new Set(),
   now: NOW,
   clock: { needsYou: [], snoozed: [], returnCounts: new Map(), nextBoundary: null },
   parked: { later: { undated: cards, dated: [] }, someday: { undated: [], dated: [] } },

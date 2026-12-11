@@ -5,6 +5,7 @@ import {
   type BoardInboxThreadItem,
   type EnvironmentId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -16,6 +17,9 @@ import {
   boardInboxParkedBlocker,
   boardInboxWorkingRows,
   boardInboxCustomSnooze,
+  boardInboxMeasuresLabel,
+  boardInboxLastNudgeAt,
+  boardInboxNudgeable,
   boardInboxEliminateCopy,
   boardInboxRetryAction,
   boardInboxSnoozePresets,
@@ -173,6 +177,63 @@ describe("boardInboxThreadRef", () => {
       threadId: "t",
     } as unknown as BoardInboxThreadItem;
     expect(boardInboxThreadRef(item, board, new Map())?.environmentId).toBe(worker);
+  });
+});
+
+describe("stall episodes and measures (T3O-161)", () => {
+  const card = (overrides: Partial<BoardInboxCardItem>): BoardInboxCardItem =>
+    ({
+      kind: "card",
+      key: "card:c:stalled:building",
+      type: "stalled",
+      reason: "stalled",
+      waitingSince: "2026-11-11T00:00:00.000Z",
+      ...overrides,
+    }) as BoardInboxCardItem;
+
+  it("nudges a stall episode and a silent thread, never a stall recovery gave up on", () => {
+    expect(boardInboxNudgeable(card({}))).toBe(true);
+    expect(boardInboxNudgeable(card({ type: "failed" }))).toBe(false);
+    expect(boardInboxNudgeable(card({ reason: "held" }))).toBe(false);
+    expect(
+      boardInboxNudgeable({
+        kind: "thread",
+        type: "stalled",
+        reason: "stalled",
+      } as BoardInboxThreadItem),
+    ).toBe(true);
+  });
+
+  it("reads the last nudge from the thread, inside this wait only", () => {
+    const at = (iso: string) => DateTime.makeUnsafe(Date.parse(iso));
+    const messages = [
+      { role: "user", createdAt: at("2026-11-11T00:30:00.000Z") },
+      { role: "assistant", createdAt: at("2026-11-11T00:31:00.000Z") },
+    ];
+    const since = "2026-11-11T00:10:00.000Z";
+    expect(boardInboxLastNudgeAt(messages, { waitingSince: since })).toBe(
+      Date.parse("2026-11-11T00:30:00.000Z"),
+    );
+    // The next episode starts after that turn: no note until it is nudged too.
+    expect(
+      boardInboxLastNudgeAt(messages, { waitingSince: "2026-11-11T01:00:00.000Z" }),
+    ).toBeNull();
+    expect(boardInboxLastNudgeAt([], { waitingSince: since })).toBeNull();
+  });
+
+  it("labels the week's card requests, and says nothing before one closes", () => {
+    expect(boardInboxMeasuresLabel(null)).toBeNull();
+    expect(
+      boardInboxMeasuresLabel({ windowDays: 7, count: 0, medianWaitMs: null, totalWaitMs: 0 }),
+    ).toBeNull();
+    expect(
+      boardInboxMeasuresLabel({
+        windowDays: 7,
+        count: 3,
+        medianWaitMs: 12 * 60_000,
+        totalWaitMs: 3 * 3_600_000,
+      }),
+    ).toBe("median 12m · 3h total");
   });
 });
 

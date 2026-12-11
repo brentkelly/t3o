@@ -2639,6 +2639,9 @@ export const BoardCard = Schema.Struct({
       stage change and copied onto the step row at `select-step`, so "this stay" is decidable.
       Absent on rows and events older than migration 083. */
   stageEnteredAt: Schema.optionalKey(IsoDateTime),
+  /** T3o: when the operator made this card a focus (T3O-161). Shared by every operator; cleared
+      when the card reaches Done or is archived. Read through `boardCardFocusActive`. */
+  focusedAt: Schema.optionalKey(IsoDateTime),
   /** T3o: the last automation gate attempt that could not act (T3O-115). Absent when none. */
   gateBlock: Schema.optionalKey(BoardCardGateBlock),
   /** T3o: merge fixes spent this stay in Ready for merge (T3O-116). Absent when none. */
@@ -2928,6 +2931,69 @@ export function boardStepParkedReason(
   return state.status === "awaiting-input" ? state.awaitingReason : null;
 }
 
+/** T3o: the step row fields the card shell's step-derived flags read (T3O-161). */
+export type BoardStepShellInput = Pick<
+  BoardCardStepState,
+  | "status"
+  | "stepLabel"
+  | "awaitingReason"
+  | "stalledReason"
+  | "retryAt"
+  | "queuedBy"
+  | "queuedDetail"
+  | "forceStart"
+  | "parkedAt"
+  | "stallSince"
+>;
+
+/**
+ * T3o: a card's live step row as the card shell's step-derived fields (T3O-161). The one
+ * mapping the SQL snapshot producer and the server's inbox builder share, so both read a step
+ * the same way. No row gives the at-rest values.
+ */
+export function boardStepShellFields(state: BoardStepShellInput | null) {
+  if (state === null) {
+    return {
+      queued: false,
+      queuedBy: null,
+      queuedDetail: null,
+      forceStart: false,
+      stalled: false,
+      stepRunning: false,
+      held: false,
+      stepAwaiting: null,
+      stepConflictFix: false,
+      stepChecksFix: false,
+      parkedAt: null,
+      stallSince: null,
+    } as const;
+  }
+  const queued = state.status === "queued";
+  const stalled = state.status === "stalled";
+  return {
+    queued,
+    // Which limit holds it and what it waits on, the same fields `card-queued` carries.
+    queuedBy: queued ? state.queuedBy : null,
+    queuedDetail: queued ? state.queuedDetail : null,
+    forceStart: queued && state.forceStart,
+    stalled,
+    stepRunning: state.status === "running",
+    // Settled and still sitting on it: only a human moves it on.
+    held: isBoardTerminalStepStatus(state.status),
+    stepAwaiting: boardStepParkedReason(state),
+    ...(stalled
+      ? {
+          stalledReason: state.stalledReason,
+          ...(state.retryAt === null ? {} : { retryAt: state.retryAt }),
+        }
+      : {}),
+    stepConflictFix: isBoardConflictFixLive(state),
+    stepChecksFix: isBoardChecksFixLive(state),
+    parkedAt: state.parkedAt ?? null,
+    stallSince: state.stallSince ?? null,
+  };
+}
+
 /** The limit that holds a queued step. The narrowest that is
     full is named, since only a slot freeing there starts the card.
     `worker-offline` is no limit at all: the card's worker is out of
@@ -3155,6 +3221,10 @@ export const BoardCardStepState = Schema.Struct({
   /** T3o: when the step parked on a human (awaiting input, paused, stalled) or settled
       (T3O-158); the inbox's wait. Kept across a re-park, cleared on resume. Absent otherwise. */
   parkedAt: Schema.optionalKey(IsoDateTime),
+  /** T3o: when the step's current stall episode began (T3O-161): set at the first charged stall
+      and again at a stall after progress, kept through nudges and resumes, cleared on real
+      progress (`clear-stall`) or when the step settles. Absent otherwise. */
+  stallSince: Schema.optionalKey(IsoDateTime),
   /** When the step began running; null while pending/queued. */
   startedAt: Schema.NullOr(IsoDateTime),
   updatedAt: IsoDateTime,
@@ -3917,6 +3987,21 @@ export const BoardInboxShell = Schema.Struct({
   epoch: Schema.NullOr(IsoDateTime),
 });
 export type BoardInboxShell = typeof BoardInboxShell.Type;
+
+/** T3o: the inbox measures' window, in days (T3O-161). */
+export const BOARD_INBOX_MEASURES_WINDOW_DAYS = 7;
+
+/** T3o: how long card requests waited for the operator over the last window (T3O-161). Read
+    from the wait log when the inbox header mounts; never on the snapshot or a delta. */
+export const BoardInboxMeasures = Schema.Struct({
+  windowDays: PositiveInt,
+  /** Waits that ended in the window. */
+  count: NonNegativeInt,
+  /** Null when no wait ended in the window. */
+  medianWaitMs: Schema.NullOr(Schema.Number),
+  totalWaitMs: Schema.Number,
+});
+export type BoardInboxMeasures = typeof BoardInboxMeasures.Type;
 
 /** The whole inbox state after a snooze or acknowledgement changed it. */
 export const BoardInboxChangedPayload = Schema.Struct({
@@ -7500,6 +7585,37 @@ export const BoardCardCheckInStepCommand = Schema.Struct({
 });
 export type BoardCardCheckInStepCommand = typeof BoardCardCheckInStepCommand.Type;
 
+/** T3o: real progress (a todo advance or a commit) since the step's stall began ends the stall
+    episode (T3O-161). Internal: the supervisor's tick dispatches it. */
+export const BoardCardClearStallCommand = Schema.Struct({
+  type: Schema.Literal("board.card.clear-stall"),
+  commandId: CommandId,
+  cardId: BoardCardId,
+  stepId: TrimmedNonEmptyString,
+  /** The episode the tick saw progress in; a later one is refused, not cleared. */
+  stallSince: IsoDateTime,
+  createdAt: IsoDateTime,
+});
+export type BoardCardClearStallCommand = typeof BoardCardClearStallCommand.Type;
+
+/** T3o: make a card one of the operator's focus cards (T3O-161). */
+export const BoardCardSetFocusCommand = Schema.Struct({
+  type: Schema.Literal("board.card.set-focus"),
+  commandId: CommandId,
+  cardId: BoardCardId,
+  createdAt: IsoDateTime,
+});
+export type BoardCardSetFocusCommand = typeof BoardCardSetFocusCommand.Type;
+
+/** T3o: stop focusing a card (T3O-161). */
+export const BoardCardClearFocusCommand = Schema.Struct({
+  type: Schema.Literal("board.card.clear-focus"),
+  commandId: CommandId,
+  cardId: BoardCardId,
+  createdAt: IsoDateTime,
+});
+export type BoardCardClearFocusCommand = typeof BoardCardClearFocusCommand.Type;
+
 // ── Event payloads ─────────────────────────────────────────────────────
 
 /**
@@ -8690,6 +8806,11 @@ export const BoardCardShell = Schema.Struct({
       snapshot and `card-stalled` are authoritative (an absent key there clears it), and the
       client keeps it across card-carrying deltas. Read through `boardInboxWaitingSince`. */
   parkedAt: Schema.optionalKey(IsoDateTime),
+  /** T3o: the live step's stall episode start (T3O-161), on a running step too. Step-derived
+      like `parkedAt`, on the same terms. Read through `boardCardStallNeedsHuman`. */
+  stallSince: Schema.optionalKey(IsoDateTime),
+  /** T3o: when the card became a focus (T3O-161). Card-aggregate data. */
+  focusedAt: Schema.optionalKey(IsoDateTime),
 });
 export type BoardCardShell = typeof BoardCardShell.Type;
 
@@ -9043,6 +9164,9 @@ export function makeBoardCardShell(input: {
       producers carry it; `parkedAt` is step-derived like `stalledReason`. */
   readonly stageEnteredAt?: IsoDateTime | null | undefined;
   readonly parkedAt?: IsoDateTime | null | undefined;
+  /** T3o: step-derived like `parkedAt`, and the card's focus (T3O-161). */
+  readonly stallSince?: IsoDateTime | null | undefined;
+  readonly focusedAt?: IsoDateTime | null | undefined;
   /** Every LIVE-linked thread's shell — the badge aggregates
       across all of them. A single thread is still accepted (delta producers and
       tests pass one, or none). */
@@ -9191,6 +9315,8 @@ export function makeBoardCardShell(input: {
     ...(input.usage == null ? {} : { usage: input.usage }),
     ...(input.stageEnteredAt == null ? {} : { stageEnteredAt: input.stageEnteredAt }),
     ...(input.parkedAt == null ? {} : { parkedAt: input.parkedAt }),
+    ...(input.stallSince == null ? {} : { stallSince: input.stallSince }),
+    ...(input.focusedAt == null ? {} : { focusedAt: input.focusedAt }),
     // planTotal / planDone (post-MVP sub-boards) and stepLabel: key-optional
     // and deliberately absent until their producing specs land.
   };
@@ -9261,6 +9387,7 @@ export function boardCardShellFromCard(
         : { ...card.ciLastOutcome, finding: boardCiShellFinding(card.ciLastOutcome.finding) },
     activeThreadId: activeBoardCardThreadId(card.threadLinks),
     stageEnteredAt: card.stageEnteredAt ?? null,
+    focusedAt: card.focusedAt ?? null,
     thread,
     ...(bodyDerived?.briefHasImage === undefined
       ? {}
@@ -9350,6 +9477,8 @@ export const BoardCardStalledShellEvent = Schema.Struct({
   retryAt: Schema.optionalKey(IsoDateTime),
   /** T3o: the step's park stamp (T3O-158); absent clears it. */
   parkedAt: Schema.optionalKey(IsoDateTime),
+  /** T3o: the step's stall episode start (T3O-161); absent clears it. */
+  stallSince: Schema.optionalKey(IsoDateTime),
   /** Carried explicitly, never inferred: a step can be settled straight out of the queue
       (abandoned or failed before running), and no later delta would clear the badge. */
   queued: Schema.Boolean,
@@ -9542,6 +9671,9 @@ const BOARD_CLIENT_COMMANDS = [
   BoardInboxUnacknowledgeCommand,
   BoardInboxReviewDoneCommand,
   BoardInboxSnoozeReviewCommand,
+  // T3o: the operator's focus cards (T3O-161).
+  BoardCardSetFocusCommand,
+  BoardCardClearFocusCommand,
 ] as const;
 
 /**
@@ -9549,6 +9681,8 @@ const BOARD_CLIENT_COMMANDS = [
  * they reach the board decider without ever becoming client-dispatchable.
  */
 const BOARD_INTERNAL_COMMANDS = [
+  // T3o: a stall episode ended by real progress (T3O-161).
+  BoardCardClearStallCommand,
   // T3o: a deferred split approval refused when it fired (T3O-105).
   BoardSplitRecordApprovalRefusedCommand,
   BoardCardSyncGroupsCommand,
@@ -10155,6 +10289,8 @@ export const BOARD_WS_METHODS = {
   dispatchCommand: "board.dispatchCommand",
   /** Archived cards, for the archive page. */
   getArchivedCards: "board.getArchivedCards",
+  /** T3o: the inbox header's wait measures (T3O-161), read when it mounts. */
+  inboxMeasures: "board.inboxMeasures",
   subscribeCard: "board.subscribeCard",
   /** Re-resolve a card's pull request from the forge. Two of the refresh
       triggers are client-side moments (the card detail opening, the View PR
@@ -11032,6 +11168,11 @@ export const BOARD_RPCS = [
     success: BoardArchivedCards,
     error: Schema.Union([BoardSnapshotError, EnvironmentAuthorizationError]),
   }),
+  Rpc.make(BOARD_WS_METHODS.inboxMeasures, {
+    payload: Schema.Struct({}),
+    success: BoardInboxMeasures,
+    error: Schema.Union([BoardSnapshotError, EnvironmentAuthorizationError]),
+  }),
   Rpc.make(BOARD_WS_METHODS.subscribeCard, {
     payload: BoardSubscribeCardInput,
     success: BoardCardDetailStreamItem,
@@ -11173,6 +11314,7 @@ export const BOARD_RPC_SCOPES = {
   // The board's summary and archive are reads, at the thread-shell tier.
   [BOARD_WS_METHODS.subscribeBoard]: AuthOrchestrationReadScope,
   [BOARD_WS_METHODS.getArchivedCards]: AuthOrchestrationReadScope,
+  [BOARD_WS_METHODS.inboxMeasures]: AuthOrchestrationReadScope,
   // Every client board command is a board write, at the same tier as
   // `orchestration.dispatchCommand`, which carried them before.
   [BOARD_WS_METHODS.dispatchCommand]: AuthOrchestrationOperateScope,

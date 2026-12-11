@@ -6722,6 +6722,11 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
         stalledReason: command.escalateToHuman ? (command.stalledReason ?? "gave-up") : "gave-up",
         retryAt: command.retryAt ?? null,
         lastNudgeAt: charge ? command.createdAt : current.lastNudgeAt,
+        // T3o: a charged stall opens a stall episode, or a new one after progress (T3O-161). A
+        // usage-limit park is not a stall and leaves it alone.
+        ...(charge && (command.progressed || current.stallSince === undefined)
+          ? { stallSince: command.createdAt }
+          : {}),
         updatedAt: command.createdAt,
       };
       return {
@@ -6906,7 +6911,12 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
         ? current
         : withBoardStepParkStamp(
             current,
-            { ...current, status: command.outcome, slotHeld: false, updatedAt: command.createdAt },
+            {
+              ...withoutStallSince(current),
+              status: command.outcome,
+              slotHeld: false,
+              updatedAt: command.createdAt,
+            },
             command.createdAt,
           );
       const settled: PlannedBoardEvent = {
@@ -6938,6 +6948,72 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
             "Planning stopped before it completed, so the split was not created. Approve it again.",
         }),
       ];
+    }
+
+    // T3o: real progress since the stall began ends the episode (T3O-161). Idempotent: a step
+    // with no episode, another episode, or a step that cannot progress is refused, so a stale
+    // tick read changes nothing.
+    case "board.card.clear-stall": {
+      yield* requireActiveBoardCard({ board, command });
+      const current = yield* requireLiveStepState({ board, command, stepId: command.stepId });
+      if (current.stallSince !== command.stallSince) {
+        return yield* invariant(
+          command,
+          `Card '${command.cardId}' step '${command.stepId}' has no stall from ${command.stallSince} to clear.`,
+        );
+      }
+      if (current.status !== "running" && current.status !== "queued") {
+        return yield* invariant(
+          command,
+          `Card '${command.cardId}' step '${command.stepId}' is ${current.status}; its stall stays.`,
+        );
+      }
+      return {
+        ...(yield* makeBoardEventBase({
+          cardId: command.cardId,
+          occurredAt: command.createdAt,
+          commandId: command.commandId,
+        })),
+        type: "board.card-step-recovered",
+        payload: {
+          cardId: command.cardId,
+          state: { ...withoutStallSince(current), updatedAt: command.createdAt },
+        },
+      };
+    }
+
+    // T3o: the operator's focus cards (T3O-161). Shared by every operator.
+    case "board.card.set-focus":
+    case "board.card.clear-focus": {
+      const card = yield* requireActiveBoardCard({ board, command });
+      const setting = command.type === "board.card.set-focus";
+      if (setting && isBoardCardEliminating(card)) {
+        return yield* invariant(command, ELIMINATING_REFUSAL);
+      }
+      if (setting && card.stage === boardStageWithRole(board, "done")?.stageId) {
+        return yield* invariant(command, `'${card.key}' is done; there is nothing to focus.`);
+      }
+      if (setting === (card.focusedAt !== undefined)) {
+        return yield* invariant(
+          command,
+          setting ? `'${card.key}' is already a focus.` : `'${card.key}' is not a focus.`,
+        );
+      }
+      const { focusedAt: _previous, ...rest } = card;
+      const nextCard: BoardCard = {
+        ...rest,
+        ...(setting ? { focusedAt: command.createdAt } : {}),
+        updatedAt: command.createdAt,
+      };
+      return {
+        ...(yield* makeBoardEventBase({
+          cardId: card.id,
+          occurredAt: command.createdAt,
+          commandId: command.commandId,
+        })),
+        type: "board.card-updated",
+        payload: { cardId: card.id, card: nextCard },
+      };
     }
 
     case "board.card.retune-step": {
@@ -7727,10 +7803,17 @@ const decideOneBoardCommand = Effect.fn("decideOneBoardCommand")(function* (inpu
   return withStageEntryStamps(derived.length === 0 ? decided : [...planned, ...derived], before);
 });
 
+/** T3o: the step without its stall episode (T3O-161). */
+function withoutStallSince(state: BoardCardStepState): BoardCardStepState {
+  const { stallSince: _ended, ...rest } = state;
+  return rest;
+}
+
 /**
  * T3o: the one place a stage change stamps `stageEnteredAt` (T3O-115); every other card payload
  * carries the prior stamp. A stage change also strips the card's `gateBlock` from that event and
- * every later one in the decision: the gate it recorded is behind it.
+ * every later one in the decision: the gate it recorded is behind it. A card that is done or
+ * archived loses its focus here too (T3O-161), whichever command got it there.
  */
 function withStageEntryStamps(decided: BoardDecision, board: BoardState): BoardDecision {
   const events = boardDecidedEvents(decided);
@@ -7743,6 +7826,7 @@ function withStageEntryStamps(decided: BoardDecision, board: BoardState): BoardD
     }
   >();
   let changed = false;
+  const doneStageId = boardStageWithRole(board, "done")?.stageId;
   const stamped = events.map((event) => {
     if (event.type === "board.card-created") {
       known.set(String(event.payload.cardId), {
@@ -7763,15 +7847,19 @@ function withStageEntryStamps(decided: BoardDecision, board: BoardState): BoardD
     const leftStage = entered || prior?.leftStage === true;
     known.set(String(card.id), { stage: card.stage, stageEnteredAt: at, leftStage });
     const clearBlock = leftStage && card.gateBlock !== undefined;
+    // T3o: a focus ends when its card is done or archived (T3O-161).
+    const clearFocus =
+      card.focusedAt !== undefined && (card.archivedAt !== null || card.stage === doneStageId);
     // T3o: every stage change ends a suspension (T3O-159).
     const clearSuspension = leftStage && card.suspension !== undefined;
-    if (at === card.stageEnteredAt && !clearBlock && !clearSuspension) return event;
+    if (at === card.stageEnteredAt && !clearBlock && !clearFocus && !clearSuspension) return event;
     changed = true;
-    const { stageEnteredAt: _stale, gateBlock, suspension, ...rest } = card;
+    const { stageEnteredAt: _stale, gateBlock, focusedAt, suspension, ...rest } = card;
     const next: BoardCard = {
       ...rest,
       ...(at === undefined ? {} : { stageEnteredAt: at }),
       ...(clearBlock || gateBlock === undefined ? {} : { gateBlock }),
+      ...(clearFocus || focusedAt === undefined ? {} : { focusedAt }),
       ...(clearSuspension || suspension === undefined ? {} : { suspension }),
     };
     const lifted =
