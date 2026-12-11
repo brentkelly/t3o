@@ -192,10 +192,11 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
     setEliminateArmed(null);
     setSnoozeOpen(false);
     if (isPhone) {
-      // Opening from the list pushes; moving between open items replaces, so Back leaves the item.
+      // Only opening from the list pushes; moving between items or closing replaces, so the
+      // browser's Back never reopens an item the user already left.
       patchSearch(
         ({ item: _item, ...rest }) => (key === null ? rest : { ...rest, item: key }),
-        key !== null && search.item !== undefined,
+        search.item !== undefined,
       );
     } else {
       setSelectedKey(key);
