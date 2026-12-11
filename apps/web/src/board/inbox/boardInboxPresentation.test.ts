@@ -83,7 +83,23 @@ describe("boardInboxWorkingRows", () => {
       threadOf: (threadId) =>
         updatedAt[threadId] === undefined ? null : { updatedAt: updatedAt[threadId]!, source: {} },
       todoOf: () => null,
+      stageTimeoutMsOf: () => null,
     });
     expect(rows.map((row) => row.card.cardId)).toEqual(["b", "a", "c"]);
+  });
+
+  it("turns amber past half the stage's timeout, or 15 minutes when it is unknown", () => {
+    const card = (id: string) =>
+      ({ cardId: id, activeThreadId: null, stageEnteredAt: "" }) as unknown as BoardCardShell;
+    const rows = boardInboxWorkingRows({
+      cards: [card("timed"), card("unknown")],
+      threadOf: () => null,
+      todoOf: () => null,
+      stageTimeoutMsOf: (c) => (c.cardId === "timed" ? 2 * 60 * 60_000 : null),
+    });
+    expect(Object.fromEntries(rows.map((row) => [row.card.cardId, row.quietWarnMs]))).toEqual({
+      timed: 60 * 60_000,
+      unknown: 15 * 60_000,
+    });
   });
 });

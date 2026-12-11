@@ -7,6 +7,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   BoardCardId,
   isBoardProjectHidden,
+  resolveBoardStageExecution,
   type BoardCardShell,
   type BoardInboxItem,
   type EnvironmentId,
@@ -59,8 +60,6 @@ import { useBoardInboxActions } from "./useBoardInboxActions";
 import { useInboxRowWindow } from "./useInboxRowWindow";
 
 const ELIMINATE_ARM_MS = 4_000;
-/** Stages carry no timeout of their own, so a quiet agent turns amber after this. */
-const QUIET_WARN_MS = 15 * 60_000;
 
 function isTypingTarget(target: EventTarget | null): boolean {
   return (
@@ -586,12 +585,20 @@ function WorkingList({
   // One subscription for the list, mounted only while it shows, so it can sort by quiet time.
   const shells = useThreadShells();
   const board = useAtomValue(boardEnvironment.boardAtom(environmentId));
+  const boardSettings = useBoardSettings((settings) => settings.board);
+  const projectStageConfigs = useAtomValue(boardEnvironment.projectStageConfigsAtom(environmentId));
   const rows = boardInboxWorkingRows({
     cards,
     threadOf: (threadId) =>
       shells.find((shell) => shell.environmentId === environmentId && shell.id === threadId) ??
       null,
     todoOf: (threadId) => board?.cardThreads.find((link) => link.threadId === threadId) ?? null,
+    stageTimeoutMsOf: (card) =>
+      resolveBoardStageExecution(
+        boardSettings,
+        card.stage,
+        projectStageConfigs[card.projectId] ?? null,
+      ).timeoutMs,
   });
   const { ref, onScroll, start, end, padTop, padBottom } = useInboxRowWindow(rows.length);
   if (cards.length === 0) {
@@ -635,9 +642,9 @@ function WorkingRow({
   readonly accentNameFor: (projectId: ProjectId) => ReturnType<typeof projectIconColorOf>;
 }) {
   const navigate = useNavigate();
-  const { card, lastOutputAt, preview, todo } = row;
+  const { card, lastOutputAt, quietWarnMs, preview, todo } = row;
   const quiet = lastOutputAt === null ? null : now - lastOutputAt;
-  const quietLong = quiet !== null && quiet > QUIET_WARN_MS;
+  const quietLong = quiet !== null && quiet > quietWarnMs;
   const round =
     card.roundCurrent !== undefined && card.roundMax !== undefined && card.roundMax > 0
       ? { current: card.roundCurrent, max: card.roundMax }

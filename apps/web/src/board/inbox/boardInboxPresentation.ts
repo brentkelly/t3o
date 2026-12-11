@@ -153,6 +153,8 @@ export interface BoardInboxWorkingRow {
   readonly card: BoardCardShell;
   /** Epoch millis of the active thread's last output; null when its shell is not to hand. */
   readonly lastOutputAt: number | null;
+  /** Quiet longer than this turns amber: half the stage's timeout. */
+  readonly quietWarnMs: number;
   readonly preview: string | null;
   readonly todo: {
     readonly done: number;
@@ -166,6 +168,9 @@ interface WorkingThread {
   readonly source: { readonly latestVisibleMessage?: { readonly text: string } | null | undefined };
 }
 
+/** Used when a card's stage timeout is unknown, e.g. a stage missing from the settings. */
+const BOARD_INBOX_QUIET_WARN_FALLBACK_MS = 15 * 60_000;
+
 /** The Working list's rows, quietest first: the longest since its agent's last output leads. */
 export function boardInboxWorkingRows(input: {
   readonly cards: ReadonlyArray<BoardCardShell>;
@@ -173,15 +178,19 @@ export function boardInboxWorkingRows(input: {
   readonly todoOf: (
     threadId: ThreadId,
   ) => Pick<BoardCardThreadShell, "todoDone" | "todoTotal" | "todoCurrent"> | null;
+  readonly stageTimeoutMsOf: (card: BoardCardShell) => number | null;
 }): ReadonlyArray<BoardInboxWorkingRow> {
   const rows = input.cards.map((card): BoardInboxWorkingRow => {
     const thread = card.activeThreadId === null ? null : input.threadOf(card.activeThreadId);
     const link = card.activeThreadId === null ? null : input.todoOf(card.activeThreadId);
     const parsed = thread === null ? Number.NaN : Date.parse(thread.updatedAt);
     const total = link?.todoTotal ?? 0;
+    const timeoutMs = input.stageTimeoutMsOf(card);
     return {
       card,
       lastOutputAt: Number.isFinite(parsed) ? parsed : null,
+      quietWarnMs:
+        timeoutMs === null || timeoutMs <= 0 ? BOARD_INBOX_QUIET_WARN_FALLBACK_MS : timeoutMs / 2,
       preview: thread?.source.latestVisibleMessage?.text.replace(/\s+/g, " ").trim() || null,
       todo:
         link === null || total === 0
