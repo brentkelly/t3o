@@ -2,7 +2,14 @@
  * T3o: how the inbox words and times things. Pure, so the page stays dumb and these are tested
  * without rendering.
  */
-import type { BoardInboxCardReason, BoardInboxItem, BoardInboxItemType } from "@t3tools/contracts";
+import type {
+  BoardCardShell,
+  BoardCardThreadShell,
+  BoardInboxCardReason,
+  BoardInboxItem,
+  BoardInboxItemType,
+  ThreadId,
+} from "@t3tools/contracts";
 
 export const BOARD_INBOX_TYPE_LABELS: Record<BoardInboxItemType, string> = {
   question: "Question",
@@ -120,4 +127,71 @@ export function boardInboxReturnLabel(until: number, now: number): string {
   const sameDay = new Date(now).toDateString() === date.toDateString();
   if (sameDay) return time;
   return `${date.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}, ${time}`;
+}
+
+export type BoardInboxAnsweredPhase = "pending" | "left";
+
+/**
+ * Advances the items this device answered against the live list: a pending item that left is
+ * marked left, and a left item that is listed again (an undone snooze) is forgotten, so a later
+ * answer from elsewhere shows "Answered elsewhere". Returns the same map when nothing moved.
+ */
+export function boardInboxAnsweredPhases(
+  answered: ReadonlyMap<string, BoardInboxAnsweredPhase>,
+  liveKeys: ReadonlySet<string>,
+): ReadonlyMap<string, BoardInboxAnsweredPhase> {
+  let next: Map<string, BoardInboxAnsweredPhase> | null = null;
+  for (const [key, phase] of answered) {
+    const listed = liveKeys.has(key);
+    if (phase === "pending" && !listed) (next ??= new Map(answered)).set(key, "left");
+    else if (phase === "left" && listed) (next ??= new Map(answered)).delete(key);
+  }
+  return next ?? answered;
+}
+
+export interface BoardInboxWorkingRow {
+  readonly card: BoardCardShell;
+  /** Epoch millis of the active thread's last output; null when its shell is not to hand. */
+  readonly lastOutputAt: number | null;
+  readonly preview: string | null;
+  readonly todo: {
+    readonly done: number;
+    readonly total: number;
+    readonly current: string | null;
+  } | null;
+}
+
+interface WorkingThread {
+  readonly updatedAt: string;
+  readonly source: { readonly latestVisibleMessage?: { readonly text: string } | null | undefined };
+}
+
+/** The Working list's rows, quietest first: the longest since its agent's last output leads. */
+export function boardInboxWorkingRows(input: {
+  readonly cards: ReadonlyArray<BoardCardShell>;
+  readonly threadOf: (threadId: ThreadId) => WorkingThread | null;
+  readonly todoOf: (
+    threadId: ThreadId,
+  ) => Pick<BoardCardThreadShell, "todoDone" | "todoTotal" | "todoCurrent"> | null;
+}): ReadonlyArray<BoardInboxWorkingRow> {
+  const rows = input.cards.map((card): BoardInboxWorkingRow => {
+    const thread = card.activeThreadId === null ? null : input.threadOf(card.activeThreadId);
+    const link = card.activeThreadId === null ? null : input.todoOf(card.activeThreadId);
+    const parsed = thread === null ? Number.NaN : Date.parse(thread.updatedAt);
+    const total = link?.todoTotal ?? 0;
+    return {
+      card,
+      lastOutputAt: Number.isFinite(parsed) ? parsed : null,
+      preview: thread?.source.latestVisibleMessage?.text.replace(/\s+/g, " ").trim() || null,
+      todo:
+        link === null || total === 0
+          ? null
+          : { done: link.todoDone ?? 0, total, current: link.todoCurrent ?? null },
+    };
+  });
+  // Unknown quiet times sort last: nothing says they are quiet.
+  return rows.sort(
+    (a, b) =>
+      (a.lastOutputAt ?? Number.POSITIVE_INFINITY) - (b.lastOutputAt ?? Number.POSITIVE_INFINITY),
+  );
 }

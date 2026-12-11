@@ -15,7 +15,7 @@ import {
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { ArrowUpRightIcon, BotIcon } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useImperativeHandle, useState, type ReactNode, type Ref } from "react";
 
 import { cn } from "../../lib/utils";
 import { useThreadShell } from "../../state/entities";
@@ -27,6 +27,30 @@ import { boardInboxPrompt, boardInboxWait } from "./boardInboxPresentation";
 import { boardInboxRetryAction, type useBoardInboxActions } from "./useBoardInboxActions";
 
 type Actions = ReturnType<typeof useBoardInboxActions>;
+
+/** What the page's Alt+A reaches: the pane's own primary action, never a DOM lookup. */
+export interface BoardInboxPaneHandle {
+  /** Answers with the focused option, else the recommended one, else the item's primary
+      action. Returns whether it ran anything. */
+  readonly answer: () => boolean;
+}
+
+const OPTION_ATTRIBUTE = "data-inbox-option";
+
+/** Up and Down move between the question's options while one has focus. */
+function moveOptionFocus(event: React.KeyboardEvent<HTMLButtonElement>) {
+  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+  const options = [
+    ...(event.currentTarget
+      .closest('[aria-label="Inbox item"]')
+      ?.querySelectorAll<HTMLButtonElement>(`[${OPTION_ATTRIBUTE}]`) ?? []),
+  ];
+  const at = options.indexOf(event.currentTarget);
+  const next = options[at + (event.key === "ArrowDown" ? 1 : -1)];
+  // Handled here, so the inbox's own Up/Down leaves the list selection alone.
+  event.preventDefault();
+  next?.focus();
+}
 
 export interface BoardInboxPaneShortcuts {
   readonly answer: string | null;
@@ -41,6 +65,7 @@ function TriageButton({
   onClick,
   tone = "neutral",
   disabled = false,
+  option,
 }: {
   readonly label: string;
   readonly effect?: string;
@@ -48,6 +73,7 @@ function TriageButton({
   readonly onClick: () => void;
   readonly tone?: "neutral" | "primary" | "danger";
   readonly disabled?: boolean;
+  readonly option?: string;
 }) {
   const hint = [effect, shortcut].filter(Boolean).join(" · ");
   return (
@@ -64,7 +90,9 @@ function TriageButton({
         )}
         disabled={disabled}
         onClick={onClick}
+        onKeyDown={option === undefined ? undefined : moveOptionFocus}
         type="button"
+        data-inbox-option={option}
       >
         {label}
         {shortcut ? (
@@ -91,6 +119,7 @@ export function BoardInboxItemPane({
   onOpen,
   onAnswered,
   replyRef,
+  paneRef,
 }: {
   readonly item: BoardInboxItem;
   /** Set when the item left the list while open: someone answered, or its cause cleared. */
@@ -108,6 +137,7 @@ export function BoardInboxItemPane({
   readonly onOpen: () => void;
   readonly onAnswered: () => void;
   readonly replyRef?: (element: HTMLTextAreaElement | null) => void;
+  readonly paneRef?: Ref<BoardInboxPaneHandle>;
 }) {
   const ref = boardInboxThreadRef(item, boardEnvironmentId);
   const shell = useThreadShell(ref);
@@ -123,10 +153,13 @@ export function BoardInboxItemPane({
   const [sending, setSending] = useState(false);
   const wait = boardInboxWait(item, now);
 
-  const run = (work: () => Promise<unknown>) => {
+  // Only a success advances: a failure has already said why, and the item stays to retry.
+  const run = (work: () => Promise<boolean>, onSuccess?: () => void) => {
     setSending(true);
-    void work().finally(() => {
+    void work().then((ok) => {
       setSending(false);
+      if (!ok) return;
+      onSuccess?.();
       onAnswered();
     });
   };
@@ -142,20 +175,78 @@ export function BoardInboxItemPane({
     const text = reply.trim();
     if (text === "" || ref === null) return;
     if (userInput !== null && question !== null) {
-      run(() =>
-        actions.answerQuestion(ref.environmentId, ref.threadId, userInput.requestId, {
-          [question.id]: text,
-        }),
+      run(
+        () =>
+          actions.answerQuestion(ref.environmentId, ref.threadId, userInput.requestId, {
+            [question.id]: text,
+          }),
+        () => setReply(""),
       );
     } else if (shell !== null) {
-      run(() => actions.sendInstruction(ref.environmentId, ref.threadId as ThreadId, text, shell));
+      run(
+        () => actions.sendInstruction(ref.environmentId, ref.threadId as ThreadId, text, shell),
+        () => setReply(""),
+      );
     }
-    setReply("");
   };
 
   const heading = question?.question ?? approval?.detail ?? boardInboxPrompt(item);
   const card: BoardInboxCardItem | null = item.kind === "card" ? item : null;
   const retry = card === null ? null : boardInboxRetryAction(card);
+  // The card gate's own answer: what a person does on the board for this item.
+  const gateAction =
+    card === null
+      ? null
+      : card.reason === "ready" || card.reason === "merge-gave-up"
+        ? {
+            label: "Merge",
+            effect: "Merges the card's pull request",
+            work: () => actions.merge(card),
+          }
+        : card.reason === "split"
+          ? {
+              label: "Approve split",
+              effect: "Splits the card into its plans, with the recommended group settings",
+              work: () => actions.approveSplit(card),
+            }
+          : card.reason === "plan"
+            ? {
+                label: "Approve plan",
+                effect: "Signs off the plan: the card moves to the next stage",
+                work: () => actions.signOffPlan(card),
+              }
+            : null;
+  const live = gone === null && !sending;
+  const acknowledge = () => run(() => actions.acknowledge([item]));
+  useImperativeHandle(paneRef, () => ({
+    answer: () => {
+      if (!live) return false;
+      const focused = document.activeElement?.getAttribute(OPTION_ATTRIBUTE) ?? null;
+      if (focused !== null && question !== null) {
+        answerWith(focused);
+        return true;
+      }
+      if (recommendation !== null && question !== null) {
+        answerWith(question.options[recommendation.index]!.label);
+        return true;
+      }
+      if (approval !== null && ref !== null && approval.responseCapability === "live") {
+        run(() =>
+          actions.answerApproval(ref.environmentId, ref.threadId, approval.requestId, "accept"),
+        );
+        return true;
+      }
+      if (gateAction !== null) {
+        run(gateAction.work);
+        return true;
+      }
+      if (item.type === "info") {
+        acknowledge();
+        return true;
+      }
+      return false;
+    },
+  }));
   const canReply =
     ref !== null &&
     (question !== null ||
@@ -181,6 +272,7 @@ export function BoardInboxItemPane({
             disabled={sending}
             label={`Choose: ${recommendation.label}`}
             onClick={() => answerWith(question.options[recommendation.index]!.label)}
+            option={question.options[recommendation.index]!.label}
             shortcut={shortcuts.answer}
             tone="primary"
           />
@@ -228,7 +320,9 @@ export function BoardInboxItemPane({
                   disabled={sending || gone !== null}
                   key={option.label}
                   onClick={() => answerWith(option.label)}
+                  onKeyDown={moveOptionFocus}
                   type="button"
+                  data-inbox-option={option.label}
                 >
                   <span className="text-board-12-5 text-foreground">{option.label}</span>
                   <span className="text-board-11-5 text-muted-foreground">
@@ -310,31 +404,34 @@ export function BoardInboxItemPane({
         ) : null}
       </div>
       <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-border bg-background p-3 max-sm:fixed max-sm:inset-x-0 max-sm:bottom-0 max-sm:z-10 max-sm:pb-safe">
-        {card !== null && card.type === "sign-off" && card.reason === "ready" ? (
+        {gateAction !== null && gone === null ? (
           <TriageButton
-            effect="Merges the card's pull request"
-            label="Merge"
-            onClick={() => run(() => actions.merge(card))}
+            disabled={sending}
+            effect={gateAction.effect}
+            label={gateAction.label}
+            onClick={() => run(gateAction.work)}
             shortcut={recommendation === null && approval === null ? shortcuts.answer : null}
             tone="primary"
           />
         ) : null}
-        {retry !== null && card !== null ? (
+        {retry !== null && card !== null && gone === null ? (
           <TriageButton
+            disabled={sending}
             effect={retry === "retry-ci" ? "Runs CI again" : "Continues the stalled step"}
             label="Retry"
             onClick={() => run(() => actions.retry(card))}
           />
         ) : null}
-        {item.type === "info" ? (
+        {item.type === "info" && gone === null ? (
           <TriageButton
+            disabled={sending}
             effect={
               item.kind === "card"
                 ? "Clears it from the inbox; the card is unchanged"
                 : "Settles the thread"
             }
             label="Acknowledge"
-            onClick={() => run(() => actions.acknowledge([item]))}
+            onClick={acknowledge}
             shortcut={shortcuts.answer}
           />
         ) : null}

@@ -8,7 +8,9 @@ import {
   boardCardInboxItem,
   makeBoardCardShell,
   type BoardCardShell,
+  type BoardInboxThreadShell,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { boardCardNotificationReason } from "../boardCardNotifications.logic";
@@ -68,6 +70,42 @@ describe("createBoardInboxDeriver", () => {
     const third = derive(sources([answered, running]));
     expect(third.ranked).toHaveLength(0);
     expect(third.working).toBe(first.working);
+  });
+
+  it("re-reads a thread that leaves the card-thread set while another joins it", () => {
+    const waiting = (id: string): BoardInboxThreadShell => ({
+      id: ThreadId.make(id),
+      projectId: ProjectId.make("project-1"),
+      title: id,
+      lineage: {
+        parentThreadId: null,
+        relationshipToParent: null,
+        rootThreadId: ThreadId.make(id),
+      },
+      archivedAt: null,
+      deletedAt: null,
+      settledOverride: null,
+      settledAt: null,
+      status: "waiting",
+      latestRunId: null,
+      latestRunCompletedAt: null,
+      pendingRuntimeRequest: {
+        id: `req-${id}` as never,
+        kind: "user_input",
+        createdAt: DateTime.makeUnsafe(T0),
+      },
+      latestVisibleMessage: null,
+    });
+    const threads = [waiting("thread-a"), waiting("thread-b")];
+    const derive = createBoardInboxDeriver();
+    const withCardThreads = (ids: ReadonlyArray<string>): BoardInboxSources => ({
+      ...sources([]),
+      environments: [{ environmentId: "env-1", threads, cardThreadIds: new Set(ids) }],
+    });
+    const titles = (derived: ReturnType<typeof derive>) => derived.ranked.map((item) => item.title);
+    expect(titles(derive(withCardThreads(["thread-a"])))).toEqual(["thread-b"]);
+    // Same size, different members: thread-a is now plain.
+    expect(titles(derive(withCardThreads(["thread-b"])))).toEqual(["thread-a"]);
   });
 });
 

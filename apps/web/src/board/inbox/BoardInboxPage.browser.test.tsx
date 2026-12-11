@@ -71,6 +71,8 @@ const actions = vi.hoisted(() => ({
   eliminateThread: vi.fn(),
   retry: vi.fn(),
   merge: vi.fn(),
+  approveSplit: vi.fn(),
+  signOffPlan: vi.fn(),
   answerApproval: vi.fn(),
   answerQuestion: vi.fn(),
   sendInstruction: vi.fn(),
@@ -130,11 +132,51 @@ describe("BoardInboxPage", () => {
     state.view = view([threadItem]);
     await using screen = await render(<BoardInboxPage />, { router: "/inbox" });
 
+    actions.eliminateThread.mockResolvedValue(true);
     await screen.getByRole("button", { name: /^Archive/ }).click();
     expect(actions.eliminateThread).not.toHaveBeenCalled();
     const confirm = screen.getByRole("button", { name: /Press again to archive/ });
     await expect.element(confirm).toBeVisible();
     await confirm.click();
     expect(actions.eliminateThread).toHaveBeenCalledWith(threadItem);
+  });
+
+  it("answers with the pane's own primary action on Alt+A: a plan's sign-off", async () => {
+    vi.clearAllMocks();
+    await page.viewport(1280, 800);
+    state.view = view([cardItem]);
+    actions.signOffPlan.mockResolvedValue(true);
+    await using screen = await render(<BoardInboxPage />, { router: "/inbox" });
+
+    await expect.element(screen.getByRole("button", { name: /Approve plan/ })).toBeVisible();
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "a", code: "KeyA", altKey: true, bubbles: true }),
+    );
+    await vi.waitFor(() => expect(actions.signOffPlan).toHaveBeenCalledWith(cardItem));
+    expect(actions.merge).not.toHaveBeenCalled();
+  });
+
+  it("keeps the item selected when its action fails, and moves on when it succeeds", async () => {
+    vi.clearAllMocks();
+    await page.viewport(1280, 800);
+    state.view = view([threadItem, cardItem]);
+    actions.acknowledge.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    await using screen = await render(<BoardInboxPage />, { router: "/inbox" });
+
+    const pane = screen.getByRole("region", { name: "Inbox item" });
+    await expect.element(pane.getByRole("button", { name: /Tidy the changelog/ })).toBeVisible();
+    await pane.getByRole("button", { name: /^Acknowledge/ }).click();
+    expect(actions.acknowledge).toHaveBeenCalledTimes(1);
+    await expect.element(pane.getByRole("button", { name: /^Acknowledge/ })).toBeEnabled();
+    await expect.element(pane.getByRole("button", { name: /Tidy the changelog/ })).toBeVisible();
+
+    await pane.getByRole("button", { name: /^Acknowledge/ }).click();
+    await expect
+      .element(
+        screen
+          .getByRole("region", { name: "Inbox item" })
+          .getByRole("button", { name: /Paginate the audit log/ }),
+      )
+      .toBeVisible();
   });
 });

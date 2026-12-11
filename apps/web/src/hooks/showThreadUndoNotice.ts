@@ -121,7 +121,10 @@ const UNDONE = {
     )}`,
 } satisfies Record<UndoOptions["action"], (values: { count: number }) => string | Msg>;
 
-function threadUndoNoticeSummary(notice: Pick<UndoNotice, "action" | "count" | "summary">): string {
+// T3o: exported so the inbox's notice reads the same translated summary (T3O-158).
+export function threadUndoNoticeSummary(
+  notice: Pick<UndoNotice, "action" | "count" | "summary">,
+): string {
   // T3o: an inbox notice carries its own summary (T3O-158).
   if (notice.summary !== undefined) return notice.summary;
   return m(SUMMARY[notice.action]({ count: notice.count }));

@@ -125,7 +125,7 @@ export function BoardInboxRow({
     <button
       aria-current={selected ? "true" : undefined}
       className={cn(
-        "flex w-full min-w-0 flex-col gap-1 border-b border-border/60 px-3 py-2.5 text-left transition-colors max-sm:min-h-14",
+        "flex h-[60px] w-full min-w-0 flex-col justify-center gap-1 overflow-hidden border-b border-border/60 px-3 text-left transition-colors",
         selected ? "bg-accent" : "hover:bg-accent/60",
       )}
       data-inbox-item={item.key}

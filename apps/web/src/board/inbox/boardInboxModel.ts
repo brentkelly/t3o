@@ -71,6 +71,18 @@ export function createBoardInboxDeriver(): (sources: BoardInboxSources) => Board
   let previousWorking: ReadonlyArray<BoardCardShell> = [];
   let previousOlder = 0;
   let previous: BoardInboxDerived = { ranked: [], working: [], olderThreadCount: 0 };
+  // The card-thread set's identity in the memo key: the hook keeps it while its contents hold.
+  const setIds = new WeakMap<ReadonlySet<string>, number>();
+  let nextSetId = 0;
+  const setIdOf = (set: ReadonlySet<string> | null) => {
+    if (set === null) return "?";
+    let id = setIds.get(set);
+    if (id === undefined) {
+      id = ++nextSetId;
+      setIds.set(set, id);
+    }
+    return String(id);
+  };
 
   return (sources) => {
     const epoch = sources.inbox?.epoch ?? null;
@@ -109,12 +121,10 @@ export function createBoardInboxDeriver(): (sources: BoardInboxSources) => Board
         cardThreadIds: environment.cardThreadIds,
         epoch,
       };
-      const key = `${environment.environmentId}|${environment.cardThreadIds === null ? "?" : environment.cardThreadIds.size}|${epoch}`;
+      const key = `${environment.environmentId}|${setIdOf(environment.cardThreadIds)}|${epoch}`;
       for (const thread of environment.threads) {
         let memo = threadMemo.get(thread);
-        // The card-thread set changes rarely; its size stands in for it in the key, and a
-        // thread that moves into the set is re-read whenever the set's size moves.
-        if (memo?.key !== key || environment.cardThreadIds?.has(thread.id) === true) {
+        if (memo?.key !== key) {
           memo = { key, value: boardThreadInboxItem(thread, ctx) };
           threadMemo.set(thread, memo);
         }

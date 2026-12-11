@@ -19,6 +19,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { SidebarInset } from "../../components/ui/sidebar";
 import {
   threadUndoLabel,
+  threadUndoNoticeSummary,
   undoLatestThreadAction,
   useThreadUndoNotice,
 } from "../../hooks/showThreadUndoNotice";
@@ -26,8 +27,9 @@ import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { shortcutLabelForCommand } from "../../keybindings";
 import { cn } from "../../lib/utils";
 import { validateBoardInboxSearch, type BoardInboxSearch } from "../../routes/inbox";
-import { useThreadShell } from "../../state/entities";
+import { useThreadShells } from "../../state/entities";
 import { environmentProjects } from "../../state/projects";
+import { boardEnvironment } from "../../state/board";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { resolveShortcutCommand } from "../../keybindings";
@@ -38,16 +40,23 @@ import { boardStageLabel } from "../boardStages";
 import { BoardTopBar } from "../BoardTopBar";
 import { projectIconColorOf } from "../projectAccent";
 import { useBoardEnvironment, useBoardSettings } from "../useBoardEnvironmentId";
-import { BoardInboxItemPane } from "./BoardInboxItemPane";
+import { BoardInboxItemPane, type BoardInboxPaneHandle } from "./BoardInboxItemPane";
 import {
   BoardInboxCardKeyTag,
   BoardInboxRow,
   BoardInboxTag,
   BoardInboxTypeLabel,
 } from "./BoardInboxRow";
-import { boardInboxAge, boardInboxReturnLabel } from "./boardInboxPresentation";
+import {
+  boardInboxAge,
+  boardInboxAnsweredPhases,
+  boardInboxReturnLabel,
+  boardInboxWorkingRows,
+  type BoardInboxWorkingRow,
+} from "./boardInboxPresentation";
 import { useBoardInbox, type BoardInboxView } from "./useBoardInbox";
 import { useBoardInboxActions } from "./useBoardInboxActions";
+import { useInboxRowWindow } from "./useInboxRowWindow";
 
 const ELIMINATE_ARM_MS = 4_000;
 /** Stages carry no timeout of their own, so a quiet agent turns amber after this. */
@@ -90,7 +99,7 @@ function BoardInboxPage() {
 }
 
 function InboxSurface() {
-  const view = useBoardInbox();
+  const view = useBoardInbox({ displayTick: true });
   if (view === null) {
     return (
       <div className="flex flex-1 items-center justify-center p-6 text-board-13 text-muted-foreground">
@@ -144,19 +153,28 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
   // The selection, and the item last shown, so an item that leaves while open stays on screen.
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [shown, setShown] = useState<BoardInboxItem | null>(null);
-  const [answeredKeys, setAnsweredKeys] = useState<ReadonlySet<string>>(() => new Set());
+  // Items this device answered: "pending" while still listed, "left" once gone. One that comes
+  // back (an undone snooze) is forgotten, so a later answer elsewhere shows as such.
+  const [answered, setAnswered] = useState<ReadonlyMap<string, "pending" | "left">>(
+    () => new Map(),
+  );
+  const paneRef = useRef<BoardInboxPaneHandle | null>(null);
   const [snoozeOpen, setSnoozeOpen] = useState(false);
   const [eliminateArmed, setEliminateArmed] = useState<string | null>(null);
   const replyRef = useRef<HTMLTextAreaElement | null>(null);
-  const listRef = useRef<HTMLDivElement | null>(null);
 
   const activeKey = isPhone ? (search.item ?? null) : (selectedKey ?? needsYou[0]?.key ?? null);
   const live =
     activeKey === null ? null : (needsYou.find((item) => item.key === activeKey) ?? null);
+  const nextAnswered = boardInboxAnsweredPhases(
+    answered,
+    new Set(needsYou.map((item) => item.key)),
+  );
+  if (nextAnswered !== answered) setAnswered(nextAnswered);
   if (live !== null && live !== shown) setShown(live);
   const current = live ?? (shown?.key === activeKey ? shown : null);
   const gone: "answered" | "cleared" | null =
-    current === null || live !== null || answeredKeys.has(current.key)
+    current === null || live !== null || answered.has(current.key)
       ? null
       : current.type === "question" || current.type === "approval"
         ? "answered"
@@ -172,16 +190,28 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
       setSelectedKey(key);
     }
   };
+  const {
+    ref: listRef,
+    onScroll: onListScroll,
+    reveal,
+    start: listStart,
+    end: listEnd,
+    padTop: listPadTop,
+    padBottom: listPadBottom,
+  } = useInboxRowWindow(needsYou.length);
   const move = (delta: 1 | -1) => {
     if (needsYou.length === 0) return;
     const from = index === -1 ? (delta === 1 ? -1 : needsYou.length) : index;
-    const next = needsYou[Math.min(needsYou.length - 1, Math.max(0, from + delta))];
-    if (next !== undefined) select(next.key);
+    const to = Math.min(needsYou.length - 1, Math.max(0, from + delta));
+    const next = needsYou[to];
+    if (next === undefined) return;
+    select(next.key);
+    reveal(to);
   };
-  // After a triage action the selection moves to the next item.
+  // After a triage action succeeds the selection moves to the next item.
   const advance = () => {
     if (current === null) return;
-    setAnsweredKeys((previous) => new Set(previous).add(current.key));
+    setAnswered((previous) => new Map(previous).set(current.key, "pending"));
     const rest = needsYou.filter((item) => item.key !== current.key);
     const position = Math.max(0, index);
     select(rest[Math.min(position, rest.length - 1)]?.key ?? null);
@@ -207,9 +237,9 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
       return;
     }
     setEliminateArmed(null);
-    const item = current;
-    advance();
-    void actions.eliminateThread(item);
+    void actions.eliminateThread(current).then((ok) => {
+      if (ok) advance();
+    });
   };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a timer: a first Archive press disarms itself
   useEffect(() => {
@@ -226,22 +256,6 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
     }),
   };
 
-  // Alt+A answers with the recommended option, or acknowledges an Info item.
-  const answerRecommended = () => {
-    if (current === null) return;
-    const primary = document.querySelector<HTMLButtonElement>(
-      '[aria-label="Inbox item"] button[class*="bg-primary"]:not(:disabled)',
-    );
-    if (primary !== null) {
-      primary.click();
-      return;
-    }
-    if (current.type === "info") {
-      const item = current;
-      advance();
-      void actions.acknowledge([item]);
-    }
-  };
   const onKey = useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented || event.isComposing || event.repeat) return;
     const command = resolveShortcutCommand(event, keybindings, { context: { inboxFocus: true } });
@@ -250,7 +264,7 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
       event.preventDefault();
       if (command === "inbox.snooze") setSnoozeOpen(true);
       else if (command === "inbox.eliminate") eliminate();
-      else answerRecommended();
+      else paneRef.current?.answer();
       return;
     }
     if (isTypingTarget(event.target) || event.metaKey || event.ctrlKey || event.altKey) return;
@@ -267,9 +281,15 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
     } else if (key === "ArrowUp" || key === "k") {
       event.preventDefault();
       move(-1);
-    } else if (key === "Enter" && current !== null && event.target === document.body) {
+    } else if (key === "Enter" && current !== null) {
+      // On the page body, or on a row: a focused row opens its own item.
+      const rowKey =
+        event.target instanceof HTMLElement
+          ? (event.target.closest<HTMLElement>("[data-inbox-item]")?.dataset.inboxItem ?? null)
+          : null;
+      if (event.target !== document.body && rowKey === null) return;
       event.preventDefault();
-      openItem(current);
+      openItem(needsYou.find((item) => item.key === rowKey) ?? current);
     } else if (key === "Escape" && isPhone && search.item !== undefined) {
       event.preventDefault();
       select(null);
@@ -311,6 +331,7 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
         onEliminate={eliminate}
         onOpen={() => openItem(current)}
         onSnoozeOpenChange={setSnoozeOpen}
+        paneRef={paneRef}
         replyRef={(element) => {
           replyRef.current = element;
         }}
@@ -384,10 +405,7 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
       <InboxNotes olderThreadCount={view.olderThreadCount} />
       {list === "needs-you" ? (
         <div className="flex min-h-0 flex-1">
-          <div
-            className="flex min-h-0 w-full min-w-0 flex-col overflow-y-auto sm:w-[420px] sm:shrink-0 sm:border-r sm:border-border"
-            ref={listRef}
-          >
+          <div className="flex min-h-0 w-full min-w-0 flex-col sm:w-[420px] sm:shrink-0 sm:border-r sm:border-border">
             {infoItems.length > 1 ? (
               <div className="flex items-center justify-between gap-2 border-b border-border/60 px-3 py-1.5 text-board-11-5 text-muted-foreground">
                 <span>{infoItems.length} Info items</span>
@@ -400,26 +418,30 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
                 </button>
               </div>
             ) : null}
-            {needsYou.length === 0 ? (
-              <p className="p-6 text-center text-board-13 text-muted-foreground">
-                {selection.length === 0
-                  ? "Nothing needs you."
-                  : "Nothing from the selected projects needs you."}
-              </p>
-            ) : (
-              needsYou.map((item, position) => (
-                <BoardInboxRow
-                  accentNameFor={accentNameFor}
-                  boardEnvironmentId={environmentId}
-                  item={item}
-                  key={item.key}
-                  next={position === 0}
-                  now={view.now}
-                  onSelect={() => select(item.key)}
-                  selected={!isPhone && item.key === current?.key}
-                />
-              ))
-            )}
+            <div className="min-h-0 flex-1 overflow-y-auto" onScroll={onListScroll} ref={listRef}>
+              {needsYou.length === 0 ? (
+                <p className="p-6 text-center text-board-13 text-muted-foreground">
+                  {selection.length === 0
+                    ? "Nothing needs you."
+                    : "Nothing from the selected projects needs you."}
+                </p>
+              ) : (
+                <div style={{ paddingTop: listPadTop, paddingBottom: listPadBottom }}>
+                  {needsYou.slice(listStart, listEnd).map((item, offset) => (
+                    <BoardInboxRow
+                      accentNameFor={accentNameFor}
+                      boardEnvironmentId={environmentId}
+                      item={item}
+                      key={item.key}
+                      next={listStart + offset === 0}
+                      now={view.now}
+                      onSelect={() => select(item.key)}
+                      selected={!isPhone && item.key === current?.key}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
           <div className="hidden min-h-0 min-w-0 flex-1 flex-col sm:flex">
             {pane ?? <p className="m-auto text-board-13 text-muted-foreground">Pick an item.</p>}
@@ -561,6 +583,17 @@ function WorkingList({
   readonly now: number;
   readonly accentNameFor: (projectId: ProjectId) => ReturnType<typeof projectIconColorOf>;
 }) {
+  // One subscription for the list, mounted only while it shows, so it can sort by quiet time.
+  const shells = useThreadShells();
+  const board = useAtomValue(boardEnvironment.boardAtom(environmentId));
+  const rows = boardInboxWorkingRows({
+    cards,
+    threadOf: (threadId) =>
+      shells.find((shell) => shell.environmentId === environmentId && shell.id === threadId) ??
+      null,
+    todoOf: (threadId) => board?.cardThreads.find((link) => link.threadId === threadId) ?? null,
+  });
+  const { ref, onScroll, start, end, padTop, padBottom } = useInboxRowWindow(rows.length);
   if (cards.length === 0) {
     return (
       <p className="p-6 text-center text-board-13 text-muted-foreground">
@@ -569,58 +602,49 @@ function WorkingList({
     );
   }
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+    <div className="flex min-h-0 flex-1 flex-col">
       <p className="border-b border-border/60 px-3 py-1.5 text-board-11-5 text-muted-foreground">
         Agents are on these. Nothing is needed from you. Quietest first.
       </p>
-      <WorkingRows
-        accentNameFor={accentNameFor}
-        cards={cards}
-        environmentId={environmentId}
-        now={now}
-        stages={stages}
-      />
+      <div className="min-h-0 flex-1 overflow-y-auto" onScroll={onScroll} ref={ref}>
+        <div style={{ paddingTop: padTop, paddingBottom: padBottom }}>
+          {rows.slice(start, end).map((row) => (
+            <WorkingRow
+              accentNameFor={accentNameFor}
+              key={row.card.cardId}
+              now={now}
+              row={row}
+              stages={stages}
+            />
+          ))}
+        </div>
+      </div>
     </div>
   );
 }
 
-/** Sorted by the card's own clock: the longest since its stage began first. */
-function WorkingRows(props: {
-  readonly cards: ReadonlyArray<BoardCardShell>;
-  readonly environmentId: EnvironmentId;
-  readonly stages: BoardInboxView["stages"];
-  readonly now: number;
-  readonly accentNameFor: (projectId: ProjectId) => ReturnType<typeof projectIconColorOf>;
-}) {
-  const ordered = [...props.cards].sort((a, b) =>
-    (a.stageEnteredAt ?? "").localeCompare(b.stageEnteredAt ?? ""),
-  );
-  return ordered.map((card) => <WorkingRow key={card.cardId} {...props} card={card} />);
-}
-
 function WorkingRow({
-  card,
-  environmentId,
+  row,
   stages,
   now,
   accentNameFor,
 }: {
-  readonly card: BoardCardShell;
-  readonly environmentId: EnvironmentId;
+  readonly row: BoardInboxWorkingRow;
   readonly stages: BoardInboxView["stages"];
   readonly now: number;
   readonly accentNameFor: (projectId: ProjectId) => ReturnType<typeof projectIconColorOf>;
 }) {
   const navigate = useNavigate();
-  const thread = useThreadShell(
-    card.activeThreadId === null ? null : { environmentId, threadId: card.activeThreadId },
-  );
-  const lastOutput = thread === null ? null : Date.parse(thread.updatedAt);
-  const quiet = lastOutput === null || Number.isNaN(lastOutput) ? null : now - lastOutput;
+  const { card, lastOutputAt, preview, todo } = row;
+  const quiet = lastOutputAt === null ? null : now - lastOutputAt;
   const quietLong = quiet !== null && quiet > QUIET_WARN_MS;
+  const round =
+    card.roundCurrent !== undefined && card.roundMax !== undefined && card.roundMax > 0
+      ? { current: card.roundCurrent, max: card.roundMax }
+      : null;
   return (
     <button
-      className="flex w-full min-w-0 flex-col gap-1 border-b border-border/60 px-3 py-2.5 text-left hover:bg-accent/60 max-sm:min-h-14"
+      className="flex h-[60px] w-full min-w-0 flex-col justify-center gap-1 overflow-hidden border-b border-border/60 px-3 text-left hover:bg-accent/60"
       onClick={() => void navigate({ to: "/board", search: { card: card.cardId } })}
       type="button"
     >
@@ -631,7 +655,7 @@ function WorkingRow({
           projectId={card.projectId}
         />
         <span className="min-w-0 flex-1 truncate text-board-13 text-foreground">{card.title}</span>
-        {quiet === null ? null : (
+        {lastOutputAt === null ? null : (
           <span
             className={cn(
               "shrink-0 text-board-11 tabular-nums",
@@ -639,18 +663,31 @@ function WorkingRow({
             )}
           >
             <span className="sr-only">Time since the agent's last output: </span>
-            quiet {boardInboxAge(now - quiet, now)}
+            quiet {boardInboxAge(lastOutputAt, now)}
           </span>
         )}
       </span>
       <span className="flex min-w-0 items-center gap-2 text-board-12 text-muted-foreground">
-        <span className="shrink-0">{boardStageLabel(stages, card.stage)}</span>
+        <span className="shrink-0">
+          {card.stepLabel ?? boardStageLabel(stages, card.stage)}
+          {round === null ? null : ` · round ${round.current} of ${round.max}`}
+        </span>
+        {todo === null ? null : (
+          <span
+            aria-label={`${todo.done} of ${todo.total} todos done`}
+            className="h-1 w-10 shrink-0 overflow-hidden rounded-full bg-muted"
+            role="img"
+          >
+            <span
+              className="block h-full bg-info"
+              style={{ width: `${(todo.done / todo.total) * 100}%` }}
+            />
+          </span>
+        )}
         {card.blocked && card.dependencyCount > 0 ? (
           <span className="shrink-0">· waiting on a dependency</span>
         ) : null}
-        <span className="min-w-0 flex-1 truncate">
-          {thread?.source.latestVisibleMessage?.text.replace(/\s+/g, " ").trim() ?? ""}
-        </span>
+        <span className="min-w-0 flex-1 truncate">{todo?.current ?? preview ?? ""}</span>
       </span>
     </button>
   );
@@ -710,9 +747,7 @@ function InboxUndoNotice() {
   const notice = useThreadUndoNotice((state) => state.notice);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   if (notice === null) return null;
-  const summary =
-    notice.summary ??
-    `${notice.action} ${notice.count === 1 ? "1 thread" : `${notice.count} threads`}`;
+  const summary = threadUndoNoticeSummary(notice);
   return (
     <div
       className="pointer-events-none fixed inset-x-0 bottom-20 z-20 flex justify-center px-4 sm:bottom-4"

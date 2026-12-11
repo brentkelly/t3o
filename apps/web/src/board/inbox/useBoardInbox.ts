@@ -103,9 +103,13 @@ function sameUnion(
   named: ReadonlySet<string>,
   linked: ReadonlySet<string>,
 ): boolean {
+  let size = named.size;
   for (const id of named) if (!prior.has(id)) return false;
-  for (const id of linked) if (!prior.has(id)) return false;
-  return prior.size <= named.size + linked.size;
+  for (const id of linked) {
+    if (!prior.has(id)) return false;
+    if (!named.has(id)) size += 1;
+  }
+  return prior.size === size;
 }
 
 const noInboxAtom = Atom.make((): BoardInboxSnapshot | null => null).pipe(
@@ -117,8 +121,14 @@ export interface BoardInboxView extends BoardInboxSnapshot {
   readonly now: number;
 }
 
-/** The inbox for the board this device shows, with snoozes and the settle grace applied. */
-export function useBoardInbox(): BoardInboxView | null {
+const DISPLAY_TICK_MS = 60_000;
+
+/**
+ * The inbox for the board this device shows, with snoozes and the settle grace applied.
+ * `displayTick` also refreshes `now` once a minute, for surfaces that show wait labels.
+ */
+export function useBoardInbox(options?: { readonly displayTick?: boolean }): BoardInboxView | null {
+  const displayTick = options?.displayTick === true;
   const board = useBoardEnvironment();
   const connected = useConnectedEnvironmentIds();
   const boardEnvironmentId = board.kind === "ready" ? board.environmentId : null;
@@ -142,6 +152,12 @@ export function useBoardInbox(): BoardInboxView | null {
     const timer = setTimeout(() => setNow(Date.now()), Math.max(0, nextBoundary - Date.now()) + 1);
     return () => clearTimeout(timer);
   }, [nextBoundary]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a timer: wait and quiet labels refresh once a minute
+  useEffect(() => {
+    if (!displayTick) return;
+    const timer = setInterval(() => setNow(Date.now()), DISPLAY_TICK_MS);
+    return () => clearInterval(timer);
+  }, [displayTick]);
   if (snapshot === null || clock === null) return null;
   return { ...snapshot, clock, now };
 }

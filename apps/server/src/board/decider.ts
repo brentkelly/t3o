@@ -878,8 +878,10 @@ function reopenedPlanStep(
   at: string,
   slotHeld = false,
 ): BoardCardStepState {
+  // Running again: the last settle's park stamp must not ride along (`withBoardStepParkStamp`).
+  const { parkedAt: _parkedAt, ...rest } = state;
   return {
-    ...state,
+    ...rest,
     status: "running",
     stallCount: 0,
     lastError: null,

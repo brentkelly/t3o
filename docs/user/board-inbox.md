@@ -31,7 +31,10 @@ finished before it existed are hidden, with a one-time note saying how many.
 ## Dealing with an item
 
 Pick an item to see its question, the agent's recommendation and the other options. Answer from
-there, or reply in your own words. A failed card offers **Retry**, which does what the card's own
+there, or reply in your own words. A plan waiting on you offers **Approve plan**, which moves the
+card on as signing it off on the board would; a proposed split offers **Approve split**, with the
+group settings planning recommended (open the card to change them). A sign-off offers **Merge**.
+A failed card offers **Retry**, which does what the card's own
 failure panel would, and lets you send the agent an instruction. Reading an item does not mark it
 read: only opening the thread or **Acknowledge** clears an Info item.
 

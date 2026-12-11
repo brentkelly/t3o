@@ -1,7 +1,10 @@
+import type { BoardCardShell } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   boardInboxAge,
+  boardInboxAnsweredPhases,
+  boardInboxWorkingRows,
   boardInboxCustomSnooze,
   boardInboxSnoozePresets,
 } from "./boardInboxPresentation";
@@ -48,5 +51,39 @@ describe("boardInboxAge", () => {
     expect(boardInboxAge(0, 12 * 60_000)).toBe("12m");
     expect(boardInboxAge(0, 5 * 3_600_000)).toBe("5h");
     expect(boardInboxAge(0, 3 * 86_400_000)).toBe("3d");
+  });
+});
+
+describe("boardInboxAnsweredPhases", () => {
+  it("marks an answered item left once it goes, and forgets it when it comes back", () => {
+    const pending = new Map([["a", "pending" as const]]);
+    expect(boardInboxAnsweredPhases(pending, new Set(["a"]))).toBe(pending);
+    const left = boardInboxAnsweredPhases(pending, new Set());
+    expect(left.get("a")).toBe("left");
+    expect(boardInboxAnsweredPhases(left, new Set())).toBe(left);
+    expect(boardInboxAnsweredPhases(left, new Set(["a"])).has("a")).toBe(false);
+  });
+});
+
+describe("boardInboxWorkingRows", () => {
+  it("puts the quietest card first, by its thread's last output, not its stage entry", () => {
+    const card = (id: string, stageEnteredAt: string) =>
+      ({ cardId: id, activeThreadId: `t-${id}`, stageEnteredAt }) as unknown as BoardCardShell;
+    const updatedAt: Record<string, string> = {
+      "t-a": "2026-11-11T10:00:00.000Z",
+      "t-b": "2026-11-11T09:00:00.000Z",
+    };
+    const rows = boardInboxWorkingRows({
+      // a entered its stage first, but b's agent has been quiet longer.
+      cards: [
+        card("a", "2026-11-10T00:00:00.000Z"),
+        card("b", "2026-11-11T00:00:00.000Z"),
+        card("c", "2026-11-09T00:00:00.000Z"),
+      ],
+      threadOf: (threadId) =>
+        updatedAt[threadId] === undefined ? null : { updatedAt: updatedAt[threadId]!, source: {} },
+      todoOf: () => null,
+    });
+    expect(rows.map((row) => row.card.cardId)).toEqual(["b", "a", "c"]);
   });
 });

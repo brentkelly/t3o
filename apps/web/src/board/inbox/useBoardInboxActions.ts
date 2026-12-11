@@ -7,6 +7,8 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
+import { useAtomValue } from "@effect/atom-react";
+import { boardNextStageId, type BoardStageId, type ProjectId } from "@t3tools/contracts";
 import type {
   BoardInboxCardItem,
   BoardInboxItem,
@@ -69,6 +71,12 @@ export function useBoardInboxActions(boardEnvironmentId: EnvironmentId) {
   const respondToUserInput = useAtomCommand(threadEnvironment.respondToUserInput, {
     reportFailure: false,
   });
+  const approvePlans = useAtomCommand(boardEnvironment.approvePlans, { reportFailure: false });
+  const moveCard = useAtomCommand(boardEnvironment.moveCard, { reportFailure: false });
+  const stageList = useAtomValue(boardEnvironment.stageListAtom(boardEnvironmentId));
+  const projectStageConfigs = useAtomValue(
+    boardEnvironment.projectStageConfigsAtom(boardEnvironmentId),
+  );
   const startTurn = useAtomCommand(threadEnvironment.startTurn, { reportFailure: false });
   const threadActions = useThreadActions();
 
@@ -83,10 +91,11 @@ export function useBoardInboxActions(boardEnvironmentId: EnvironmentId) {
   const threadRef = (item: BoardInboxThreadItem) =>
     scopeThreadRef(item.environmentId as EnvironmentId, item.threadId as ThreadId);
 
-  const snooze = async (item: BoardInboxItem, until: number) => {
+  const snooze = async (item: BoardInboxItem, until: number): Promise<boolean> => {
     if (item.kind === "thread") {
-      await threadActions.snoozeThread(threadRef(item), isoOf(until));
-      return;
+      return report("The thread was not snoozed")(
+        await threadActions.snoozeThread(threadRef(item), isoOf(until)),
+      );
     }
     const ok = report("The item was not snoozed")(
       await snoozeCard({
@@ -94,7 +103,7 @@ export function useBoardInboxActions(boardEnvironmentId: EnvironmentId) {
         input: { itemKey: item.key, until: isoOf(until) },
       }),
     );
-    if (!ok) return;
+    if (!ok) return false;
     showThreadUndoNotice({
       action: "Snoozed",
       claim: ThreadUndo.begin("inbox-snooze", item.key),
@@ -106,31 +115,40 @@ export function useBoardInboxActions(boardEnvironmentId: EnvironmentId) {
         expiresMs: INBOX_UNDO_MS,
       },
     });
+    return true;
   };
 
-  const unsnooze = async (item: BoardInboxItem) => {
+  const unsnooze = async (item: BoardInboxItem): Promise<boolean> => {
     if (item.kind === "thread") {
-      await threadActions.unsnoozeThread(threadRef(item));
-      return;
+      return report("The thread was not woken")(
+        await threadActions.unsnoozeThread(threadRef(item)),
+      );
     }
-    report("The item was not brought back")(
+    return report("The item was not brought back")(
       await unsnoozeCard({ environmentId: boardEnvironmentId, input: { itemKey: item.key } }),
     );
   };
 
   /** Acknowledges Info items: cards through the board, plain threads by settling them. */
-  const acknowledge = async (items: ReadonlyArray<BoardInboxItem>) => {
+  const acknowledge = async (items: ReadonlyArray<BoardInboxItem>): Promise<boolean> => {
     const cardKeys = items.flatMap((item) =>
       item.kind === "card" && item.type === "info" ? [item.key] : [],
     );
-    for (const item of items) {
-      if (item.kind === "thread") void threadActions.settleThread(threadRef(item));
-    }
-    if (cardKeys.length === 0) return;
+    const settled = Promise.all(
+      items.flatMap((item) =>
+        item.kind === "thread"
+          ? [threadActions.settleThread(threadRef(item)).then(report("The thread was not settled"))]
+          : [],
+      ),
+    ).then((results) => results.every(Boolean));
+    if (cardKeys.length === 0) return settled;
     const ok = report("Not acknowledged")(
       await acknowledgeCards({ environmentId: boardEnvironmentId, input: { itemKeys: cardKeys } }),
     );
-    if (!ok) return;
+    if (!ok) {
+      await settled;
+      return false;
+    }
     const only = items.find((item) => item.key === cardKeys[0]);
     const summary =
       cardKeys.length === 1 && only?.kind === "card"
@@ -144,24 +162,46 @@ export function useBoardInboxActions(boardEnvironmentId: EnvironmentId) {
       failureTitle: "The acknowledgement was not undone",
       inbox: { summary, undone: "Back in the inbox", expiresMs: INBOX_UNDO_MS },
     });
+    return settled;
   };
 
   /** Archives a plain thread; never deletes. Its undo is unarchive. */
-  const eliminateThread = async (item: BoardInboxThreadItem) => {
-    await threadActions.archiveThread(threadRef(item));
-  };
+  const eliminateThread = async (item: BoardInboxThreadItem): Promise<boolean> =>
+    report("The thread was not archived")(await threadActions.archiveThread(threadRef(item)));
 
-  const retry = async (item: BoardInboxCardItem) => {
+  const retry = async (item: BoardInboxCardItem): Promise<boolean> => {
     const action = boardInboxRetryAction(item);
-    if (action === null) return;
+    if (action === null) return false;
     const input = { environmentId: boardEnvironmentId, input: { cardId: item.cardId } };
-    if (action === "retry-ci") report("CI could not be retried")(await retryCi(input));
-    else report("The step could not be continued")(await requeueStep(input));
+    return action === "retry-ci"
+      ? report("CI could not be retried")(await retryCi(input))
+      : report("The step could not be continued")(await requeueStep(input));
   };
 
-  const merge = async (item: BoardInboxCardItem) => {
+  const merge = async (item: BoardInboxCardItem): Promise<boolean> =>
     report("The pull request was not merged")(
       await mergeCard({ environmentId: boardEnvironmentId, input: { cardId: item.cardId } }),
+    );
+
+  /** The split gate's approve, with the card's own split recommendation for the group. */
+  const approveSplit = async (item: BoardInboxCardItem): Promise<boolean> =>
+    report("The split was not approved")(
+      await approvePlans({ environmentId: boardEnvironmentId, input: { cardId: item.cardId } }),
+    );
+
+  /** Signs off a plan the way a person does on the board: the card moves to the next stage. */
+  const signOffPlan = async (item: BoardInboxCardItem): Promise<boolean> => {
+    const toStage = boardNextStageId(
+      { stages: stageList, projectStageConfigs, cards: [] },
+      item.stageId as BoardStageId,
+      item.projectId as ProjectId,
+    );
+    if (toStage === null) return false;
+    return report("The plan was not signed off")(
+      await moveCard({
+        environmentId: boardEnvironmentId,
+        input: { cardId: item.cardId, toStage },
+      }),
     );
   };
 
@@ -215,6 +255,8 @@ export function useBoardInboxActions(boardEnvironmentId: EnvironmentId) {
     eliminateThread,
     retry,
     merge,
+    approveSplit,
+    signOffPlan,
     answerApproval,
     answerQuestion,
     sendInstruction,
