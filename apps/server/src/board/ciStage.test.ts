@@ -565,6 +565,56 @@ it.effect("a restart marks the cut-off pass interrupted and runs again from the 
   }),
 );
 
+it.effect("a restart leaves a parked card's pass for the lift, which runs it", () =>
+  Effect.gen(function* () {
+    const { runner, calls } = yield* scriptedRunner([{ result: "passed", failedIndex: null }]);
+    const subject = card("parked", ci, {
+      suspension: { kind: "later", at: NOW, until: null, resumeStep: false },
+      ci: {
+        runId: "ci-parked",
+        entry: 1,
+        fixAttempts: 0,
+        maxFixAttempts: 2,
+        phase: "running",
+        steps: STEPS.map((step) => ({
+          name: step.name,
+          status: "running" as const,
+          startedAt: NOW,
+          finishedAt: null,
+        })),
+      },
+    });
+    yield* withGovernor({ board: boardWith([subject]), settings }, (h) =>
+      Effect.gen(function* () {
+        yield* h.reactor.drainCi;
+        assert.strictEqual(yield* calls, 0);
+        const { suspension: _lifted, ...promoted } = yield* live(h, subject.id);
+        yield* Ref.update(h.model, (current) => ({
+          ...current,
+          board: {
+            ...current.board!,
+            cards: current.board!.cards.map((entry) =>
+              entry.id === subject.id ? promoted : entry,
+            ),
+          },
+        }));
+        yield* h.pumpDomain({
+          type: "board.card-updated",
+          sequence: 2,
+          payload: {
+            cardId: subject.id,
+            card: promoted,
+            suspensionChange: { kind: "later", change: "promoted", since: NOW },
+          },
+        } as unknown as HarnessEvent);
+        yield* h.reactor.drainCi;
+        assert.strictEqual(yield* calls, 1);
+        assert.strictEqual(cardStage(yield* h.board, subject.id), merge);
+      }),
+    ).pipe(Effect.provideService(BoardCiRunner, runner));
+  }),
+);
+
 it.effect("a restart leaves a held pass held for a human", () =>
   Effect.gen(function* () {
     const { runner, calls } = yield* scriptedRunner([{ result: "passed", failedIndex: null }]);

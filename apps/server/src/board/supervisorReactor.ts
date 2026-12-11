@@ -4901,6 +4901,16 @@ const make = Effect.gen(function* () {
   });
 
   /** T3o: a pass that passed, or CI switched off, while the card was suspended (T3O-159). */
+  /** T3o: a CI card whose pass a restart skipped while it was suspended runs it now (T3O-157). */
+  const recoverCiPassAfterLift = Effect.fn("board-supervisor-recoverCiPassAfterLift")(function* (
+    cardId: BoardCardId,
+  ) {
+    const board = yield* readBoard;
+    const card = board.cards.find((candidate) => candidate.id === cardId);
+    if (card === undefined || card.ci?.phase === "passed") return;
+    yield* recoverCiPass(board, card);
+  });
+
   const advanceCiPassedWhileSuspended = Effect.fn("board-supervisor-advanceCiPassedWhileSuspended")(
     function* (cardId: BoardCardId) {
       const board = yield* readBoard;
@@ -7308,27 +7318,31 @@ const make = Effect.gen(function* () {
       A held pass stays held. */
   const recoverCiPasses = Effect.fn("board-supervisor-recoverCiPasses")(function* () {
     const board = yield* readBoard;
-    for (const card of board.cards) {
-      if (card.archivedAt !== null || card.stage !== BOARD_SEED_STAGE_IDS.ci) continue;
-      if (ciPasses.current(card.id) !== null) continue;
-      const state = boardCardStepState(board, card.id);
-      if (state !== null && !isBoardTerminalStepStatus(state.status)) continue;
-      if (card.ci?.phase === "passed") {
-        yield* advanceFromCi(card);
-        continue;
-      }
-      // A fix agent's step that ended without a verdict is the ordinary
-      // failed step's business (retry, then amber), not a restart's; a held
-      // pass waits for a human to restart or skip it.
-      if (
-        card.ci?.phase === "fixing" ||
-        card.ci?.phase === "held" ||
-        card.ci?.phase === "stopped"
-      ) {
-        continue;
-      }
-      yield* startCiPass(card.id, { fixThreadId: null });
+    for (const card of board.cards) yield* recoverCiPass(board, card);
+  });
+
+  /** One card's CI after a restart, or after the suspension that held it lifts. */
+  const recoverCiPass = Effect.fn("board-supervisor-recoverCiPass")(function* (
+    board: BoardState,
+    card: BoardCard,
+  ) {
+    if (card.archivedAt !== null || card.stage !== BOARD_SEED_STAGE_IDS.ci) return;
+    // T3o: a suspended card's CI waits for the lift, which recovers it (T3O-159).
+    if (isBoardCardSuspended(card)) return;
+    if (ciPasses.current(card.id) !== null) return;
+    const state = boardCardStepState(board, card.id);
+    if (state !== null && !isBoardTerminalStepStatus(state.status)) return;
+    if (card.ci?.phase === "passed") {
+      yield* advanceFromCi(card);
+      return;
     }
+    // A fix agent's step that ended without a verdict is the ordinary
+    // failed step's business (retry, then amber), not a restart's; a held
+    // pass waits for a human to restart or skip it.
+    if (card.ci?.phase === "fixing" || card.ci?.phase === "held" || card.ci?.phase === "stopped") {
+      return;
+    }
+    yield* startCiPass(card.id, { fixThreadId: null });
   });
 
   /**
@@ -13158,6 +13172,7 @@ const make = Effect.gen(function* () {
       }
       yield* steerAutoPlanAfterLift(event.payload.cardId);
       yield* advanceCiPassedWhileSuspended(event.payload.cardId);
+      yield* recoverCiPassAfterLift(event.payload.cardId);
       if (suspensionChange !== "stage-change") {
         yield* continueStageHeldBySuspension(
           event.payload.cardId,
