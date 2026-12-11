@@ -2820,6 +2820,19 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("board decider", 
           cardId: BoardCardId.make("card-archived"),
           createdAt: NOW,
         },
+        "board.card.eliminate": {
+          type: "board.card.eliminate",
+          commandId: CommandId.make("cmd-eliminate"),
+          cardId: BoardCardId.make("card-ready"),
+          confirmCardKey: "T3-2",
+          createdAt: NOW,
+        },
+        "board.card.uneliminate": {
+          type: "board.card.uneliminate",
+          commandId: CommandId.make("cmd-uneliminate"),
+          cardId: BoardCardId.make("card-ready"),
+          createdAt: NOW,
+        },
         // Delete removes the card and rewrites the edges pointing at it —
         // `board.card-updated` on the dependents, never a move.
         "board.card.delete": {

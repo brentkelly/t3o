@@ -20,6 +20,7 @@ import {
   boardStages,
   effectiveBoardStageRole,
   isBoardCardPullRequestTerminal,
+  isBoardCardSuspended,
   isBoardMergeStageExecution,
   isBoardPlanReviewRunning,
   isBoardReviewStageExecution,
@@ -143,6 +144,7 @@ export function boardGateFacts(input: BoardGateInput): BoardGateFacts {
 export function boardGateDue(input: BoardGateInput): BoardGateDue {
   const { board, card } = input;
   if (card.archivedAt !== null) return null;
+  const suspended = isBoardCardSuspended(card);
   const index = input.index ?? boardGateIndex(board);
   const hasChildren = (index.liveChildCount.get(String(card.id)) ?? 0) > 0;
   const bound = card.placedWorkerId ?? card.pinnedWorkerId;
@@ -152,6 +154,8 @@ export function boardGateDue(input: BoardGateInput): BoardGateDue {
   const role = effectiveBoardStageRole(stage);
   // A group merges its own branch once its children are in, so only the merge gates read groups.
   if (role === "merge") return boardMergeGateDue(input, index);
+  // T3o: a suspended card holds every gate; only a merge made outside the board moves it on.
+  if (suspended) return null;
   // A group's review runs on its integration branch, so a stuck group settles like a card.
   if (role === "review") return boardReviewSettleGateDue(input, index);
   if (card.group !== null) return null;
@@ -285,6 +289,7 @@ function boardMergeGateDue(input: BoardGateInput, index: BoardGateIndex): BoardG
       ? null
       : { gate: "merged-done" };
   }
+  if (isBoardCardSuspended(card)) return null;
   if (card.blocked) return null;
   // T3o: a queued card's merge is the merge queue's to wake (T3O-128).
   if (boardCardMergeStayCounts(card).queuedAt !== null) return null;

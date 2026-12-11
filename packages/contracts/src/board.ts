@@ -644,6 +644,9 @@ export const BoardCardWorktree = Schema.Struct({
   /** T3o: this provision (or its failed retries) replaces a reclaimed worktree, so the card's
       unpushed commits may still be on the worker it last ran on (T3O-71). */
   reprovision: Schema.optionalKey(Schema.Boolean),
+  /** T3o: the card was eliminated (T3O-159): the archived card's worktree is removed whatever
+      `worktreeAtDone` says, but only once its work is saved. Unarchive drops it. */
+  removal: Schema.optionalKey(Schema.Literal("eliminate")),
 });
 export type BoardCardWorktree = typeof BoardCardWorktree.Type;
 
@@ -2373,6 +2376,55 @@ export const BoardCardGateBlock = Schema.Struct({
 });
 export type BoardCardGateBlock = typeof BoardCardGateBlock.Type;
 
+/**
+ * T3o: a card stopped and held by a human (T3O-159): no step is admitted, no gate fires except
+ * merged-done, and automation never lifts it. `eliminating` is Eliminate's undo window: the tick
+ * archives the card once `commitAt` has passed. `resumeStep` says a running or stalled step was
+ * paused by the suspension, so lifting it requeues that step.
+ */
+export const BoardCardSuspension = Schema.Struct({
+  kind: Schema.Literal("eliminating"),
+  at: IsoDateTime,
+  commitAt: IsoDateTime,
+  resumeStep: Schema.Boolean,
+});
+export type BoardCardSuspension = typeof BoardCardSuspension.Type;
+export type BoardCardSuspensionKind = BoardCardSuspension["kind"];
+
+/** How long Eliminate waits before it archives; the 30s tick commits it, so the window runs
+    from this to about 38 seconds. */
+export const BOARD_ELIMINATE_UNDO_MS = 8_000;
+
+/** The earliest an Eliminate started at `at` commits. */
+export function boardEliminateCommitAt(at: string): string {
+  return new Date(Date.parse(at) + BOARD_ELIMINATE_UNDO_MS).toISOString();
+}
+
+/** The one suspension predicate: the schedule skip, the gates and scheduled starts all read it. */
+export function isBoardCardSuspended(card: { readonly suspension?: unknown }): boolean {
+  return card.suspension != null;
+}
+
+/** The steps a suspension pauses: a running one, or one stalled on a retry or a usage limit. An
+    awaiting-input step is left alone, since pausing it would turn its question into a bare
+    "continue" on resume; a queued one is held by the schedule skip. */
+export function boardSuspensionPausesStep(
+  state: Pick<BoardCardStepState, "status" | "stalledReason">,
+): boolean {
+  return (
+    state.status === "running" ||
+    (state.status === "stalled" &&
+      (state.stalledReason === "waiting-retry" || state.stalledReason === "usage-limit"))
+  );
+}
+
+/** Whether a card is in Eliminate's undo window. */
+export function isBoardCardEliminating(card: {
+  readonly suspension?: { readonly kind: string } | null | undefined;
+}): boolean {
+  return card.suspension?.kind === "eliminating";
+}
+
 export const BoardCard = Schema.Struct({
   id: BoardCardId,
   /** Generated `<prefix>-<cardNumber>`, e.g. "T3-195". */
@@ -2551,6 +2603,9 @@ export const BoardCard = Schema.Struct({
   gateBlock: Schema.optionalKey(BoardCardGateBlock),
   /** T3o: merge fixes spent this stay in Ready for merge (T3O-116). Absent when none. */
   mergeStay: Schema.optionalKey(BoardCardMergeStay),
+  /** T3o: the card is suspended (T3O-159). Absent when not; cleared by a stage change, an
+      archive, its own command, or a human turn in the step's thread. */
+  suspension: Schema.optionalKey(BoardCardSuspension),
   /** Derived from unmet dependencies at Ready and beyond, recorded by
       the decider at each move / dependency edit / unarchive. */
   blocked: Schema.Boolean,
@@ -3220,6 +3275,8 @@ const BOARD_CARD_ACTIVITY_KINDS = [
   "card-ci-flakes-filed",
   /** T3o (T3O-129): a pass deferred load-sensitive tests to the nightly. */
   "card-ci-deferred",
+  /** T3o (T3O-159): a suspension began or ended, and why it ended. */
+  "card-suspension",
 ] as const;
 export const BoardCardActivityKind = Schema.Literals(BOARD_CARD_ACTIVITY_KINDS);
 export type BoardCardActivityKind = typeof BoardCardActivityKind.Type;
@@ -3262,6 +3319,13 @@ export const BOARD_SYSTEM_ACTOR: BoardActivityActor = {
  * removed — keys, like `fromKey`/`toKey`, because they are what the rail
  * shows. Only the parts the edit actually changed are present.
  */
+/** T3o: what happened to a card's suspension (T3O-159): it began, or how it ended. */
+export const BoardCardSuspensionChange = Schema.Struct({
+  kind: Schema.Literal("eliminating"),
+  change: Schema.Literals(["started", "undone", "human-turn", "stage-change"]),
+});
+export type BoardCardSuspensionChange = typeof BoardCardSuspensionChange.Type;
+
 export const BoardCardEditSummary = Schema.Struct({
   briefEdit: Schema.optionalKey(Schema.Literals(["appended", "section-replaced"])),
   briefSection: Schema.optionalKey(TrimmedNonEmptyString),
@@ -3311,6 +3375,8 @@ export const BoardCardActivityPayload = Schema.Struct({
   hookWarning: Schema.optionalKey(TrimmedNonEmptyString),
   /** card-edited: what an incremental edit changed. */
   ...BoardCardEditSummary.fields,
+  /** T3o card-suspension: which suspension, and what happened to it (T3O-159). */
+  suspension: Schema.optionalKey(BoardCardSuspensionChange),
   /** card-worker-pinned / card-worker-moved: the workers involved —
       ids, labelled client-side from the board's worker list. A null pin is
       "follow the default". */
@@ -5941,9 +6007,34 @@ export const BoardCardArchiveCommand = Schema.Struct({
       subtree and discards its work (threads, pull requests, worktrees and remote branches).
       Refused on a leaf, and on any key but the card's own. */
   confirmCardKey: Schema.optional(TrimmedNonEmptyString),
+  /** T3o: the tick committing an Eliminate (T3O-159). Refused unless the card is still
+      eliminating and its `commitAt` has passed, so an Undo that lands first wins. */
+  eliminate: Schema.optionalKey(Schema.Literal(true)),
   createdAt: IsoDateTime,
 });
 export type BoardCardArchiveCommand = typeof BoardCardArchiveCommand.Type;
+
+/**
+ * T3o: Eliminate a card (T3O-159): suspend it for an undo window, then archive it, close its
+ * pull request and remove its worktree, keeping its branch. Confirmed by the card's own key.
+ */
+export const BoardCardEliminateCommand = Schema.Struct({
+  type: Schema.Literal("board.card.eliminate"),
+  commandId: CommandId,
+  cardId: BoardCardId,
+  confirmCardKey: TrimmedNonEmptyString,
+  createdAt: IsoDateTime,
+});
+export type BoardCardEliminateCommand = typeof BoardCardEliminateCommand.Type;
+
+/** T3o: Undo an Eliminate inside its window (T3O-159): the card resumes where it was. */
+export const BoardCardUneliminateCommand = Schema.Struct({
+  type: Schema.Literal("board.card.uneliminate"),
+  commandId: CommandId,
+  cardId: BoardCardId,
+  createdAt: IsoDateTime,
+});
+export type BoardCardUneliminateCommand = typeof BoardCardUneliminateCommand.Type;
 
 /**
  * Cancel a started leaf's work and make it a parent (decision 12):
@@ -7167,6 +7258,8 @@ export const BoardCardResumeStepCommand = Schema.Struct({
   commandId: CommandId,
   cardId: BoardCardId,
   stepId: TrimmedNonEmptyString,
+  /** T3o: a human's turn or answer resumed it, which also lifts a suspension (T3O-159). */
+  byHuman: Schema.optionalKey(Schema.Literal(true)),
   createdAt: IsoDateTime,
 });
 export type BoardCardResumeStepCommand = typeof BoardCardResumeStepCommand.Type;
@@ -7386,6 +7479,8 @@ export const BoardCardMovedPayload = Schema.Struct({
   /** The review summary after a human advanced a stuck loop, which
       writes the waiver in this same event. Absent on every other move. */
   reviewSummary: Schema.optionalKey(BoardCardReviewSummary),
+  /** T3o: the suspension this move ended (T3O-159), for the Activity rail. */
+  suspensionChange: Schema.optionalKey(BoardCardSuspensionChange),
 });
 export type BoardCardMovedPayload = typeof BoardCardMovedPayload.Type;
 
@@ -7450,6 +7545,9 @@ export const BoardCardUpdatedPayload = Schema.Struct({
   mergeStrategyEdited: Schema.optional(Schema.Literal(true)),
   /** Present when this update marked the card for auto-planning. */
   autoPlanMarked: Schema.optional(Schema.Literal(true)),
+  /** T3o: the suspension this update started or lifted (T3O-159), for the Activity rail and
+      the supervisor, which pauses the step on a start and requeues it on a lift. */
+  suspensionChange: Schema.optionalKey(BoardCardSuspensionChange),
   /** T3o: present when the update only wrote the supervisor's gate bookkeeping (gate block,
       merge-stay counts), so it does not re-fire the gate that wrote it (T3O-113). */
   gateStateOnly: Schema.optional(Schema.Literal(true)),
@@ -7507,6 +7605,9 @@ export const BoardCardArchivedPayload = Schema.Struct({
       stops its threads, closes its pull request, and deletes its worktree
       and branches, remote copies included. */
   discard: Schema.optional(Schema.Boolean),
+  /** T3o: an Eliminate's commit (T3O-159): the supervisor stops its threads, closes its pull
+      request and removes its worktree once its work is saved, keeping the branch. */
+  eliminate: Schema.optionalKey(Schema.Literal(true)),
 });
 export type BoardCardArchivedPayload = typeof BoardCardArchivedPayload.Type;
 
@@ -8333,6 +8434,9 @@ export const BoardCardShell = Schema.Struct({
   splitApproved: Schema.optionalKey(Schema.Boolean),
   /** T3o: an automation gate's last attempt could not act (T3O-115); absent otherwise. */
   gateBlock: Schema.optionalKey(BoardCardGateBlock),
+  /** T3o: the card is suspended (T3O-159), absent otherwise. Card-aggregate data, so both
+      producers carry it. Only the kind rides: the mark needs nothing else. */
+  suspension: Schema.optionalKey(Schema.Struct({ kind: BoardCardSuspension.fields.kind })),
   /** T3o: waiting its turn in its base's merge queue this stay (T3O-128); absent otherwise. */
   mergeQueued: Schema.optionalKey(Schema.Boolean),
   /** When auto-merge was first refused, absent when nothing is held (key-optional for the
@@ -8607,8 +8711,15 @@ export function boardCardWorktreeKept(input: {
   readonly worktreeAtDone: BoardWorktreeAtDone;
   /** Its worktree is cancelled work (`boardCardWorktreeIsCancelledWork`). */
   readonly cancelledWork: boolean;
+  /** Why the last reclaim kept it (`reclaimBlockedReason`), if one did. */
+  readonly keptReason?: string | null | undefined;
 }): boolean {
-  if (!input.worktreeReady || input.worktreeAtDone === "keep") return false;
+  if (!input.worktreeReady) return false;
+  // T3o: under keep the worktree stays on purpose, unless a removal was asked for and refused,
+  // as an Eliminate's is when its work can't be saved (T3O-159).
+  if (input.worktreeAtDone === "keep") {
+    return input.keptReason != null && boardCardFinishedWithWorktree(input);
+  }
   return boardCardFinishedWithWorktree(input);
 }
 
@@ -8743,6 +8854,7 @@ export function makeBoardCardShell(input: {
   readonly autoPlanPending?: boolean | null | undefined;
   readonly splitApproved?: boolean | null | undefined;
   readonly gateBlock?: BoardCardGateBlock | null | undefined;
+  readonly suspension?: { readonly kind: BoardCardSuspensionKind } | null | undefined;
   readonly mergeQueued?: boolean | undefined;
   /** The auto-merge hold's shell facts. On the card
       aggregate, so BOTH producers — the SQL snapshot query
@@ -8858,6 +8970,7 @@ export function makeBoardCardShell(input: {
     ...(input.autoPlanPending === true ? { autoPlanPending: true } : {}),
     ...(input.splitApproved === true ? { splitApproved: true } : {}),
     ...(input.gateBlock == null ? {} : { gateBlock: input.gateBlock }),
+    ...(input.suspension == null ? {} : { suspension: { kind: input.suspension.kind } }),
     ...(input.mergeQueued === true ? { mergeQueued: true } : {}),
     // The auto-merge hold: three byte-cheap facts, each omitted
     // when it has nothing to say, so a board that has never held a merge is
@@ -8982,6 +9095,7 @@ export function boardCardShellFromCard(
     autoPlanPending: isBoardCardAutoPlanPending(card),
     splitApproved: card.pendingSplitApproval !== undefined,
     gateBlock: card.gateBlock ?? null,
+    suspension: card.suspension ?? null,
     mergeQueued: boardCardMergeStayCounts(card).queuedAt !== null,
     autoMergeHeldSince: card.autoMergeHold?.heldSince ?? null,
     autoMergeGaveUp: boardCardAutoMergeGaveUp(card.autoMergeHold),
@@ -9244,6 +9358,9 @@ const BOARD_CLIENT_COMMANDS = [
   BoardCardUnlinkThreadCommand,
   BoardCardArchiveCommand,
   BoardCardUnarchiveCommand,
+  // T3o: Eliminate and its Undo (T3O-159).
+  BoardCardEliminateCommand,
+  BoardCardUneliminateCommand,
   BoardCardDeleteCommand,
   // Cancel a started leaf's work to make it a parent.
   BoardCardCancelWorkCommand,
