@@ -2739,6 +2739,14 @@ it.layer(makeLayer("t3o-board-mcp-test-"))("board mcp toolkit", (it) => {
           .board_update_card({ cardId: ownCard, park: null })
           .pipe(withScope(orphanThread)),
       );
+      // A refusal after saved field edits says they landed, so a retry does not append twice.
+      const refused = yield* Effect.flip(
+        boardHandlers
+          .board_update_card({ cardId: ownCard, briefAppend: "More.", park: null })
+          .pipe(withScope(orphanThread)),
+      );
+      assert.include(refused.message, "were saved, but promoting it failed");
+      assert.include(refused.message, "do not repeat the other changes");
     }),
   );
 

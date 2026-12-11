@@ -2079,6 +2079,20 @@ const rawBoardHandlers = {
               ...(park.until === undefined ? {} : { until: park.until }),
               createdAt: yield* nowIso,
             },
+      ).pipe(
+        // Saved field edits must be named, as for pullRequest below: a retry repeats briefAppend.
+        Effect.mapError((error) =>
+          updatesFields
+            ? new BoardToolError({
+                code: error.code,
+                message: `The other changes to card ${target.key} were saved, but ${
+                  park === null ? "promoting it" : "parking it"
+                } failed: ${error.message} Retry with park${
+                  pullRequest === undefined ? "" : " and pullRequest"
+                } alone; do not repeat the other changes.`,
+              })
+            : error,
+        ),
       );
     }
     if (pullRequest !== undefined) {
