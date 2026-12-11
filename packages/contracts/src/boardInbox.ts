@@ -32,7 +32,7 @@ import {
 import { boardTextEndsWithQuestion } from "./boardStopSignal.ts";
 import { isListedThreadLineage, type OrchestrationV2ThreadShell } from "./orchestrationV2.ts";
 
-export const BOARD_INBOX_ITEM_TYPES = [
+const BOARD_INBOX_ITEM_TYPES = [
   "question",
   "approval",
   "plan",
@@ -139,7 +139,7 @@ export function parseBoardInboxCardItemKey(itemKey: string): {
   };
 }
 
-export const EMPTY_BOARD_INBOX_STATE: BoardInboxState = { snoozes: [], acknowledged: [] };
+const EMPTY_BOARD_INBOX_STATE: BoardInboxState = { snoozes: [], acknowledged: [] };
 
 const byItemKey = (a: { readonly itemKey: string }, b: { readonly itemKey: string }) =>
   a.itemKey < b.itemKey ? -1 : a.itemKey > b.itemKey ? 1 : 0;
@@ -170,7 +170,7 @@ export function pruneBoardInboxForCard(
  * item flickering within a stage; a stage change ends it. Returns the same object when
  * nothing changed.
  */
-export function pruneBoardInboxState(
+function pruneBoardInboxState(
   state: BoardInboxState,
   liveStageOf: (cardId: BoardCardId) => string | null | typeof KEEP_STAGE,
 ): BoardInboxState {
@@ -456,7 +456,7 @@ const toIso = (value: DateTime.Utc | null | undefined): string | null =>
 const PREVIEW_MAX = 160;
 
 /** The first words of a message, on one line, for a row's second line. */
-export function boardInboxPreview(text: string | null | undefined): string | null {
+function boardInboxPreview(text: string | null | undefined): string | null {
   if (text == null) return null;
   const flat = text.replace(/\s+/g, " ").trim();
   if (flat === "") return null;
@@ -481,7 +481,7 @@ function effectiveSnoozedUntil(thread: BoardInboxThreadShell): number | null {
 }
 
 /** Whether a thread is a plain thread: top level, not a card's, not delegated, live. */
-export function isBoardInboxPlainThread(
+function isBoardInboxPlainThread(
   thread: BoardInboxThreadShell,
   cardThreadIds: ReadonlySet<string> | null,
 ): boolean {
@@ -595,7 +595,7 @@ export function boardInboxRecommendedOption(
 
 // ── Ranking ────────────────────────────────────────────────────────────────
 
-export const BOARD_INBOX_TIERS = ["urgent", "focus", "blocked", "info", "review"] as const;
+const BOARD_INBOX_TIERS = ["urgent", "focus", "blocked", "info", "review"] as const;
 export type BoardInboxTier = (typeof BOARD_INBOX_TIERS)[number];
 
 export interface BoardInboxRankContext {
@@ -604,7 +604,7 @@ export interface BoardInboxRankContext {
   readonly focusCardIds?: ReadonlySet<string> | undefined;
 }
 
-export function boardInboxItemTier(
+function boardInboxItemTier(
   item: BoardInboxItem,
   ctx: Pick<BoardInboxRankContext, "focusCardIds">,
 ): BoardInboxTier {

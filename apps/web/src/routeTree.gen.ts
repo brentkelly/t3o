@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as WelcomeRouteImport } from './routes/welcome'
 import { Route as PairRouteImport } from './routes/pair'
 import { Route as ListRouteImport } from './routes/list'
+import { Route as InboxRouteImport } from './routes/inbox'
 import { Route as GuestRouteImport } from './routes/guest'
 import { Route as ConnectAgentRouteImport } from './routes/connect-agent'
 import { Route as ConnectRouteImport } from './routes/connect'
@@ -79,6 +80,11 @@ const PairRoute = PairRouteImport.update({
 const ListRoute = ListRouteImport.update({
   id: '/list',
   path: '/list',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const InboxRoute = InboxRouteImport.update({
+  id: '/inbox',
+  path: '/inbox',
   getParentRoute: () => rootRouteImport,
 } as any)
 const GuestRoute = GuestRouteImport.update({
@@ -366,6 +372,7 @@ export interface FileRoutesByFullPath {
   '/connect': typeof ConnectRoute
   '/connect-agent': typeof ConnectAgentRoute
   '/guest': typeof GuestRoute
+  '/inbox': typeof InboxRoute
   '/list': typeof ListRoute
   '/pair': typeof PairRoute
   '/welcome': typeof WelcomeRoute
@@ -422,6 +429,7 @@ export interface FileRoutesByTo {
   '/connect': typeof ConnectRoute
   '/connect-agent': typeof ConnectAgentRoute
   '/guest': typeof GuestRoute
+  '/inbox': typeof InboxRoute
   '/list': typeof ListRoute
   '/pair': typeof PairRoute
   '/welcome': typeof WelcomeRoute
@@ -480,6 +488,7 @@ export interface FileRoutesById {
   '/connect': typeof ConnectRoute
   '/connect-agent': typeof ConnectAgentRoute
   '/guest': typeof GuestRoute
+  '/inbox': typeof InboxRoute
   '/list': typeof ListRoute
   '/pair': typeof PairRoute
   '/welcome': typeof WelcomeRoute
@@ -540,6 +549,7 @@ export interface FileRouteTypes {
     | '/connect'
     | '/connect-agent'
     | '/guest'
+    | '/inbox'
     | '/list'
     | '/pair'
     | '/welcome'
@@ -596,6 +606,7 @@ export interface FileRouteTypes {
     | '/connect'
     | '/connect-agent'
     | '/guest'
+    | '/inbox'
     | '/list'
     | '/pair'
     | '/welcome'
@@ -653,6 +664,7 @@ export interface FileRouteTypes {
     | '/connect'
     | '/connect-agent'
     | '/guest'
+    | '/inbox'
     | '/list'
     | '/pair'
     | '/welcome'
@@ -712,6 +724,7 @@ export interface RootRouteChildren {
   ConnectRoute: typeof ConnectRoute
   ConnectAgentRoute: typeof ConnectAgentRoute
   GuestRoute: typeof GuestRoute
+  InboxRoute: typeof InboxRoute
   ListRoute: typeof ListRoute
   PairRoute: typeof PairRoute
   WelcomeRoute: typeof WelcomeRoute
@@ -741,6 +754,13 @@ declare module '@tanstack/react-router' {
       path: '/list'
       fullPath: '/list'
       preLoaderRoute: typeof ListRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/inbox': {
+      id: '/inbox'
+      path: '/inbox'
+      fullPath: '/inbox'
+      preLoaderRoute: typeof InboxRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/guest': {
@@ -1241,6 +1261,7 @@ const rootRouteChildren: RootRouteChildren = {
   ConnectRoute: ConnectRoute,
   ConnectAgentRoute: ConnectAgentRoute,
   GuestRoute: GuestRoute,
+  InboxRoute: InboxRoute,
   ListRoute: ListRoute,
   PairRoute: PairRoute,
   WelcomeRoute: WelcomeRoute,

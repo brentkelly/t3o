@@ -1,0 +1,115 @@
+import {
+  BOARD_SEED_STAGES,
+  BoardCardId,
+  BoardStageId,
+  EMPTY_BOARD_WORKERS_STATE,
+  ProjectId,
+  ThreadId,
+  boardCardInboxItem,
+  makeBoardCardShell,
+  type BoardCardShell,
+} from "@t3tools/contracts";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+
+import { boardCardNotificationReason } from "../boardCardNotifications.logic";
+import { createBoardInboxDeriver, type BoardInboxSources } from "./boardInboxModel";
+
+const T0 = Date.parse("2026-11-11T00:00:00.000Z");
+const iso = (ms: number) => new Date(ms).toISOString();
+
+function shell(stage: string, overrides?: Partial<BoardCardShell>): BoardCardShell {
+  return {
+    ...makeBoardCardShell({
+      cardId: BoardCardId.make(`card-${stage}`),
+      key: "T3-1",
+      projectId: ProjectId.make("project-1"),
+      labelIds: [],
+      stage: BoardStageId.make(stage),
+      orderKey: "m",
+      title: "A card",
+      blocked: false,
+      dependencyCount: 0,
+      hasBrief: false,
+      activeThreadId: ThreadId.make("thread-1"),
+    }),
+    ...overrides,
+  };
+}
+
+const sources = (cards: ReadonlyArray<BoardCardShell>): BoardInboxSources => ({
+  observations: cards.map((card) => ({
+    card,
+    autoMergeArmed: false,
+    isGroup: false,
+    projectHidden: false,
+    threadIdleSince: null,
+  })),
+  stages: BOARD_SEED_STAGES,
+  inbox: null,
+  environments: [],
+});
+
+describe("createBoardInboxDeriver", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("hands back the same arrays for the same shells, without reading the clock", () => {
+    const now = vi.spyOn(Date, "now");
+    const derive = createBoardInboxDeriver();
+    const waiting = shell("building", { awaitingInput: true, stepAwaiting: "input" });
+    const running = shell("review", { stepRunning: true, threadState: "running" });
+    const first = derive(sources([waiting, running]));
+    const second = derive(sources([waiting, running]));
+    expect(first.ranked).toHaveLength(1);
+    expect(first.working).toEqual([running]);
+    expect(second).toBe(first);
+    expect(now).not.toHaveBeenCalled();
+
+    const answered = { ...waiting, awaitingInput: false, stepAwaiting: null };
+    const third = derive(sources([answered, running]));
+    expect(third.ranked).toHaveLength(0);
+    expect(third.working).toBe(first.working);
+  });
+});
+
+/** The inbox and the card face agree on which cards wait on a human (a blocked card is
+    Working, not an inbox item: it waits on another card). One gate is the inbox's alone: a
+    finished plan awaiting sign-off, which the face shows as the plan review, not a wait. */
+describe("inbox agrees with the card face", () => {
+  const quiet = iso(T0 - 10 * 60_000);
+  const INBOX_ONLY = new Set(["plan awaiting sign-off"]);
+  const cases: ReadonlyArray<readonly [string, BoardCardShell]> = [
+    ["input", shell("building", { awaitingInput: true, stepAwaiting: "input" })],
+    ["permission", shell("building", { awaitingInput: true, stepAwaiting: "permission" })],
+    ["plan awaiting sign-off", shell("planning", { held: true })],
+    ["stalled, gave up", shell("building", { stalled: true })],
+    ["ci stopped", shell("ci", { ci: { phase: "stopped" } as BoardCardShell["ci"] })],
+    ["ready for merge", shell("merge", { hasPr: true, held: true })],
+    ["no pull request at merge", shell("merge", { hasPr: false, held: true })],
+    ["running", shell("building", { stepRunning: true, threadState: "running" })],
+    ["queued", shell("building", { queued: true })],
+    ["idle in backlog", shell("backlog", { activeThreadId: null })],
+  ];
+  it.each(cases)("%s", (name, card) => {
+    const face = boardCardNotificationReason({
+      card,
+      stages: BOARD_SEED_STAGES,
+      mergeStageId: "merge",
+      autoMergeArmed: false,
+      isGroup: false,
+      projectHidden: false,
+      workers: EMPTY_BOARD_WORKERS_STATE,
+      threadIdleSince: quiet,
+      now: T0,
+    });
+    const item = boardCardInboxItem(card, {
+      stages: BOARD_SEED_STAGES,
+      autoMergeArmed: false,
+      isGroup: false,
+      threadIdleSince: quiet,
+      epoch: null,
+      acknowledged: new Set(),
+    });
+    const faceWaits = INBOX_ONLY.has(name) || (face !== null && face.category !== "blocked");
+    expect(item !== null).toBe(faceWaits);
+  });
+});

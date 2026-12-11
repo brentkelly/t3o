@@ -21,12 +21,16 @@ type UndoOptions = {
   failureTitle: string;
   claim: ReturnType<typeof ThreadUndo.begin>;
   commit?: () => void;
+  // T3o: the inbox's own wording and an 8s expiry; its notices group by summary (T3O-158).
+  inbox?: { summary: string; undone: string; expiresMs: number };
 };
 
 type UndoNotice = {
   action: UndoOptions["action"];
   count: number;
   undo: () => Promise<void>;
+  // T3o: set for an inbox notice, which shows this instead of the thread summary (T3O-158).
+  summary?: string;
 };
 
 export const useThreadUndoNotice = create<{ notice: UndoNotice | null }>(() => ({ notice: null }));
@@ -117,7 +121,9 @@ const UNDONE = {
     )}`,
 } satisfies Record<UndoOptions["action"], (values: { count: number }) => string | Msg>;
 
-function threadUndoNoticeSummary(notice: Pick<UndoNotice, "action" | "count">): string {
+function threadUndoNoticeSummary(notice: Pick<UndoNotice, "action" | "count" | "summary">): string {
+  // T3o: an inbox notice carries its own summary (T3O-158).
+  if (notice.summary !== undefined) return notice.summary;
   return m(SUMMARY[notice.action]({ count: notice.count }));
 }
 
@@ -168,11 +174,14 @@ function refreshNotice() {
   for (let index = liveUndos.length - 1; index >= 0; index--) {
     const entry = liveUndos[index]!;
     if (entry.action !== latest.action) break;
+    // T3o: inbox notices group only with the same summary (T3O-158).
+    if (entry.inbox?.summary !== latest.inbox?.summary) break;
     group.push(entry);
   }
   setNotice({
     action: latest.action,
     count: group.length,
+    ...(latest.inbox === undefined ? {} : { summary: latest.inbox.summary }),
     undo: async () => {
       const current = group.filter((entry) => liveUndos.includes(entry) && entry.claim.isCurrent());
       liveUndos = liveUndos.filter((entry) => !group.includes(entry));
@@ -204,7 +213,8 @@ function refreshNotice() {
       );
       // Failures already raise a toast, so only what was actually restored is spoken.
       if (undone > 0) {
-        announce(m(UNDONE[latest.action]({ count: undone })));
+        // T3o: an inbox notice says what it undid in its own words (T3O-158).
+        announce(latest.inbox?.undone ?? m(UNDONE[latest.action]({ count: undone })));
       }
     },
   });
@@ -244,5 +254,6 @@ export function showThreadUndoNotice(options: UndoOptions) {
       commit?.();
     }
     refreshNotice();
-  }, 5_000);
+    // T3o: each notice sets its own expiry; the inbox's is longer (T3O-158).
+  }, options.inbox?.expiresMs ?? 5_000);
 }

@@ -5,7 +5,7 @@
  * so the palette lists them without subscribing to the board itself.
  */
 import { useRouter, useRouterState } from "@tanstack/react-router";
-import { Columns3Icon, LayersIcon, ListTreeIcon, MessageSquareIcon } from "lucide-react";
+import { Columns3Icon, InboxIcon, LayersIcon, ListTreeIcon, MessageSquareIcon } from "lucide-react";
 
 import { ITEM_ICON_CLASS, type CommandPaletteActionItem } from "../components/CommandPalette.logic";
 import { navigateToMode } from "./BoardModeTabs";
@@ -55,6 +55,13 @@ const MODE_ITEMS: ReadonlyArray<{
     Icon: ListTreeIcon,
   },
   {
+    mode: "inbox",
+    title: "Go to Inbox",
+    description: "Everything waiting on you, card gates and threads, most urgent first",
+    searchTerms: ["inbox", "triage", "waiting", "questions", "approvals", "mode"],
+    Icon: InboxIcon,
+  },
+  {
     mode: "threads",
     title: "Go to Threads",
     description: "Threads and chats",
@@ -63,7 +70,7 @@ const MODE_ITEMS: ReadonlyArray<{
   },
 ];
 
-/** "Go to Board / List / Threads", leaving out the mode you are in. Off the
+/** "Go to Board / List / Inbox / Threads", leaving out the mode you are in. Off the
     workspace (settings, pairing) only the board-owned modes are offered. */
 function useBoardModePaletteItems(): ReadonlyArray<CommandPaletteActionItem> {
   const router = useRouter();

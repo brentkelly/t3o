@@ -951,6 +951,13 @@ export function createBoardEnvironmentAtoms<R, ER>(
     ).pipe(Atom.withLabel(`environment-board-workers:${environmentId}`)),
   );
 
+  // T3o: the operator inbox's snoozes, acknowledgements and epoch (T3O-158).
+  const inboxAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => get(options.boardSnapshotValueAtom(environmentId))?.inbox ?? null).pipe(
+      Atom.withLabel(`environment-board-inbox:${environmentId}`),
+    ),
+  );
+
   /** What re-reads a card's worker thread titles: its worker threads changing, or one of their
       workers going online or offline. Titles are fixed at spawn, so nothing else does. A re-read
       on going offline loses nothing: the board answers with the titles it already read. */
@@ -1115,6 +1122,7 @@ export function createBoardEnvironmentAtoms<R, ER>(
     stageListAtom,
     projectStageConfigsAtom,
     workersAtom,
+    inboxAtom,
     workerThreadTitlesAtom,
     /** Raw subscription state (loading/failure visible), keyed like
         `cardDetailValueAtom`. */

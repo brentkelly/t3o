@@ -1,0 +1,366 @@
+/**
+ * T3o: the decision pane for one inbox item. The question, its options and the recommendation load
+ * only here, for the selected item, through the thread's detail subscription. Reading the pane
+ * never marks the thread visited: only opening the thread or Acknowledge clears an Info item.
+ */
+import { derivePendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
+import {
+  boardInboxRecommendedOption,
+  type BoardInboxCardItem,
+  type BoardInboxItem,
+  type EnvironmentId,
+  type ProjectIconColor,
+  type ProjectId,
+  type ThreadId,
+} from "@t3tools/contracts";
+import * as Option from "effect/Option";
+import { ArrowUpRightIcon, BotIcon } from "lucide-react";
+import { useState, type ReactNode } from "react";
+
+import { cn } from "../../lib/utils";
+import { useThreadShell } from "../../state/entities";
+import { BoardHint } from "../BoardHint";
+import { useEnvironmentThread } from "../../state/threads";
+import { BoardInboxSnoozePopover } from "./BoardInboxSnoozePopover";
+import { BoardInboxTag, BoardInboxTypeLabel, boardInboxThreadRef } from "./BoardInboxRow";
+import { boardInboxPrompt, boardInboxWait } from "./boardInboxPresentation";
+import { boardInboxRetryAction, type useBoardInboxActions } from "./useBoardInboxActions";
+
+type Actions = ReturnType<typeof useBoardInboxActions>;
+
+export interface BoardInboxPaneShortcuts {
+  readonly answer: string | null;
+  readonly snooze: string | null;
+  readonly eliminate: string | null;
+}
+
+function TriageButton({
+  label,
+  effect,
+  shortcut,
+  onClick,
+  tone = "neutral",
+  disabled = false,
+}: {
+  readonly label: string;
+  readonly effect?: string;
+  readonly shortcut?: string | null;
+  readonly onClick: () => void;
+  readonly tone?: "neutral" | "primary" | "danger";
+  readonly disabled?: boolean;
+}) {
+  const hint = [effect, shortcut].filter(Boolean).join(" · ");
+  return (
+    <BoardHint label={hint}>
+      <button
+        aria-description={effect}
+        className={cn(
+          "inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md border px-2.5 font-medium text-board-12-5 disabled:opacity-50 max-sm:min-h-11",
+          tone === "primary"
+            ? "border-primary bg-primary text-primary-foreground hover:bg-primary/90"
+            : tone === "danger"
+              ? "border-destructive/40 text-destructive-foreground hover:bg-destructive/8"
+              : "border-input text-foreground hover:bg-accent",
+        )}
+        disabled={disabled}
+        onClick={onClick}
+        type="button"
+      >
+        {label}
+        {shortcut ? (
+          <kbd className="font-sans text-board-10 opacity-70 max-sm:hidden">{shortcut}</kbd>
+        ) : null}
+      </button>
+    </BoardHint>
+  );
+}
+
+export function BoardInboxItemPane({
+  item,
+  gone,
+  now,
+  stageLabel,
+  boardEnvironmentId,
+  accentNameFor,
+  actions,
+  shortcuts,
+  snoozeOpen,
+  onSnoozeOpenChange,
+  eliminateArmed,
+  onEliminate,
+  onOpen,
+  onAnswered,
+  replyRef,
+}: {
+  readonly item: BoardInboxItem;
+  /** Set when the item left the list while open: someone answered, or its cause cleared. */
+  readonly gone: "answered" | "cleared" | null;
+  readonly now: number;
+  readonly stageLabel: string | null;
+  readonly boardEnvironmentId: EnvironmentId;
+  readonly accentNameFor: (projectId: ProjectId) => ProjectIconColor | null;
+  readonly actions: Actions;
+  readonly shortcuts: BoardInboxPaneShortcuts;
+  readonly snoozeOpen: boolean;
+  readonly onSnoozeOpenChange: (open: boolean) => void;
+  readonly eliminateArmed: boolean;
+  readonly onEliminate: () => void;
+  readonly onOpen: () => void;
+  readonly onAnswered: () => void;
+  readonly replyRef?: (element: HTMLTextAreaElement | null) => void;
+}) {
+  const ref = boardInboxThreadRef(item, boardEnvironmentId);
+  const shell = useThreadShell(ref);
+  const detail = useEnvironmentThread(ref?.environmentId ?? null, ref?.threadId ?? null);
+  const projection = Option.getOrNull(detail.data);
+  const pending = projection === null ? null : derivePendingThreadRequests(projection);
+  const userInput = pending?.userInputs[0] ?? null;
+  const approval = pending?.approvals[0] ?? null;
+  const question = userInput?.questions.length === 1 ? userInput.questions[0]! : null;
+  const recommendation =
+    question === null ? null : boardInboxRecommendedOption(question.options.map((o) => o.label));
+  const [reply, setReply] = useState("");
+  const [sending, setSending] = useState(false);
+  const wait = boardInboxWait(item, now);
+
+  const run = (work: () => Promise<unknown>) => {
+    setSending(true);
+    void work().finally(() => {
+      setSending(false);
+      onAnswered();
+    });
+  };
+  const answerWith = (label: string) => {
+    if (ref === null || userInput === null || question === null) return;
+    run(() =>
+      actions.answerQuestion(ref.environmentId, ref.threadId, userInput.requestId, {
+        [question.id]: label,
+      }),
+    );
+  };
+  const sendReply = () => {
+    const text = reply.trim();
+    if (text === "" || ref === null) return;
+    if (userInput !== null && question !== null) {
+      run(() =>
+        actions.answerQuestion(ref.environmentId, ref.threadId, userInput.requestId, {
+          [question.id]: text,
+        }),
+      );
+    } else if (shell !== null) {
+      run(() => actions.sendInstruction(ref.environmentId, ref.threadId as ThreadId, text, shell));
+    }
+    setReply("");
+  };
+
+  const heading = question?.question ?? approval?.detail ?? boardInboxPrompt(item);
+  const card: BoardInboxCardItem | null = item.kind === "card" ? item : null;
+  const retry = card === null ? null : boardInboxRetryAction(card);
+  const canReply =
+    ref !== null &&
+    (question !== null ||
+      (shell !== null &&
+        (item.type === "failed" || item.type === "question" || item.type === "stalled")));
+
+  let primary: ReactNode = null;
+  if (recommendation !== null && question !== null) {
+    primary = (
+      <div className="rounded-lg border border-attention/30 bg-attention/6 p-3">
+        <div className="flex items-center gap-1.5 font-semibold text-attention-foreground text-board-10-5 uppercase tracking-wide">
+          <BotIcon aria-hidden className="size-3" />
+          Agent recommends
+        </div>
+        <div className="mt-1 text-board-13 text-foreground">{recommendation.label}</div>
+        {question.options[recommendation.index]?.description ? (
+          <div className="mt-0.5 text-board-12 text-muted-foreground">
+            {question.options[recommendation.index]!.description}
+          </div>
+        ) : null}
+        <div className="mt-2">
+          <TriageButton
+            disabled={sending}
+            label={`Choose: ${recommendation.label}`}
+            onClick={() => answerWith(question.options[recommendation.index]!.label)}
+            shortcut={shortcuts.answer}
+            tone="primary"
+          />
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <section aria-label="Inbox item" className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+      <div className="flex flex-col gap-3 p-4 max-sm:pb-28">
+        {gone !== null ? (
+          <div
+            className="rounded-md border border-border bg-muted px-3 py-2 text-board-12-5 text-muted-foreground"
+            role="status"
+          >
+            {gone === "answered" ? "Answered elsewhere." : "No longer waiting."} The next item is
+            one keypress away.
+          </div>
+        ) : null}
+        <div className="flex flex-wrap items-center gap-2">
+          <BoardInboxTypeLabel item={item} />
+          <BoardInboxTag accentNameFor={accentNameFor} item={item} />
+          {wait === null ? null : (
+            <span className="text-board-11 text-muted-foreground">Waiting {wait}</span>
+          )}
+        </div>
+        <button
+          className="inline-flex w-fit items-center gap-1 text-board-12 text-muted-foreground hover:text-foreground hover:underline"
+          onClick={onOpen}
+          type="button"
+        >
+          {item.title}
+          {stageLabel === null ? null : <span>· {stageLabel}</span>}
+          <ArrowUpRightIcon aria-hidden className="size-3" />
+        </button>
+        <h2 className="text-board-15 font-semibold text-foreground">{heading}</h2>
+        {primary}
+        {question !== null ? (
+          <div className="flex flex-col gap-1.5">
+            {question.options.map((option, index) =>
+              index === recommendation?.index ? null : (
+                <button
+                  className="flex min-h-9 flex-col items-start rounded-md border border-input px-2.5 py-1.5 text-left hover:bg-accent disabled:opacity-50 max-sm:min-h-11"
+                  disabled={sending || gone !== null}
+                  key={option.label}
+                  onClick={() => answerWith(option.label)}
+                  type="button"
+                >
+                  <span className="text-board-12-5 text-foreground">{option.label}</span>
+                  <span className="text-board-11-5 text-muted-foreground">
+                    {option.description}
+                  </span>
+                </button>
+              ),
+            )}
+          </div>
+        ) : null}
+        {userInput !== null && question === null ? (
+          <p className="text-board-12-5 text-muted-foreground">
+            The agent asked {userInput.questions.length} questions. Open the thread to answer them.
+          </p>
+        ) : null}
+        {approval !== null && ref !== null && gone === null ? (
+          <div className="flex flex-wrap gap-2">
+            <TriageButton
+              disabled={sending || approval.responseCapability !== "live"}
+              label="Approve"
+              onClick={() =>
+                run(() =>
+                  actions.answerApproval(
+                    ref.environmentId,
+                    ref.threadId,
+                    approval.requestId,
+                    "accept",
+                  ),
+                )
+              }
+              shortcut={shortcuts.answer}
+              tone="primary"
+            />
+            <TriageButton
+              disabled={sending || approval.responseCapability !== "live"}
+              label="Decline"
+              onClick={() =>
+                run(() =>
+                  actions.answerApproval(
+                    ref.environmentId,
+                    ref.threadId,
+                    approval.requestId,
+                    "decline",
+                  ),
+                )
+              }
+            />
+          </div>
+        ) : null}
+        {canReply && gone === null ? (
+          <div className="flex flex-col gap-1.5">
+            <label
+              className="text-board-11 font-medium text-muted-foreground"
+              htmlFor="inbox-reply"
+            >
+              {question !== null ? "Or answer in your own words" : "Send the agent an instruction"}
+            </label>
+            <textarea
+              className="min-h-16 w-full rounded-md border border-input bg-background px-2.5 py-2 text-board-13 text-foreground outline-none focus-visible:border-ring"
+              id="inbox-reply"
+              onChange={(event) => setReply(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                  event.preventDefault();
+                  sendReply();
+                }
+              }}
+              ref={replyRef}
+              value={reply}
+            />
+            <div>
+              <TriageButton
+                disabled={sending || reply.trim() === ""}
+                label={question !== null ? "Send answer" : "Send instruction"}
+                onClick={sendReply}
+              />
+            </div>
+          </div>
+        ) : null}
+      </div>
+      <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-border bg-background p-3 max-sm:fixed max-sm:inset-x-0 max-sm:bottom-0 max-sm:z-10 max-sm:pb-safe">
+        {card !== null && card.type === "sign-off" && card.reason === "ready" ? (
+          <TriageButton
+            effect="Merges the card's pull request"
+            label="Merge"
+            onClick={() => run(() => actions.merge(card))}
+            shortcut={recommendation === null && approval === null ? shortcuts.answer : null}
+            tone="primary"
+          />
+        ) : null}
+        {retry !== null && card !== null ? (
+          <TriageButton
+            effect={retry === "retry-ci" ? "Runs CI again" : "Continues the stalled step"}
+            label="Retry"
+            onClick={() => run(() => actions.retry(card))}
+          />
+        ) : null}
+        {item.type === "info" ? (
+          <TriageButton
+            effect={
+              item.kind === "card"
+                ? "Clears it from the inbox; the card is unchanged"
+                : "Settles the thread"
+            }
+            label="Acknowledge"
+            onClick={() => run(() => actions.acknowledge([item]))}
+            shortcut={shortcuts.answer}
+          />
+        ) : null}
+        {gone === null ? (
+          <BoardInboxSnoozePopover
+            onOpenChange={onSnoozeOpenChange}
+            onSnooze={(until) => run(() => actions.snooze(item, until))}
+            open={snoozeOpen}
+            shortcut={shortcuts.snooze}
+          />
+        ) : null}
+        {item.kind === "thread" && gone === null ? (
+          <TriageButton
+            effect="Archives the thread; it is never deleted"
+            label={eliminateArmed ? "Press again to archive" : "Archive"}
+            onClick={onEliminate}
+            shortcut={shortcuts.eliminate}
+            tone="danger"
+          />
+        ) : null}
+        <TriageButton
+          label={item.kind === "card" ? "Open card" : "Open thread"}
+          onClick={onOpen}
+          shortcut="Enter"
+        />
+      </div>
+    </section>
+  );
+}

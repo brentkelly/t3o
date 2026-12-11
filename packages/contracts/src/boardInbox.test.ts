@@ -8,7 +8,9 @@ import {
   BoardCardId,
   ProjectId,
   ThreadId,
+  withBoardStepParkStamp,
   type BoardCardShell,
+  type BoardCardStepState,
 } from "./index.ts";
 import {
   boardCardInboxItem,
@@ -468,5 +470,29 @@ describe("boardInboxClockPass", () => {
     const result = boardInboxClockPass([item as BoardInboxItem], { now, cardSnoozes: [] });
     expect(result.needsYou).toEqual([]);
     expect(result.snoozed[0]?.count).toBeNull();
+  });
+});
+
+describe("withBoardStepParkStamp", () => {
+  const step = (status: BoardCardStepState["status"], parkedAt?: string) =>
+    ({ status, ...(parkedAt === undefined ? {} : { parkedAt }) }) as BoardCardStepState;
+
+  it("stamps the first park and keeps it across a re-park and a settle", () => {
+    const parked = withBoardStepParkStamp(step("running"), step("awaiting-input"), EARLIER);
+    expect(parked.parkedAt).toBe(EARLIER);
+    const reparked = withBoardStepParkStamp(parked, step("stalled"), EPOCH);
+    expect(reparked.parkedAt).toBe(EARLIER);
+    const settled = withBoardStepParkStamp(reparked, step("succeeded"), LATER);
+    expect(settled.parkedAt).toBe(EARLIER);
+  });
+
+  it("drops the stamp when the step is back at work, and restamps the next park", () => {
+    const resumed = withBoardStepParkStamp(
+      step("paused", EARLIER),
+      step("running", EARLIER),
+      EPOCH,
+    );
+    expect(resumed.parkedAt).toBeUndefined();
+    expect(withBoardStepParkStamp(resumed, step("paused"), LATER).parkedAt).toBe(LATER);
   });
 });

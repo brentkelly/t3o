@@ -139,12 +139,22 @@ const encodeCard = Schema.encodeSync(BoardCard);
 const utf8Bytes = (value: unknown): number =>
   new TextEncoder().encode(JSON.stringify(value)).length;
 
+// T3o (T3O-158): each inbox card's share, reserved so parallel builds pass alone and together.
+// A card that needs more than its share raises it with its own measurement.
+const INBOX_SHELL_ALLOWANCE = {
+  a1: 82, // stageEnteredAt (43, every card in a stage) and parkedAt (39), measured
+  a2: 64, // suspension
+  b: 64, // the park union keys
+  c: 78, // stallSince and focusedAt
+};
+
 /**
  * A hard ceiling, measured with every optional field populated. Past it, a change added bytes
  * to every card on every reconnect; raise it only for key-optional fields that cost an
  * ordinary card zero (the linear-growth test measures those).
  */
-const BOARD_CARD_SHELL_BYTE_BUDGET = 1504;
+const BOARD_CARD_SHELL_BYTE_BUDGET =
+  1504 + Object.values(INBOX_SHELL_ALLOWANCE).reduce((sum, bytes) => sum + bytes, 0);
 
 /** Five UUID-length label ids: a card at exactly `BOARD_CARD_LABELS_MAX`,
     the worst case the shell must lay out for. */
@@ -212,6 +222,9 @@ const fullyPopulatedShell = {
   issuesRejected: 90,
   issuesOpen: 12,
   issuesDisputed: 34,
+  // T3o (T3O-158): the inbox's wait anchors, populated like every other optional.
+  stageEnteredAt: "2026-01-01T00:00:00.000Z",
+  parkedAt: "2026-01-01T00:00:00.000Z",
 } satisfies BoardCardShell;
 
 const typicalCard = (index: number): BoardCard => ({

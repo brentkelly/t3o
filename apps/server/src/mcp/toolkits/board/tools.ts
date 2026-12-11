@@ -967,6 +967,26 @@ const BoardRestartCiTool = Tool.make("board_restart_ci", {
   dependencies,
 }).annotate(Tool.Title, "Restart a board card's CI");
 
+/** T3o (T3O-158): an agent snoozes, brings back or acknowledges an operator inbox item. */
+const BoardInboxActTool = Tool.make("board_inbox_act", {
+  description:
+    "Triage one item in the operator's inbox, the list of everything on the board waiting on a person. Call it only when a person asks you to snooze, bring back or acknowledge an inbox item. itemKey is the item's key: card:<cardId>:<type>:<stageId>, where type is question, approval, plan, sign-off, failed, stalled or info and stageId is the card's current stage; a card key such as T3O-12 works in place of cardId. snooze hides the item until `until` (an ISO date-time in the future); the agent waiting on it stays blocked, and the item comes back on its own then. unsnooze brings a snoozed item back now. acknowledge clears an info item (a card that reached Done) from the inbox; the card itself is unchanged. Refused when the card has moved to another stage since, which is the item already gone. This never answers the item: answer a question or approval in its thread, and use the card tools for moves.",
+  parameters: Schema.Struct({
+    itemKey: TrimmedNonEmptyString,
+    action: Schema.Literals(["snooze", "unsnooze", "acknowledge"]),
+    /** ISO date-time; required for snooze. */
+    until: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Struct({
+    itemKey: TrimmedNonEmptyString,
+    key: TrimmedNonEmptyString,
+    action: Schema.Literals(["snooze", "unsnooze", "acknowledge"]),
+    until: Schema.optional(Schema.String),
+  }),
+  failure: BoardToolFailure,
+  dependencies,
+}).annotate(Tool.Title, "Triage an operator inbox item");
+
 /**
  * Every board tool acts for the calling thread's card, so an MCP client that is not a thread (an app
  * connected over OAuth) is not shown them; handlers still refuse such a caller. Upstream's own
@@ -1004,4 +1024,5 @@ export const BoardToolkit = Toolkit.make(
   BoardRecordDecisionsTool.annotate(McpSchema.EnabledWhen, shownToThreads),
   BoardSetAutomationTool.annotate(McpSchema.EnabledWhen, shownToThreads),
   BoardRestartCiTool.annotate(McpSchema.EnabledWhen, shownToThreads),
+  BoardInboxActTool.annotate(McpSchema.EnabledWhen, shownToThreads),
 );
