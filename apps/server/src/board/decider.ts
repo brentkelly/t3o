@@ -4159,7 +4159,8 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
         if (park.until === null || Date.parse(park.until) > Date.parse(command.createdAt)) {
           return yield* invariant(command, `Card '${card.key}' is not due back yet.`);
         }
-        next = { ...park, kind: "later", until: null };
+        // The return restarts the park, so Later's review clock measures from it, not the wait.
+        next = { ...park, kind: "later", at: command.createdAt, until: null };
       } else {
         const until = command.until === undefined ? park.until : command.until;
         if (until !== null && Date.parse(until) <= Date.parse(command.createdAt)) {

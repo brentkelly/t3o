@@ -702,9 +702,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("card suspension"
           command("board.card.set-park", { cardId, returned: true, createdAt });
         expect(yield* refused(paused.model, returned(IN_WINDOW))).toContain("not due back");
         const { model, events } = yield* run(paused.model, returned(LATER_ON));
+        // Its park time restarts at the return, so Later's review clock does not count the wait.
         expect(cardOf(model).suspension).toEqual({
           kind: "later",
-          at: NOW,
+          at: LATER_ON,
           until: null,
           resumeStep: true,
         });
