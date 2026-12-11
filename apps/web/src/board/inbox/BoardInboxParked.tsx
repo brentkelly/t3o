@@ -26,6 +26,7 @@ import {
 import { boardStageLabel } from "../boardStages";
 import { useBoardCardParkActions } from "../useBoardCardParkActions";
 import { BoardInboxCardKeyTag } from "./BoardInboxRow";
+import { boardInboxAge } from "./boardInboxPresentation";
 import type { BoardInboxParkedList } from "./useBoardInbox";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -186,22 +187,29 @@ export function BoardInboxReviewRow({
   );
 }
 
-/** The header chip for an overdue review: amber, because a list left unreviewed is stuck. */
+/** The header chips for overdue reviews, one per list: amber, because a list left unreviewed is
+    stuck. Each names how many cards wait and how long the oldest has. */
 export function BoardInboxOverdueReviewChip({
   overdue,
+  now,
 }: {
   readonly overdue: ReadonlyArray<BoardInboxReviewItem>;
+  readonly now: number;
 }) {
   const navigate = useNavigate();
-  const first = overdue[0];
-  if (first === undefined) return null;
-  return (
-    <button
-      className="inline-flex min-h-8 items-center gap-1 rounded-full bg-warning/15 px-3 font-medium text-board-12 text-warning-foreground hover:bg-warning/25 max-sm:min-h-11"
-      onClick={() => void navigate({ to: "/inbox/review/$list", params: { list: first.list } })}
-      type="button"
-    >
-      {overdue.map((item) => BOARD_PARK_LIST_LABELS[item.list]).join(" and ")} review overdue
-    </button>
-  );
+  return overdue.map((item) => {
+    const oldest = item.oldestAt === null ? Number.NaN : Date.parse(item.oldestAt);
+    return (
+      <button
+        className="inline-flex min-h-8 items-center gap-1 rounded-full bg-warning/15 px-3 font-medium text-board-12 text-warning-foreground hover:bg-warning/25 max-sm:min-h-11"
+        key={item.list}
+        onClick={() => void navigate({ to: "/inbox/review/$list", params: { list: item.list } })}
+        type="button"
+      >
+        {BOARD_PARK_LIST_LABELS[item.list]} review overdue · {item.count}{" "}
+        {item.count === 1 ? "card" : "cards"}
+        {Number.isFinite(oldest) ? `, oldest ${boardInboxAge(oldest, now)}` : null}
+      </button>
+    );
+  });
 }

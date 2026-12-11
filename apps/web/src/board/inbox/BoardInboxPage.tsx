@@ -471,7 +471,7 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
           ))}
         </div>
         <span className="flex-1" />
-        <BoardInboxOverdueReviewChip overdue={view.reviews.overdue} />
+        <BoardInboxOverdueReviewChip now={view.now} overdue={view.reviews.overdue} />
         <BoardProjectFilter
           accentNameFor={accentNameFor}
           isHidden={(projectId) => isBoardProjectHidden(boardSettings, projectId)}

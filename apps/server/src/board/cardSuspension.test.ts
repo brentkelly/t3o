@@ -603,6 +603,25 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("card suspension"
         }),
     );
 
+    it.effect("is refused on a done card, and a parked card takes no scheduled start", () =>
+      Effect.gen(function* () {
+        const done = board({ cards: [makeCard({ id: "card-1", stage: "done" })] });
+        expect(yield* refused(done, park("later"))).toContain("is done");
+        const parked = yield* run(board({}), park("later"));
+        expect(
+          yield* refused(
+            parked.model,
+            command("board.card.update", { cardId, scheduledStartAt: LATER_ON }),
+          ),
+        ).toContain("is parked");
+        const cleared = yield* run(
+          parked.model,
+          command("board.card.update", { cardId, scheduledStartAt: null }),
+        );
+        assert.strictEqual(cardOf(cleared.model).scheduledStartAt, null);
+      }),
+    );
+
     it.effect("promote requeues the step the park paused, on the same thread", () =>
       Effect.gen(function* () {
         const parked = yield* run(board({ step: step("running") }), park("later"));

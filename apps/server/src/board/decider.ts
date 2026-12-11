@@ -3152,6 +3152,17 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
           `'${card.key}' is a group and has no priority; set it on its cards.`,
         );
       }
+      // T3o: a scheduled start and a park never coexist (T3O-160).
+      if (
+        command.scheduledStartAt !== undefined &&
+        command.scheduledStartAt !== null &&
+        boardCardPark(card) !== null
+      ) {
+        return yield* invariant(
+          command,
+          `'${card.key}' is parked; park it until a date, or promote it first.`,
+        );
+      }
       // T3o: a parent's plan edit forwarded to this brief-only child must still land on
       // its brief (T3O-156); a child that got planned meanwhile takes the plan path.
       if (command.forwardedFromCardId !== undefined) {
@@ -4066,6 +4077,9 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
           command,
           `Card '${card.key}' has live child cards, whose progress moves it; park the children instead.`,
         );
+      }
+      if (card.stage === boardStageWithRole(board, "done")?.stageId) {
+        return yield* invariant(command, `Card '${card.key}' is done; there is nothing to park.`);
       }
       if (
         command.until !== undefined &&

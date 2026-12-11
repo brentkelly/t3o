@@ -845,6 +845,7 @@ function DraggableBoardCardView({
       onContextMenu={(event) =>
         openParkMenu(event, card, {
           parent: group !== null || (card.planTotal !== undefined && card.planTotal > 0),
+          done: atDoneStage === true,
         })
       }
       onKeyDown={(event) => {

@@ -1092,6 +1092,7 @@ const BoardListRowView = memo(function BoardListRowView(props: BoardListRowViewP
       onContextMenu={(event) =>
         openParkMenu(event, card, {
           parent: props.isGroup || (card.planTotal !== undefined && card.planTotal > 0),
+          done,
         })
       }
       onDoubleClick={() => props.onOpen(id)}

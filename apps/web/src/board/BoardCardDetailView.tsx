@@ -2885,6 +2885,7 @@ export function BoardCardDetailPanel(props: BoardCardDetailPanelProps) {
   const parkTarget = { cardId: card.id, key: card.key };
   const parkable =
     !archived &&
+    (!done || park !== null) &&
     card.suspension?.kind !== "eliminating" &&
     group === null &&
     !props.detail.children.some((child) => child.archivedAt === null);

@@ -35,7 +35,7 @@ function boardCardParkMenuItems(
 }
 
 /** Opens the park menu for a card; does nothing for a group or split parent, which parks its
-    children instead, and for a card being eliminated. */
+    children instead, for a done card, and for a card being eliminated. */
 export function useBoardCardParkMenu() {
   const environment = useBoardEnvironment();
   const actions = useBoardCardParkActions(
@@ -44,10 +44,12 @@ export function useBoardCardParkMenu() {
   return (
     event: ReactMouseEvent,
     card: Pick<BoardCardShell, "cardId" | "key" | "suspension" | "park">,
-    options: { readonly parent: boolean },
+    options: { readonly parent: boolean; readonly done: boolean },
   ) => {
     if (options.parent) return;
     const items = boardCardParkMenuItems(card);
+    // A done card has nothing left to park; one parked before that rule can still be promoted.
+    if (options.done && boardCardShellPark(card) === null) return;
     const api = readLocalApi();
     if (items.length === 0 || !api) return;
     event.preventDefault();
