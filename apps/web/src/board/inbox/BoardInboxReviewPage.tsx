@@ -6,6 +6,7 @@
  */
 import { useAtomValue } from "@effect/atom-react";
 import {
+  BOARD_ELIMINATE_UNDO_MS,
   type BoardCardId,
   type BoardCardShell,
   type BoardParkList,
@@ -83,6 +84,8 @@ function boardReviewKeyAction(
 interface Decided {
   readonly decision: BoardReviewDecision;
   readonly card: BoardCardShell;
+  /** Epoch millis of the decision: an elimination's Undo lasts only the server's window. */
+  readonly at: number;
 }
 
 function isTypingTarget(target: EventTarget | null): boolean {
@@ -138,6 +141,8 @@ function ReviewSurface({
   const [selected, setSelected] = useState<ReadonlySet<BoardCardId>>(() => new Set());
   const [untilFor, setUntilFor] = useState<BoardCardId | null>(null);
   const [bulkEliminateArmed, setBulkEliminateArmed] = useState(false);
+  // Eliminate arms on the first press and runs on the second, as in the inbox.
+  const [eliminateArmedFor, setEliminateArmedFor] = useState<BoardCardId | null>(null);
 
   const parked = view.parked[list];
   // A decided card has usually left the list; it stays on screen, where it was, with its result.
@@ -154,7 +159,9 @@ function ReviewSurface({
   const focused = rows.find((card) => card.cardId === focusedId) ?? rows[0] ?? null;
 
   const decide = (card: BoardCardShell, decision: BoardReviewDecision) =>
-    setDecided((previous) => new Map(previous).set(card.cardId, { decision, card }));
+    setDecided((previous) =>
+      new Map(previous).set(card.cardId, { decision, card, at: Date.now() }),
+    );
   const forget = (cardId: BoardCardId) =>
     setDecided((previous) => {
       const next = new Map(previous);
@@ -162,12 +169,16 @@ function ReviewSurface({
       return next;
     });
 
-  const eliminate = async (card: BoardCardShell): Promise<boolean> => {
+  const eliminate = async (
+    card: BoardCardShell,
+    options?: { readonly quiet?: boolean },
+  ): Promise<boolean> => {
     const result = await eliminateCommand({
       environmentId,
       input: { cardId: card.cardId, confirmCardKey: card.key },
     });
     if (result._tag !== "Success") {
+      if (options?.quiet === true) return false;
       boardToast({
         title: `${card.key} was not eliminated`,
         description: describeBoardCommandFailure(result),
@@ -184,6 +195,11 @@ function ReviewSurface({
     action: "promote" | "keep" | "move" | "eliminate",
   ): Promise<void> => {
     if (decided.has(card.cardId)) return;
+    if (action === "eliminate" && eliminateArmedFor !== card.cardId) {
+      setEliminateArmedFor(card.cardId);
+      return;
+    }
+    setEliminateArmedFor(null);
     if (action === "keep") decide(card, "kept");
     else if (action === "promote") {
       if (await parkActions.promote(card)) decide(card, "promoted");
@@ -211,10 +227,30 @@ function ReviewSurface({
             ? await parkActions.setPark(card, { list })
             : entry.decision === "dated"
               ? await parkActions.setPark(card, { until: null })
-              : (await uneliminateCommand({ environmentId, input: { cardId: card.cardId } }))
-                  ._tag === "Success";
+              : await restore(card);
     if (ok) forget(card.cardId);
   };
+
+  const restore = async (card: BoardCardShell): Promise<boolean> => {
+    const result = await uneliminateCommand({ environmentId, input: { cardId: card.cardId } });
+    if (result._tag === "Success") return true;
+    // Past the window the card is archived for good: say so rather than leave a dead Undo.
+    setDecided((previous) => {
+      const entry = previous.get(card.cardId);
+      return entry === undefined
+        ? previous
+        : new Map(previous).set(card.cardId, { ...entry, at: 0 });
+    });
+    boardToast({
+      title: `${card.key} could not be brought back`,
+      description: "The undo window has passed. Restore it from the archive.",
+      tone: "error",
+    });
+    return false;
+  };
+
+  const undoable = (entry: Decided) =>
+    entry.decision !== "eliminated" || view.now < entry.at + BOARD_ELIMINATE_UNDO_MS;
 
   const finish = async () => {
     const result = await reviewDone({ environmentId, input: { list } });
@@ -236,8 +272,17 @@ function ReviewSurface({
       return;
     }
     setBulkEliminateArmed(false);
-    for (const card of selectedOpen) await eliminate(card);
+    const refused: Array<string> = [];
+    for (const card of selectedOpen)
+      if (!(await eliminate(card, { quiet: true }))) refused.push(card.key);
     setSelected(new Set());
+    if (refused.length > 0) {
+      boardToast({
+        title: `${refused.length} not eliminated: ${refused.join(", ")}`,
+        description: "The board refused them; they stay parked.",
+        tone: "error",
+      });
+    }
   };
 
   const onKey = useEffectEvent((event: KeyboardEvent) => {
@@ -324,7 +369,7 @@ function ReviewSurface({
             type="button"
           >
             {bulkEliminateArmed
-              ? `Confirm: eliminate ${selectedOpen.length}`
+              ? `Confirm: eliminate ${selectedOpen.map((card) => card.key).join(", ")}`
               : `Eliminate ${selectedOpen.length}`}
           </button>
           <button
@@ -355,20 +400,26 @@ function ReviewSurface({
                 accentNameFor={accentNameFor}
                 card={card}
                 decided={decided.get(card.cardId)?.decision ?? null}
+                eliminateArmed={eliminateArmedFor === card.cardId}
+                undoable={(() => {
+                  const entry = decided.get(card.cardId);
+                  return entry !== undefined && undoable(entry);
+                })()}
                 focused={card.cardId === focused?.cardId}
                 key={card.cardId}
                 list={list}
                 now={view.now}
                 onAct={(action) => void act(card, action)}
                 onFocus={() => setFocusedId(card.cardId)}
-                onSelect={(checked) =>
+                onSelect={(checked) => {
+                  setBulkEliminateArmed(false);
                   setSelected((previous) => {
                     const next = new Set(previous);
                     if (checked) next.add(card.cardId);
                     else next.delete(card.cardId);
                     return next;
-                  })
-                }
+                  });
+                }}
                 onUndo={() => void undo(card)}
                 onUntil={(until) => void parkUntil(card, until)}
                 onUntilOpen={(open) => setUntilFor(open ? card.cardId : null)}
@@ -468,6 +519,8 @@ function ReviewRow({
   now,
   stages,
   decided,
+  eliminateArmed,
+  undoable,
   focused,
   selected,
   untilOpen,
@@ -484,6 +537,8 @@ function ReviewRow({
   readonly now: number;
   readonly stages: BoardInboxView["stages"];
   readonly decided: BoardReviewDecision | null;
+  readonly eliminateArmed: boolean;
+  readonly undoable: boolean;
   readonly focused: boolean;
   readonly selected: boolean;
   readonly untilOpen: boolean;
@@ -535,13 +590,19 @@ function ReviewRow({
             <span className="font-medium text-board-12 text-foreground" data-review-result>
               {boardReviewResultLabel(decided, list)}
             </span>
-            <button
-              className="inline-flex min-h-8 items-center rounded-md px-2 font-medium text-board-12 text-muted-foreground hover:bg-accent hover:text-foreground max-sm:min-h-11"
-              onClick={onUndo}
-              type="button"
-            >
-              Undo
-            </button>
+            {undoable ? (
+              <button
+                className="inline-flex min-h-8 items-center rounded-md px-2 font-medium text-board-12 text-muted-foreground hover:bg-accent hover:text-foreground max-sm:min-h-11"
+                onClick={onUndo}
+                type="button"
+              >
+                Undo
+              </button>
+            ) : decided === "eliminated" ? (
+              <span className="text-board-12 text-muted-foreground">
+                Restore it from the archive
+              </span>
+            ) : null}
           </>
         ) : untilOpen ? (
           <>
@@ -591,7 +652,9 @@ function ReviewRow({
               >
                 {entry.action === "move"
                   ? `Move to ${BOARD_PARK_LIST_LABELS[OTHER_LIST[list]]}`
-                  : entry.label}
+                  : entry.action === "eliminate" && eliminateArmed
+                    ? "Press again to eliminate"
+                    : entry.label}
                 {focused ? (
                   <kbd className="text-board-11 text-muted-foreground max-sm:hidden">
                     Alt+{entry.key}

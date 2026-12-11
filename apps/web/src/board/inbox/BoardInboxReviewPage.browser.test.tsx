@@ -59,12 +59,16 @@ const view = (cards: ReadonlyArray<BoardCardShell>): BoardInboxView => ({
 const state = vi.hoisted(() => ({ view: null as BoardInboxView | null }));
 const commands = vi.hoisted(() => ({
   calls: [] as Array<{ readonly label: string; readonly input: unknown }>,
+  refuse: new Set<string>(),
 }));
 
 vi.mock("./useBoardInbox", () => ({ useBoardInbox: () => state.view }));
 vi.mock(import("../../state/use-atom-command"), () => ({
   useAtomCommand: ((command: { readonly label: string }) => async (value: { input: unknown }) => {
     commands.calls.push({ label: command.label, input: value.input });
+    if ([...commands.refuse].some((suffix) => command.label.endsWith(`:${suffix}`))) {
+      return { _tag: "Failure", cause: { _tag: "Fail", error: new Error("refused") } };
+    }
     return { _tag: "Success", value: undefined };
   }) as never,
 }));
@@ -105,6 +109,35 @@ describe("BoardInboxReviewPage", () => {
     await expect.element(screen.getByText("Promoted")).not.toBeInTheDocument();
   });
 
+  it("eliminates a row only on a second Alt+E, and says when its Undo is refused", async () => {
+    commands.calls.length = 0;
+    commands.refuse = new Set(["uneliminate-card"]);
+    state.view = view([older, newer]);
+    await using screen = await render(<BoardInboxReviewPage list="later" />, {
+      router: "/inbox/review/later",
+    });
+    await expect.element(screen.getByText("Rework the importer")).toBeVisible();
+    const altE = () =>
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "´", code: "KeyE", altKey: true, bubbles: true }),
+      );
+
+    altE();
+    await expect
+      .element(screen.getByRole("button", { name: /Press again to eliminate/ }))
+      .toBeVisible();
+    expect(labelled("eliminate-card")).toEqual([]);
+    altE();
+    await expect.element(screen.getByText("Eliminated")).toBeVisible();
+    expect(labelled("eliminate-card")).toEqual([{ cardId: "card-1", confirmCardKey: "T3-1" }]);
+
+    await screen.getByRole("button", { name: "Undo" }).click();
+    await expect.element(screen.getByText("Restore it from the archive")).toBeVisible();
+    expect(labelled("uneliminate-card")).toEqual([{ cardId: "card-1" }]);
+    await expect.element(screen.getByText("Eliminated")).toBeVisible();
+    commands.refuse = new Set();
+  });
+
   it("eliminates the selected rows after one confirmation, then marks the review done", async () => {
     commands.calls.length = 0;
     state.view = view([older, newer, third]);
@@ -116,7 +149,7 @@ describe("BoardInboxReviewPage", () => {
     await screen.getByRole("checkbox", { name: "Select T3-3" }).click();
     await screen.getByRole("button", { name: "Eliminate 2" }).click();
     expect(labelled("eliminate-card")).toEqual([]);
-    await screen.getByRole("button", { name: "Confirm: eliminate 2" }).click();
+    await screen.getByRole("button", { name: "Confirm: eliminate T3-1, T3-3" }).click();
     await vi.waitFor(() =>
       expect(labelled("eliminate-card")).toEqual([
         { cardId: "card-1", confirmCardKey: "T3-1" },
