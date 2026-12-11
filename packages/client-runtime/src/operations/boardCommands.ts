@@ -61,6 +61,12 @@ export type UnarchiveBoardCardInput = CommandInput<"board.card.unarchive">;
 // T3o: Eliminate and its Undo (T3O-159).
 export type EliminateBoardCardInput = CommandInput<"board.card.eliminate">;
 export type UneliminateBoardCardInput = CommandInput<"board.card.uneliminate">;
+// T3o: park, promote, re-park, and the parked lists' reviews (T3O-160).
+export type ParkBoardCardInput = CommandInput<"board.card.park">;
+export type PromoteBoardCardInput = CommandInput<"board.card.promote">;
+export type SetBoardCardParkInput = CommandInput<"board.card.set-park">;
+export type BoardInboxReviewDoneInput = CommandInput<"board.inbox.review-done">;
+export type SnoozeBoardInboxReviewInput = CommandInput<"board.inbox.snooze-review">;
 export type DeleteBoardCardInput = CommandInput<"board.card.delete">;
 export type CreateBoardLabelInput = CommandInput<"board.label.create">;
 export type UpdateBoardLabelInput = CommandInput<"board.label.update">;
@@ -467,6 +473,69 @@ export const uneliminateBoardCard: (input: UneliminateBoardCardInput) => Command
     createdAt: metadata.createdAt,
   });
 });
+
+/** T3o: park a card in Later or Someday/Maybe (T3O-160). */
+export const parkBoardCard: (input: ParkBoardCardInput) => CommandEffect = Effect.fn(
+  "BoardCommands.parkBoardCard",
+)(function* (input) {
+  const metadata = yield* commandMetadata(input);
+  return yield* dispatch({
+    ...input,
+    type: "board.card.park",
+    commandId: metadata.commandId,
+    createdAt: metadata.createdAt,
+  });
+});
+
+/** T3o: lift a park; its paused step is requeued (T3O-160). */
+export const promoteBoardCard: (input: PromoteBoardCardInput) => CommandEffect = Effect.fn(
+  "BoardCommands.promoteBoardCard",
+)(function* (input) {
+  const metadata = yield* commandMetadata(input);
+  return yield* dispatch({
+    ...input,
+    type: "board.card.promote",
+    commandId: metadata.commandId,
+    createdAt: metadata.createdAt,
+  });
+});
+
+/** T3o: move a parked card between lists or change its date (T3O-160). */
+export const setBoardCardPark: (input: SetBoardCardParkInput) => CommandEffect = Effect.fn(
+  "BoardCommands.setBoardCardPark",
+)(function* (input) {
+  const metadata = yield* commandMetadata(input);
+  return yield* dispatch({
+    ...input,
+    type: "board.card.set-park",
+    commandId: metadata.commandId,
+    createdAt: metadata.createdAt,
+  });
+});
+
+/** T3o: a parked list's review is done (T3O-160). */
+export const markBoardInboxReviewDone: (input: BoardInboxReviewDoneInput) => CommandEffect =
+  Effect.fn("BoardCommands.markBoardInboxReviewDone")(function* (input) {
+    const metadata = yield* commandMetadata(input);
+    return yield* dispatch({
+      ...input,
+      type: "board.inbox.review-done",
+      commandId: metadata.commandId,
+      createdAt: metadata.createdAt,
+    });
+  });
+
+/** T3o: put a review reminder off, for at most a day (T3O-160). */
+export const snoozeBoardInboxReview: (input: SnoozeBoardInboxReviewInput) => CommandEffect =
+  Effect.fn("BoardCommands.snoozeBoardInboxReview")(function* (input) {
+    const metadata = yield* commandMetadata(input);
+    return yield* dispatch({
+      ...input,
+      type: "board.inbox.snooze-review",
+      commandId: metadata.commandId,
+      createdAt: metadata.createdAt,
+    });
+  });
 
 /** Purge a card — irreversible, and the caller is expected to have confirmed
     it with the user first (the server does not, and cannot, ask). */

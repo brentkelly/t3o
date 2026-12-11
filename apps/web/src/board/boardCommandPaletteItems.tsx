@@ -5,10 +5,20 @@
  * so the palette lists them without subscribing to the board itself.
  */
 import { useRouter, useRouterState } from "@tanstack/react-router";
-import { Columns3Icon, InboxIcon, LayersIcon, ListTreeIcon, MessageSquareIcon } from "lucide-react";
+import {
+  ArrowUpFromLineIcon,
+  Columns3Icon,
+  HourglassIcon,
+  InboxIcon,
+  LayersIcon,
+  ListTreeIcon,
+  MessageSquareIcon,
+} from "lucide-react";
 
 import { ITEM_ICON_CLASS, type CommandPaletteActionItem } from "../components/CommandPalette.logic";
 import { navigateToMode } from "./BoardModeTabs";
+import { useBoardCardParkActions } from "./useBoardCardParkActions";
+import { useBoardEnvironment } from "./useBoardEnvironmentId";
 import {
   modeForHref,
   useBoardUiStore,
@@ -92,8 +102,64 @@ function useBoardModePaletteItems(): ReadonlyArray<CommandPaletteActionItem> {
   }));
 }
 
+/** T3o: Park and Promote for the open card (T3O-160). */
+function useBoardParkPaletteItems(): ReadonlyArray<CommandPaletteActionItem> {
+  const card = useBoardUiStore((state) => state.paletteParkCard);
+  const environment = useBoardEnvironment();
+  const actions = useBoardCardParkActions(
+    environment.kind === "ready" ? environment.environmentId : null,
+  );
+  if (card === null) return [];
+  const target = { cardId: card.cardId, key: card.key };
+  const item = (
+    id: string,
+    title: string,
+    description: string,
+    promote: boolean,
+    run: () => Promise<boolean>,
+  ): CommandPaletteActionItem => ({
+    kind: "action",
+    value: `board-park:${id}:${card.cardId}`,
+    searchTerms: ["park", "later", "someday", "maybe", "promote", card.key.toLowerCase()],
+    title,
+    description,
+    icon: promote ? (
+      <ArrowUpFromLineIcon className={ITEM_ICON_CLASS} />
+    ) : (
+      <HourglassIcon className={ITEM_ICON_CLASS} />
+    ),
+    run: async () => {
+      await run();
+    },
+  });
+  if (card.park === null) {
+    return [
+      item("later", `Park ${card.key} in Later`, "Stop it where it stands", false, () =>
+        actions.park(target, "later"),
+      ),
+      item("someday", `Park ${card.key} in Someday/Maybe`, "Stop it where it stands", false, () =>
+        actions.park(target, "someday"),
+      ),
+    ];
+  }
+  const other = card.park === "later" ? "someday" : "later";
+  return [
+    item("promote", `Promote ${card.key}`, "Resume it where it stopped", true, () =>
+      actions.promote(target),
+    ),
+    item(
+      "move",
+      `Move ${card.key} to ${other === "later" ? "Later" : "Someday/Maybe"}`,
+      "Keep it parked in the other list",
+      false,
+      () => actions.setPark(target, { list: other }),
+    ),
+  ];
+}
+
 export function useBoardCommandPaletteItems(): ReadonlyArray<CommandPaletteActionItem> {
   const modeItems = useBoardModePaletteItems();
   const published = boardCommandPaletteItems(useBoardUiStore((state) => state.paletteActions));
-  return [...modeItems, ...published];
+  const parkItems = useBoardParkPaletteItems();
+  return [...modeItems, ...published, ...parkItems];
 }
