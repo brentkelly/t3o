@@ -2,13 +2,16 @@
  * T3o: how the inbox words and times things. Pure, so the page stays dumb and these are tested
  * without rendering.
  */
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type {
+  BoardCardId,
   BoardCardShell,
   BoardCardThreadShell,
   BoardInboxCardItem,
   BoardInboxCardReason,
   BoardInboxItem,
   BoardInboxItemType,
+  EnvironmentId,
   ThreadId,
 } from "@t3tools/contracts";
 
@@ -218,4 +221,23 @@ export function boardInboxRetryAction(
   if (item.reason === "stalled" || item.reason === "stopped") return "continue-step";
   if (item.reason === "held") return "restart-stage";
   return null;
+}
+
+/** A card item's thread lives on the worker its link names, else on the board's own server. */
+export function boardInboxThreadRef(
+  item: BoardInboxItem,
+  boardEnvironmentId: EnvironmentId,
+  cardThreads: ReadonlyMap<
+    BoardCardId,
+    ReadonlyArray<Pick<BoardCardThreadShell, "threadId" | "workerId">>
+  >,
+) {
+  if (item.kind === "thread") {
+    return scopeThreadRef(item.environmentId as EnvironmentId, item.threadId as ThreadId);
+  }
+  if (item.threadId === null) return null;
+  const link = cardThreads
+    .get(item.cardId as BoardCardId)
+    ?.find((entry) => entry.threadId === item.threadId);
+  return scopeThreadRef(link?.workerId ?? boardEnvironmentId, item.threadId as ThreadId);
 }

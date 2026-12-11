@@ -22,7 +22,7 @@ import { useThreadShell } from "../../state/entities";
 import { BoardHint } from "../BoardHint";
 import { useEnvironmentThread } from "../../state/threads";
 import { BoardInboxSnoozePopover } from "./BoardInboxSnoozePopover";
-import { BoardInboxTag, BoardInboxTypeLabel, boardInboxThreadRef } from "./BoardInboxRow";
+import { BoardInboxTag, BoardInboxTypeLabel, useBoardInboxThreadRef } from "./BoardInboxRow";
 import { boardInboxPrompt, boardInboxRetryAction, boardInboxWait } from "./boardInboxPresentation";
 import type { useBoardInboxActions } from "./useBoardInboxActions";
 
@@ -139,7 +139,7 @@ export function BoardInboxItemPane({
   readonly replyRef?: (element: HTMLTextAreaElement | null) => void;
   readonly paneRef?: Ref<BoardInboxPaneHandle>;
 }) {
-  const ref = boardInboxThreadRef(item, boardEnvironmentId);
+  const ref = useBoardInboxThreadRef(item, boardEnvironmentId);
   const shell = useThreadShell(ref);
   const detail = useEnvironmentThread(ref?.environmentId ?? null, ref?.threadId ?? null);
   const projection = Option.getOrNull(detail.data);

@@ -3,34 +3,30 @@
  * the marks, the type, the name and the wait. Line 2: Next on the first row, the preview and
  * the blocked mark. Every type and mark has a word as well as a colour.
  */
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   BOARD_INBOX_BLOCKING_TYPES,
   type BoardInboxItem,
   type EnvironmentId,
   type ProjectIconColor,
   type ProjectId,
-  type ThreadId,
 } from "@t3tools/contracts";
+import { useAtomValue } from "@effect/atom-react";
 import { LockIcon } from "lucide-react";
 
 import { cn } from "../../lib/utils";
+import { boardEnvironment } from "../../state/board";
 import { useQuietThreadShell } from "../../state/entities";
 import { projectAccent } from "../projectAccent";
 import {
   BOARD_INBOX_TYPE_LABELS,
   boardInboxRowPreview,
+  boardInboxThreadRef,
   boardInboxWait,
 } from "./boardInboxPresentation";
 
-/** The environment a card item's thread lives on: the board's own, when it holds it. */
-export function boardInboxThreadRef(item: BoardInboxItem, boardEnvironmentId: EnvironmentId) {
-  if (item.kind === "thread") {
-    return scopeThreadRef(item.environmentId as EnvironmentId, item.threadId as ThreadId);
-  }
-  return item.threadId === null
-    ? null
-    : scopeThreadRef(boardEnvironmentId, item.threadId as ThreadId);
+export function useBoardInboxThreadRef(item: BoardInboxItem, boardEnvironmentId: EnvironmentId) {
+  const cardThreads = useAtomValue(boardEnvironment.cardThreadsByCardAtom(boardEnvironmentId));
+  return boardInboxThreadRef(item, boardEnvironmentId, cardThreads);
 }
 
 export function BoardInboxTag({
@@ -114,7 +110,7 @@ export function BoardInboxRow({
   readonly accentNameFor: (projectId: ProjectId) => ProjectIconColor | null;
   readonly onSelect: () => void;
 }) {
-  const thread = useQuietThreadShell(boardInboxThreadRef(item, boardEnvironmentId));
+  const thread = useQuietThreadShell(useBoardInboxThreadRef(item, boardEnvironmentId));
   const preview = boardInboxRowPreview(
     item,
     thread?.source.latestVisibleMessage?.text.replace(/\s+/g, " ").trim() || null,

@@ -12,6 +12,7 @@ import {
   type BoardInboxItem,
   type EnvironmentId,
   type ProjectId,
+  type ThreadId,
 } from "@t3tools/contracts";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { ChevronLeftIcon, ChevronRightIcon, Undo2Icon } from "lucide-react";
@@ -191,7 +192,11 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
     setEliminateArmed(null);
     setSnoozeOpen(false);
     if (isPhone) {
-      patchSearch(({ item: _item, ...rest }) => (key === null ? rest : { ...rest, item: key }));
+      // Opening from the list pushes; moving between open items replaces, so Back leaves the item.
+      patchSearch(
+        ({ item: _item, ...rest }) => (key === null ? rest : { ...rest, item: key }),
+        key !== null && search.item !== undefined,
+      );
     } else {
       setSelectedKey(key);
     }
@@ -595,12 +600,19 @@ function WorkingList({
   const board = useAtomValue(boardEnvironment.boardAtom(environmentId));
   const boardSettings = useBoardSettings((settings) => settings.board);
   const projectStageConfigs = useAtomValue(boardEnvironment.projectStageConfigsAtom(environmentId));
+  const linkOf = (threadId: ThreadId) =>
+    board?.cardThreads.find((link) => link.threadId === threadId) ?? null;
   const rows = boardInboxWorkingRows({
     cards,
-    threadOf: (threadId) =>
-      shells.find((shell) => shell.environmentId === environmentId && shell.id === threadId) ??
-      null,
-    todoOf: (threadId) => board?.cardThreads.find((link) => link.threadId === threadId) ?? null,
+    threadOf: (threadId) => {
+      const threadEnvironmentId = linkOf(threadId)?.workerId ?? environmentId;
+      return (
+        shells.find(
+          (shell) => shell.environmentId === threadEnvironmentId && shell.id === threadId,
+        ) ?? null
+      );
+    },
+    todoOf: linkOf,
     stageTimeoutMsOf: (card) =>
       resolveBoardStageExecution(
         boardSettings,

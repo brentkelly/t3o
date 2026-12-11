@@ -1,4 +1,9 @@
-import type { BoardCardShell, BoardInboxCardItem } from "@t3tools/contracts";
+import type {
+  BoardCardShell,
+  BoardInboxCardItem,
+  BoardInboxThreadItem,
+  EnvironmentId,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -8,6 +13,7 @@ import {
   boardInboxCustomSnooze,
   boardInboxRetryAction,
   boardInboxSnoozePresets,
+  boardInboxThreadRef,
 } from "./boardInboxPresentation";
 
 const local = (y: number, mo: number, d: number, h: number, mi = 0) =>
@@ -116,5 +122,34 @@ describe("boardInboxRetryAction", () => {
     expect(retry("held")).toBe("restart-stage");
     expect(retry("no-pr")).toBeNull();
     expect(retry("review-stuck")).toBeNull();
+  });
+});
+
+describe("boardInboxThreadRef", () => {
+  const board = "board-env" as EnvironmentId;
+  const worker = "worker-env" as EnvironmentId;
+  const cardItem = { kind: "card", cardId: "card-1", threadId: "thread-1" } as BoardInboxCardItem;
+
+  it("scopes a card's thread to the worker its link names", () => {
+    const links = new Map([["card-1", [{ threadId: "thread-1", workerId: worker }]]]) as never;
+    expect(boardInboxThreadRef(cardItem, board, links)?.environmentId).toBe(worker);
+  });
+
+  it("falls back to the board's own server for a local or unlinked thread", () => {
+    const local = new Map([["card-1", [{ threadId: "thread-1" }]]]) as never;
+    expect(boardInboxThreadRef(cardItem, board, local)?.environmentId).toBe(board);
+    expect(boardInboxThreadRef(cardItem, board, new Map())?.environmentId).toBe(board);
+    expect(
+      boardInboxThreadRef({ ...cardItem, threadId: null } as BoardInboxCardItem, board, new Map()),
+    ).toBeNull();
+  });
+
+  it("keeps a plain thread on its own environment", () => {
+    const item = {
+      kind: "thread",
+      environmentId: worker,
+      threadId: "t",
+    } as unknown as BoardInboxThreadItem;
+    expect(boardInboxThreadRef(item, board, new Map())?.environmentId).toBe(worker);
   });
 });
