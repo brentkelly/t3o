@@ -283,6 +283,56 @@ it.effect("steers a live planning thread and approves the plan it then proposes"
   );
 });
 
+it.effect("a suspended card's Auto-plan steer waits for the lift (T3O-159)", () => {
+  const card = planningCard("held");
+  return withGovernor({ board: { cards: [card], nextCardNumberByProject: {} }, settings }, (h) =>
+    Effect.gen(function* () {
+      const id = BoardCardId.make("held");
+      yield* h.pumpDomain(cardMoved(card, "sprint", "planning", 1));
+      const threadId = boardCardStepState(yield* h.board, id)!.threadId!;
+      const suspension = {
+        kind: "eliminating",
+        at: NOW,
+        commitAt: "2099-01-01T00:00:00.000Z",
+        resumeStep: false,
+      } as const;
+      const edit = (change: (current: BoardCard) => BoardCard) =>
+        Ref.update(h.model, (current) => ({
+          ...current,
+          board: {
+            ...current.board!,
+            cards: current.board!.cards.map((entry) => (entry.id === id ? change(entry) : entry)),
+          },
+        }));
+      yield* edit((current) => ({ ...current, suspension }));
+      yield* setAutomation(h, id, { autoPlan: true }, 2);
+      const instructions = (commands: ReadonlyArray<HarnessCommand>) =>
+        commands.filter(
+          (command) =>
+            command.type === "thread.send" &&
+            command.threadId === threadId &&
+            command.text === boardAutoPlanInstruction(false),
+        ).length;
+      assert.strictEqual(instructions(yield* h.commands), 0);
+      // Held, not refused: Auto-plan stays on.
+      assert.strictEqual(cardOf((yield* h.board).cards, "held")?.autoPlan?.endedAt, null);
+
+      yield* edit(({ suspension: _lifted, ...rest }) => rest);
+      const lifted = cardOf((yield* h.board).cards, "held")!;
+      yield* h.pumpDomain({
+        type: "board.card-updated",
+        sequence: 3,
+        payload: {
+          cardId: id,
+          card: lifted,
+          suspensionChange: { kind: "eliminating", change: "undone" },
+        },
+      } as unknown as HarnessEvent);
+      assert.strictEqual(instructions(yield* h.commands), 1);
+    }),
+  );
+});
+
 it.effect(
   "turning Auto-plan off mid-run hands planning back to the user on the same thread",
   () => {

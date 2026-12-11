@@ -11944,9 +11944,13 @@ const make = Effect.gen(function* () {
   ) {
     const threadId = state.threadId;
     if (threadId === null) return "the planning step has no thread";
-    // T3o: the send alone would wake a suspended card's agent (T3O-159).
+    // T3o: the send alone would wake a suspended card's agent, so the instruction waits for the
+    // lift, which delivers it (T3O-159).
     const steered = (yield* readBoard).cards.find((candidate) => candidate.id === cardId);
-    if (steered !== undefined && isBoardCardSuspended(steered)) return "the card is suspended";
+    if (steered !== undefined && isBoardCardSuspended(steered)) {
+      deferredSteers.set(String(threadId), text);
+      return null;
+    }
     const wasHumanInLoop = state.humanInLoop;
     if (wasHumanInLoop) {
       yield* dispatch({
@@ -13011,9 +13015,14 @@ const make = Effect.gen(function* () {
   const handleCardUpdated = Effect.fn("board-supervisor-handleCardUpdated")(function* (
     event: Extract<BoardEvent, { type: "board.card-updated" }>,
   ) {
-    // T3o: a suspension stops the card's work as it lands (T3O-159).
-    if (event.payload.suspensionChange?.change === "started") {
+    // T3o: a suspension stops the card's work as it lands; a lift delivers what it held back
+    // (T3O-159). A plan review policy it held is delivered at the end, as for any edit.
+    const suspensionChange = event.payload.suspensionChange?.change;
+    if (suspensionChange === "started") {
       yield* pauseSuspendedStep(event.payload.cardId);
+    } else if (suspensionChange !== undefined) {
+      const threadId = boardCardStepState(yield* readBoard, event.payload.cardId)?.threadId;
+      if (threadId != null) yield* deliverDeferredSteer(threadId);
     }
     yield* applyCardUpdate(event);
     // T3o: a parent's plan edit forwarded onto this brief-only child (T3O-156).
@@ -14117,7 +14126,11 @@ const make = Effect.gen(function* () {
     });
     // T3o: a suspension applied while this step's worker was away paused nothing there; a step
     // still working is stopped now (T3O-159). A finished one advances, which ends the suspension.
-    if (decision.kind !== "advance" && isBoardCardSuspended(card) && boardSuspensionPausesStep(state)) {
+    if (
+      decision.kind !== "advance" &&
+      isBoardCardSuspended(card) &&
+      boardSuspensionPausesStep(state)
+    ) {
       yield* pauseStepNow({ card, state });
       return "reschedule" as const;
     }

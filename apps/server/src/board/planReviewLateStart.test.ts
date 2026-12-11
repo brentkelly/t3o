@@ -981,3 +981,61 @@ it.effect("Unattended turned on mid-turn reaches a step that then parked itself 
     }),
   ),
 );
+
+it.effect("a suspended card is sent no policy; the lift delivers it once (T3O-159)", () =>
+  withGovernor(fixture("suspended"), (h) =>
+    Effect.gen(function* () {
+      const id = BoardCardId.make("suspended");
+      yield* h.pumpDomain(cardMoved(planningCard("suspended"), "sprint", "planning", 1));
+      yield* h.pumpDomain(reviewStarted(boardCardStepState(yield* h.board, id)!, 2, false));
+      const threadId = boardCardStepState(yield* h.board, id)!.threadId!;
+      yield* setShell(h, threadId, fakeThreadState(threadId, { awaitingUserInput: true }));
+      yield* h.pumpRuntime(turnCompleted(ThreadId.make(threadId), "turn-1"));
+      assert.strictEqual(boardCardStepState(yield* h.board, id)?.status, "awaiting-input");
+      const answersOf = (commands: ReadonlyArray<HarnessCommand>) =>
+        commands.filter((command) => command.type === "thread.answer-pending-input").length;
+      const before = answersOf(yield* h.commands);
+
+      // Eliminate lands, then the human hands the review over to run unattended.
+      const card = (yield* h.board).cards.find((candidate) => candidate.id === id)!;
+      const unattended: BoardCard = {
+        ...card,
+        planReview: { enabled: true, rounds: 2, unattended: true },
+      };
+      const suspended: BoardCard = {
+        ...unattended,
+        suspension: { kind: "eliminating", at: NOW, commitAt: FUTURE, resumeStep: false },
+      };
+      const write = (next: BoardCard) =>
+        Ref.update(h.model, (current) => ({
+          ...current,
+          board: {
+            ...current.board!,
+            cards: current.board!.cards.map((entry) => (entry.id === id ? next : entry)),
+          },
+        }));
+      yield* write(suspended);
+      yield* h.pumpDomain({
+        type: "board.card-updated",
+        sequence: 4,
+        payload: { cardId: id, card: suspended },
+      } as unknown as HarnessEvent);
+      assert.strictEqual(answersOf(yield* h.commands), before);
+      assert.strictEqual(boardCardStepState(yield* h.board, id)?.status, "awaiting-input");
+
+      // Undo: the owed policy goes out once, and the step resumes.
+      yield* write(unattended);
+      yield* h.pumpDomain({
+        type: "board.card-updated",
+        sequence: 5,
+        payload: {
+          cardId: id,
+          card: unattended,
+          suspensionChange: { kind: "eliminating", change: "undone" },
+        },
+      } as unknown as HarnessEvent);
+      assert.strictEqual(answersOf(yield* h.commands), before + 1);
+      assert.strictEqual(boardCardStepState(yield* h.board, id)?.status, "running");
+    }),
+  ),
+);

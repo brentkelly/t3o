@@ -275,17 +275,17 @@ export const makeBoardCiPasses = Effect.fn("makeBoardCiPasses")(function* (
     return false;
   });
 
-  const admitQueued: BoardCiPasses["admitQueued"] = Effect.fn("BoardCiPasses.admitQueued")(function* (
-    held,
-  ) {
-    for (const [cardId, request] of queued) {
-      if (held?.(cardId) === true) continue;
-      // Capacity is per worker, so a full worker must not hold back the rest.
-      if (!(yield* tryStart(request))) continue;
-      // The runner's first step report moves the card from queued to running.
-      queued.delete(cardId);
-    }
-  });
+  const admitQueued: BoardCiPasses["admitQueued"] = Effect.fn("BoardCiPasses.admitQueued")(
+    function* (held) {
+      for (const [cardId, request] of queued) {
+        if (held?.(cardId) === true) continue;
+        // Capacity is per worker, so a full worker must not hold back the rest.
+        if (!(yield* tryStart(request))) continue;
+        // The runner's first step report moves the card from queued to running.
+        queued.delete(cardId);
+      }
+    },
+  );
 
   const cancel: BoardCiPasses["cancel"] = Effect.fn("BoardCiPasses.cancel")(function* (cardId) {
     const waiting = queued.get(String(cardId));
