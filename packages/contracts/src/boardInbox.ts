@@ -277,7 +277,7 @@ export interface BoardCardStallSilence {
  * start; a running one only once its thread has been silent past the timeout, so an agent that
  * recovers after a nudge and keeps working stays in Working.
  */
-function boardCardStallNeedsHumanAt(
+export function boardCardStallNeedsHumanAt(
   card: Pick<BoardCardShell, "stallSince" | "stepRunning">,
   silence: BoardCardStallSilence | null,
 ): number | null {

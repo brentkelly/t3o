@@ -91,6 +91,7 @@ const boardInboxAtom = Atom.family((key: string) => {
       previous.ranked === derived.ranked &&
       previous.working === derived.working &&
       previous.olderThreadCount === derived.olderThreadCount &&
+      previous.focusCardIds === derived.focusCardIds &&
       previous.inbox === inbox &&
       previous.stages === stages
     ) {
@@ -164,5 +165,11 @@ export function useBoardInbox(options?: { readonly displayTick?: boolean }): Boa
     return () => clearInterval(timer);
   }, [displayTick]);
   if (snapshot === null || clock === null) return null;
-  return { ...snapshot, clock, now };
+  // A running stall shown by the clock pass now needs you, so it leaves Working.
+  const shownCardIds = new Set<string>();
+  for (const item of clock.needsYou) if (item.kind === "card") shownCardIds.add(item.cardId);
+  const working = snapshot.working.some((card) => shownCardIds.has(card.cardId))
+    ? snapshot.working.filter((card) => !shownCardIds.has(card.cardId))
+    : snapshot.working;
+  return { ...snapshot, working, clock, now };
 }

@@ -6,10 +6,12 @@
 import {
   boardCardInboxItem,
   boardCardInboxWorking,
+  boardInboxFocusCardIds,
   boardInboxOlderThreadCount,
   boardThreadInboxItem,
   rankBoardInboxItems,
   type BoardCardShell,
+  type BoardCardStallSilence,
   type BoardInboxCardItem,
   type BoardInboxItem,
   type BoardInboxShell,
@@ -25,6 +27,7 @@ export interface BoardInboxCardObservation {
   readonly isGroup: boolean;
   readonly projectHidden: boolean;
   readonly threadIdleSince: string | null;
+  readonly stallSilence?: BoardCardStallSilence | null;
 }
 
 export interface BoardInboxEnvironmentThreads {
@@ -46,8 +49,14 @@ export interface BoardInboxSources {
 export interface BoardInboxDerived {
   /** Every item in inbox order, before snoozes and the settle grace hide any. */
   readonly ranked: ReadonlyArray<BoardInboxItem>;
-  /** Cards agents are on with nothing waiting on the operator. Unordered. */
+  /**
+   * Cards agents are on with nothing waiting on the operator. Unordered. A running step's stall
+   * is here too: its item stays hidden until the stall needs a human, so the reader drops a
+   * card whose item the clock pass shows.
+   */
   readonly working: ReadonlyArray<BoardCardShell>;
+  /** Cards whose focus is active, for ranking and the header's chips. */
+  readonly focusCardIds: ReadonlySet<string>;
   /** Completed plain-thread runs older than the epoch, for the one-time note. */
   readonly olderThreadCount: number;
 }
@@ -59,6 +68,9 @@ interface Memo<T> {
 
 const sameItems = <T>(left: ReadonlyArray<T>, right: ReadonlyArray<T>) =>
   left.length === right.length && left.every((value, index) => value === right[index]);
+
+const sameIds = (left: ReadonlySet<string>, right: ReadonlySet<string>) =>
+  left.size === right.size && [...left].every((id) => right.has(id));
 
 /**
  * A deriver with its own caches: card items by shell identity, thread items by thread identity,
@@ -73,7 +85,13 @@ export function createBoardInboxDeriver(): (sources: BoardInboxSources) => Board
   let previousRanked: ReadonlyArray<BoardInboxItem> = [];
   let previousWorking: ReadonlyArray<BoardCardShell> = [];
   let previousOlder = 0;
-  let previous: BoardInboxDerived = { ranked: [], working: [], olderThreadCount: 0 };
+  let previousFocus: ReadonlySet<string> = new Set();
+  let previous: BoardInboxDerived = {
+    ranked: [],
+    working: [],
+    olderThreadCount: 0,
+    focusCardIds: previousFocus,
+  };
   // The card-thread set's identity in the memo key: the hook keeps it while its contents hold.
   const setIds = new WeakMap<ReadonlySet<string>, number>();
   let nextSetId = 0;
@@ -101,7 +119,8 @@ export function createBoardInboxDeriver(): (sources: BoardInboxSources) => Board
     for (const observation of sources.observations) {
       if (observation.projectHidden) continue;
       const { card } = observation;
-      const key = `${observation.autoMergeArmed}|${observation.isGroup}|${observation.threadIdleSince}|${epoch}|${ackKey}`;
+      const silence = observation.stallSilence ?? null;
+      const key = `${observation.autoMergeArmed}|${observation.isGroup}|${observation.threadIdleSince}|${silence?.lastActivityAt}|${silence?.timeoutMs}|${epoch}|${ackKey}`;
       let memo = cardMemo.get(card);
       if (memo?.key !== key) {
         memo = {
@@ -111,14 +130,19 @@ export function createBoardInboxDeriver(): (sources: BoardInboxSources) => Board
             autoMergeArmed: observation.autoMergeArmed,
             isGroup: observation.isGroup,
             threadIdleSince: observation.threadIdleSince,
+            stallSilence: silence,
             epoch,
             acknowledged,
           }),
         };
         cardMemo.set(card, memo);
       }
-      if (memo.value !== null) items.push(memo.value);
-      else if (!observation.isGroup && boardCardInboxWorking(card)) working.push(card);
+      if (memo.value !== null) {
+        items.push(memo.value);
+        if (memo.value.type === "stalled" && card.stallSince != null && card.stepRunning) {
+          working.push(card);
+        }
+      } else if (!observation.isGroup && boardCardInboxWorking(card)) working.push(card);
     }
 
     let olderThreadCount = 0;
@@ -141,16 +165,19 @@ export function createBoardInboxDeriver(): (sources: BoardInboxSources) => Board
       olderThreadCount += boardInboxOlderThreadCount(environment.threads, ctx);
     }
 
+    const focus = boardInboxFocusCardIds(sources.observations.map((entry) => entry.card));
+    const focusCardIds = sameIds(focus, previousFocus) ? previousFocus : focus;
     const itemsSame = sameItems(items, previousItems);
     const ranked =
-      itemsSame && previousStages === sources.stages
+      itemsSame && previousStages === sources.stages && focusCardIds === previousFocus
         ? previousRanked
-        : rankBoardInboxItems(items, { stages: sources.stages });
+        : rankBoardInboxItems(items, { stages: sources.stages, focusCardIds });
     const nextWorking = sameItems(working, previousWorking) ? previousWorking : working;
     if (
       ranked === previousRanked &&
       nextWorking === previousWorking &&
-      olderThreadCount === previousOlder
+      olderThreadCount === previousOlder &&
+      focusCardIds === previousFocus
     ) {
       return previous;
     }
@@ -159,7 +186,8 @@ export function createBoardInboxDeriver(): (sources: BoardInboxSources) => Board
     previousRanked = ranked;
     previousWorking = nextWorking;
     previousOlder = olderThreadCount;
-    previous = { ranked, working: nextWorking, olderThreadCount };
+    previousFocus = focusCardIds;
+    previous = { ranked, working: nextWorking, olderThreadCount, focusCardIds };
     return previous;
   };
 }

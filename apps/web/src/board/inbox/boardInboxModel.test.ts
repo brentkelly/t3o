@@ -54,6 +54,48 @@ const sources = (cards: ReadonlyArray<BoardCardShell>): BoardInboxSources => ({
 describe("createBoardInboxDeriver", () => {
   afterEach(() => vi.restoreAllMocks());
 
+  it("lists a running step's stall in Working while its item waits out the silence", () => {
+    const stalled = shell("building", {
+      stepRunning: true,
+      threadState: "working",
+      stallSince: iso(T0 - 60_000),
+    });
+    const derived = createBoardInboxDeriver()({
+      ...sources([stalled]),
+      observations: [
+        {
+          card: stalled,
+          autoMergeArmed: false,
+          isGroup: false,
+          projectHidden: false,
+          threadIdleSince: null,
+          stallSilence: { lastActivityAt: iso(T0 - 60_000), timeoutMs: 600_000 },
+        },
+      ],
+    });
+    expect(derived.working).toEqual([stalled]);
+    expect(derived.ranked).toMatchObject([
+      { type: "stalled", waitingSince: iso(T0 - 60_000), settleUntil: T0 - 60_000 + 600_000 },
+    ]);
+  });
+
+  it("ranks a focus card's item above an older one, and re-ranks when focus moves", () => {
+    const older = shell("planning", { awaitingInput: true, stepAwaiting: "question" });
+    const newer = shell("building", { awaitingInput: true, stepAwaiting: "question" });
+    const derive = createBoardInboxDeriver();
+    const plain = derive(sources([older, newer]));
+    const focusNewer = derive(sources([older, { ...newer, focusedAt: iso(T0) }]));
+    const focusOlder = derive(sources([{ ...older, focusedAt: iso(T0) }, newer]));
+    expect(focusNewer.ranked[0]?.kind === "card" && focusNewer.ranked[0].cardId).toBe(
+      "card-building",
+    );
+    expect(focusOlder.ranked[0]?.kind === "card" && focusOlder.ranked[0].cardId).toBe(
+      "card-planning",
+    );
+    expect([...focusNewer.focusCardIds]).toEqual(["card-building"]);
+    expect(plain.focusCardIds.size).toBe(0);
+  });
+
   it("hands back the same arrays for the same shells, without reading the clock", () => {
     const now = vi.spyOn(Date, "now");
     const derive = createBoardInboxDeriver();
@@ -95,6 +137,7 @@ describe("createBoardInboxDeriver", () => {
         createdAt: DateTime.makeUnsafe(T0),
       },
       latestVisibleMessage: null,
+      updatedAt: DateTime.makeUnsafe(T0),
     });
     const threads = [waiting("thread-a"), waiting("thread-b")];
     const derive = createBoardInboxDeriver();

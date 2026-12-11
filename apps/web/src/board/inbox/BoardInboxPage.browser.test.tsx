@@ -59,6 +59,7 @@ const view = (items: BoardInboxView["ranked"]): BoardInboxView => ({
   ranked: items,
   working: [],
   olderThreadCount: 0,
+  focusCardIds: new Set(),
   now: Date.parse("2026-11-11T00:00:00.000Z"),
   clock: { needsYou: items, snoozed: [], returnCounts: new Map(), nextBoundary: null },
 });

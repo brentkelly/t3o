@@ -34,6 +34,7 @@ const SETTINGS: BoardNotificationSettings = {
   readyForMerge: true,
   blocked: false,
   muteRoutineThreadAlerts: true,
+  focusQuiet: false,
 };
 
 function shell(stage: string, overrides?: Partial<BoardCardShell>): BoardCardShell {
@@ -408,6 +409,89 @@ describe("createBoardCardNotificationGate", () => {
     run(gate, [observe(shell("building"))]);
     run(gate, [observe(shell("building", { awaitingInput: true }))]);
     expect(run(gate, []).cleared).toEqual(["card-1"]);
+  });
+
+  it("raises a stall episode once, when a running step has been silent past its timeout", () => {
+    const gate = createBoardCardNotificationGate();
+    const since = iso(T0 - 60_000);
+    const silence = { lastActivityAt: since, timeoutMs: 600_000 };
+    const running = observe(
+      shell("building", { stepRunning: true, threadState: "working", stallSince: since }),
+      { ...QUIET, stallSilence: silence },
+    );
+    run(gate, [observe(shell("building"), QUIET)]);
+    const needsHumanAt = T0 - 60_000 + 600_000;
+    expect(run(gate, [running])).toEqual({ fired: [], cleared: [], wakeAt: needsHumanAt });
+    expect(run(gate, [running], needsHumanAt).fired).toEqual([
+      `needsHuman:stalled:building:${since}`,
+    ]);
+    expect(run(gate, [running], needsHumanAt + 60_000).fired).toEqual([]);
+    // The next episode is a new wait, raised at once while the step waits to retry.
+    const next = iso(needsHumanAt + 120_000);
+    const retrying = observe(
+      shell("building", { stalled: true, stalledReason: "waiting-retry", stallSince: next }),
+      QUIET,
+    );
+    expect(run(gate, [retrying], needsHumanAt + 120_000)).toEqual({
+      fired: [`needsHuman:stalled:building:${next}`],
+      cleared: ["card-1"],
+      wakeAt: null,
+    });
+  });
+
+  it("keeps a board stall with no episode quiet: the board is ending it", () => {
+    expect(
+      reasonOf(shell("building", { stalled: true, stalledReason: "waiting-retry" }), QUIET),
+    ).toBeNull();
+  });
+
+  it("under focus quiet, alerts other cards only for failures and sign-offs", () => {
+    const gate = createBoardCardNotificationGate();
+    const card = (id: string, overrides?: Partial<BoardCardShell>) =>
+      shell("building", { cardId: BoardCardId.make(id), ...overrides });
+    const settings = { ...SETTINGS, focusQuiet: true };
+    const focusCardIds = new Set(["focus"]);
+    const evaluate = (cards: ReadonlyArray<BoardCardShell>) =>
+      gate.evaluate({
+        cards: cards.map((entry) => observe(entry, QUIET)),
+        settings,
+        now: T0,
+        focusCardIds,
+      });
+    evaluate([
+      card("focus"),
+      card("other"),
+      card("gave-up"),
+      shell("review", { cardId: BoardCardId.make("merge"), hasPr: true }),
+    ]);
+    const result = evaluate([
+      card("focus", { awaitingInput: true }),
+      card("other", { awaitingInput: true }),
+      card("gave-up", { stalled: true, stalledReason: "gave-up" }),
+      shell("merge", { cardId: BoardCardId.make("merge"), hasPr: true }),
+    ]);
+    expect(result.fire.map((entry) => String(entry.card.cardId)).toSorted()).toEqual([
+      "focus",
+      "gave-up",
+      "merge",
+    ]);
+    expect(result.quieted).toBe(1);
+    // Without focus quiet the same wait alerts.
+    const loud = createBoardCardNotificationGate();
+    loud.evaluate({
+      cards: [observe(card("other"), QUIET)],
+      settings: SETTINGS,
+      now: T0,
+      focusCardIds,
+    });
+    const raised = loud.evaluate({
+      cards: [observe(card("other", { awaitingInput: true }), QUIET)],
+      settings: SETTINGS,
+      now: T0,
+      focusCardIds,
+    });
+    expect(raised.fire).toHaveLength(1);
+    expect(raised.quieted).toBe(0);
   });
 });
 

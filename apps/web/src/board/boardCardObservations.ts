@@ -12,6 +12,7 @@ import {
   isBoardProjectHidden,
   resolveBoardStageExecution,
   type BoardCardShell,
+  type BoardCardStallSilence,
   type BoardProjectStageConfigShell,
   type BoardStageDefinition,
   type BoardState,
@@ -21,6 +22,8 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 
+import * as DateTime from "effect/DateTime";
+
 import { deriveBoardThreadIdleSince } from "./boardAttentionSettle";
 import type { BoardCardNotificationObservation } from "./boardCardNotifications.logic";
 import { boardShellGroup } from "./boardGroups";
@@ -29,7 +32,10 @@ export interface BoardCardObservationSources {
   readonly cards: ReadonlyArray<BoardCardShell>;
   readonly threadOf: (
     threadId: ThreadId,
-  ) => Pick<OrchestrationV2ThreadShell, "latestRunCompletedAt"> | undefined;
+  ) =>
+    | (Pick<OrchestrationV2ThreadShell, "latestRunCompletedAt"> &
+        Partial<Pick<OrchestrationV2ThreadShell, "updatedAt">>)
+    | undefined;
   readonly stageList: ReadonlyArray<BoardStageDefinition>;
   readonly projectStageConfigs: Readonly<Record<string, BoardProjectStageConfigShell>>;
   readonly serverSettings: ServerSettings | null;
@@ -97,6 +103,18 @@ export function createBoardCardObserver(): (
           : false,
     });
     const idleByCard = deriveBoardThreadIdleSince({ cards, threadOf: sources.threadOf });
+    // Only a running step's stall reads the silence; the rest skip the thread lookup.
+    const stallSilenceOf = (card: BoardCardShell): BoardCardStallSilence | null => {
+      if (card.stallSince == null || !card.stepRunning) return null;
+      const thread =
+        card.activeThreadId === null ? undefined : sources.threadOf(card.activeThreadId);
+      const execution = resolveBoardStageExecution(boardSettings, card.stage);
+      return {
+        lastActivityAt:
+          thread?.updatedAt === undefined ? null : DateTime.formatIso(thread.updatedAt),
+        timeoutMs: "timeoutMs" in execution ? execution.timeoutMs : null,
+      };
+    };
     const observations: Array<BoardCardNotificationObservation> = cards.map((card) => ({
       card,
       stages,
@@ -106,6 +124,7 @@ export function createBoardCardObserver(): (
       projectHidden: isBoardProjectHidden(boardSettings, card.projectId),
       workers: sources.workers,
       threadIdleSince: idleByCard.get(String(card.cardId)) ?? null,
+      stallSilence: stallSilenceOf(card),
     }));
     return {
       cards,

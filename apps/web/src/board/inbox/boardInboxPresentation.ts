@@ -54,6 +54,8 @@ export function boardInboxPrompt(item: BoardInboxItem): string {
       return "The run failed";
     case "completed":
       return "The run finished";
+    case "stalled":
+      return "Still running with no new output for 30 minutes";
   }
 }
 

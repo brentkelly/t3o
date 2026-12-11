@@ -7,11 +7,14 @@ import {
   BOARD_ATTENTION_SETTLE_MS,
   boardCardAttention,
   boardCardReadyForMerge,
+  boardCardStallNeedsHuman,
+  boardCardStallNeedsHumanAt,
 } from "@t3tools/contracts";
 import type {
   BoardCardAttentionReason,
   BoardCardId,
   BoardCardShell,
+  BoardCardStallSilence,
   BoardCardStepStalledReason,
   BoardNotificationSettings,
   BoardStageDefinition,
@@ -45,6 +48,8 @@ export interface BoardCardNotificationInput {
   readonly isGroup: boolean;
   readonly projectHidden: boolean;
   readonly workers: BoardWorkersState;
+  /** A running stalled step's thread silence (`boardCardStallNeedsHuman`); null otherwise. */
+  readonly stallSilence?: BoardCardStallSilence | null;
 }
 
 /** Stalls the board ends by itself never notify; the rest need a human. */
@@ -132,6 +137,16 @@ function boardCardNotificationVerdict(
 ): BoardCardNotificationVerdict {
   const { card, now } = input;
   if (input.projectHidden || card.archivedAt != null) return verdict(null);
+  // A stall episode the board could not end (T3O-161): once per episode, keyed by its start.
+  if (
+    card.stallSince != null &&
+    !(card.stalled && HUMAN_STALLS.has(card.stalledReason ?? "gave-up")) &&
+    !(card.blocked && card.dependencyCount > 0) &&
+    boardCardStallNeedsHuman(card, input.stallSilence ?? null, now)
+  ) {
+    const episode = reasonOf("needsHuman", "stalled", card.stage);
+    return verdict({ ...episode, key: `${episode.key}:${card.stallSince}` });
+  }
   const withIdle =
     input.threadIdleSince === null ? card : { ...card, threadIdleSince: input.threadIdleSince };
   const attention = boardCardAttention({ card: withIdle, stages: input.stages, now });
@@ -213,7 +228,7 @@ export { boardCardReadyForMerge } from "@t3tools/contracts";
 
 const CATEGORY_SETTING: Record<
   BoardCardNotificationCategory,
-  keyof Omit<BoardNotificationSettings, "enabled" | "muteRoutineThreadAlerts">
+  keyof Omit<BoardNotificationSettings, "enabled" | "muteRoutineThreadAlerts" | "focusQuiet">
 > = {
   waiting: "waiting",
   needsHuman: "needsHuman",
@@ -270,6 +285,26 @@ interface CardMemory {
   } | null;
 }
 
+/** Under focus quiet, what a card without focus still alerts for: failures and sign-offs. */
+const FOCUS_QUIET_ALLOWED: ReadonlySet<BoardCardNotificationReason["reason"]> = new Set([
+  "no-pr",
+  "merge-gave-up",
+  "ready",
+]);
+
+function quietedByFocus(
+  reason: BoardCardNotificationReason,
+  card: BoardCardShell,
+  focusCardIds: ReadonlySet<string> | undefined,
+): boolean {
+  if (focusCardIds === undefined || focusCardIds.size === 0 || focusCardIds.has(card.cardId)) {
+    return false;
+  }
+  if (FOCUS_QUIET_ALLOWED.has(reason.reason)) return false;
+  // A stall recovery gave up on is a failure; a stall episode (keyed by its start) is not.
+  return !(reason.reason === "stalled" && reason.key === `needsHuman:stalled:${card.stage}`);
+}
+
 const isMergeVisitReason = (reason: BoardCardNotificationReason | null) =>
   reason !== null && (reason.reason === "no-pr" || reason.reason === "ready");
 
@@ -290,7 +325,9 @@ export function createBoardCardNotificationGate() {
     a.isGroup === b.isGroup &&
     a.projectHidden === b.projectHidden &&
     a.workers === b.workers &&
-    a.threadIdleSince === b.threadIdleSince;
+    a.threadIdleSince === b.threadIdleSince &&
+    a.stallSilence?.lastActivityAt === b.stallSilence?.lastActivityAt &&
+    a.stallSilence?.timeoutMs === b.stallSilence?.timeoutMs;
 
   return {
     /** The next evaluation re-baselines: a new subscription or another board server. */
@@ -302,9 +339,13 @@ export function createBoardCardNotificationGate() {
       readonly cards: ReadonlyArray<BoardCardNotificationObservation>;
       readonly settings: BoardNotificationSettings;
       readonly now: number;
+      /** Cards with active focus; read only under `settings.focusQuiet`. */
+      readonly focusCardIds?: ReadonlySet<string>;
     }): {
       readonly fire: ReadonlyArray<BoardCardNotificationFiring>;
       readonly cleared: ReadonlyArray<BoardCardId>;
+      /** Waits focus quiet held back: counted in the badge, never alerted. */
+      readonly quieted: number;
       /** When a settle grace next expires; re-evaluate then. */
       readonly wakeAt: number | null;
     } {
@@ -315,10 +356,15 @@ export function createBoardCardNotificationGate() {
       const fire: Array<BoardCardNotificationFiring> = [];
       const cleared: Array<BoardCardId> = [];
       let wakeAt: number | null = null;
+      let quieted = 0;
+      const focusCardIds = input.settings.focusQuiet ? input.focusCardIds : undefined;
+      const wakeAtMs = (at: number | null) => {
+        if (at !== null && Number.isFinite(at) && at > now && (wakeAt === null || at < wakeAt)) {
+          wakeAt = at;
+        }
+      };
       const wakeFor = (iso: string | null) => {
-        if (iso === null) return;
-        const at = Date.parse(iso) + BOARD_ATTENTION_SETTLE_MS;
-        if (Number.isFinite(at) && at > now && (wakeAt === null || at < wakeAt)) wakeAt = at;
+        if (iso !== null) wakeAtMs(Date.parse(iso) + BOARD_ATTENTION_SETTLE_MS);
       };
       for (const observation of input.cards) {
         const { card } = observation;
@@ -347,15 +393,19 @@ export function createBoardCardNotificationGate() {
               ? null
               : new Date(firstSeenAt).toISOString();
         }
+        const stallAt = boardCardStallNeedsHumanAt(card, observation.stallSilence ?? null);
         const reusable =
           cached != null &&
           cached.idle === idle &&
           sameInput(cached.input, observation) &&
-          (idle === null || cached.at - Date.parse(idle) >= BOARD_ATTENTION_SETTLE_MS);
+          (idle === null || cached.at - Date.parse(idle) >= BOARD_ATTENTION_SETTLE_MS) &&
+          // A verdict from before the stall needed a human is stale once it does.
+          !(stallAt !== null && cached.at < stallAt && now >= stallAt);
         const computed = reusable
           ? cached.verdict
           : boardCardNotificationVerdict({ ...observation, threadIdleSince: idle, now });
         wakeFor(idle);
+        wakeAtMs(stallAt);
         const priorKey = prior?.key ?? null;
         // A worker blip or a move hides a wait without ending it: an accepted one stays accepted.
         const accepted = silent || prior === undefined || computed.masked?.key === priorKey;
@@ -369,11 +419,23 @@ export function createBoardCardNotificationGate() {
           if (isMergeVisitReason(reason)) mergeVisitAlerted = true;
         } else if (reason !== null && key !== priorKey) {
           const suppressed = isMergeVisitReason(reason) && mergeVisitAlerted;
-          if (!suppressed && isBoardCardNotificationCategoryOn(input.settings, reason.category)) {
+          const quiet = quietedByFocus(reason, card, focusCardIds);
+          if (
+            !suppressed &&
+            !quiet &&
+            isBoardCardNotificationCategoryOn(input.settings, reason.category)
+          ) {
             fire.push({ card, reason });
             // Only a raised alert spends the visit, so a muted No PR leaves Ready for merge.
             if (isMergeVisitReason(reason)) mergeVisitAlerted = true;
           }
+        }
+        if (
+          reason !== null &&
+          isBoardCardNotificationCategoryOn(input.settings, reason.category) &&
+          quietedByFocus(reason, card, focusCardIds)
+        ) {
+          quieted += 1;
         }
         next.set(card.cardId, {
           key,
@@ -387,7 +449,7 @@ export function createBoardCardNotificationGate() {
         if (!next.has(cardId) && prior.key !== null) cleared.push(cardId);
       }
       memory = next;
-      return { fire, cleared, wakeAt };
+      return { fire, cleared, wakeAt, quieted };
     },
   };
 }
