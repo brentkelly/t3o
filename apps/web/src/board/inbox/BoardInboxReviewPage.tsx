@@ -157,10 +157,26 @@ function ReviewSurface({
   // A card just parked until a date keeps its decided row, with its Undo, rather than a second one.
   const datedRows = parked.dated.filter((card) => !decided.has(card.cardId));
 
-  const decide = (card: BoardCardShell, decision: BoardReviewDecision) =>
+  const decide = (card: BoardCardShell, decision: BoardReviewDecision) => {
     setDecided((previous) =>
       new Map(previous).set(card.cardId, { decision, card, at: Date.now() }),
     );
+    // The keys move on to the next open row, so each decision needs no extra arrow key.
+    if (focused?.cardId !== card.cardId) return;
+    const at = rows.indexOf(card);
+    const open = (other: BoardCardShell) =>
+      other.cardId !== card.cardId && !decided.has(other.cardId);
+    const next = rows.slice(at + 1).find(open) ?? rows.slice(0, Math.max(0, at)).find(open);
+    if (next === undefined) return;
+    setFocusedId(next.cardId);
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active.closest("[data-review-card]") !== null) {
+      active.blur();
+    }
+    document
+      .querySelector(`[data-review-card="${next.cardId}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+  };
   const forget = (cardId: BoardCardId) =>
     setDecided((previous) => {
       const next = new Map(previous);

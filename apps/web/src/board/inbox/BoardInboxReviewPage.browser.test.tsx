@@ -150,6 +150,27 @@ describe("BoardInboxReviewPage", () => {
     await expect.element(screen.getByText("Promoted")).not.toBeInTheDocument();
   });
 
+  it("moves the keys to the next open row after each decision", async () => {
+    commands.calls.length = 0;
+    await page.viewport(1280, 800);
+    state.view = view([older, newer]);
+    await using screen = await render(<BoardInboxReviewPage list="later" />, {
+      router: "/inbox/review/later",
+    });
+    await expect.element(screen.getByText("Rework the importer")).toBeVisible();
+    const altK = () =>
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "˚", code: "KeyK", altKey: true, bubbles: true }),
+      );
+    altK();
+    await expect.element(screen.getByText("Kept")).toBeVisible();
+    altK();
+    await expect.element(screen.getByText("Kept").nth(1)).toBeVisible();
+    expect(
+      [...document.querySelectorAll("[data-review-card]")].map((row) => row.textContent),
+    ).toEqual([expect.stringContaining("Kept"), expect.stringContaining("Kept")]);
+  });
+
   it("eliminates a row only on a second Alt+E, and keeps its Undo until the window passes", async () => {
     commands.calls.length = 0;
     await page.viewport(1280, 800);
