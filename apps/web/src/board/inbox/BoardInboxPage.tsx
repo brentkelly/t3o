@@ -185,7 +185,9 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
     ? filteredOut
       ? null
       : chosen
-    : ((filteredOut ? null : chosen) ?? needsYou[0]?.key ?? null);
+    : ((filteredOut ? null : chosen) ??
+      needsYou.find((item) => !answered.has(item.key))?.key ??
+      null);
   // The top item shown by default is pinned, so a higher-ranked arrival never swaps the pane
   // under an action.
   if (!isPhone && activeKey !== null && activeKey !== selectedKey) setSelectedKey(activeKey);
@@ -194,7 +196,8 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
   const nextAnswered = boardInboxAnsweredPhases(answered, waitingKeys);
   if (nextAnswered !== answered) setAnswered(nextAnswered);
   if (live !== null && live !== shown) setShown(live);
-  const current = live ?? (shown?.key === activeKey ? shown : null);
+  // An item this device answered is not kept once it leaves: there is nothing left to do on it.
+  const current = live ?? (shown?.key === activeKey && !answered.has(activeKey) ? shown : null);
   const gone: "answered" | "cleared" | null =
     current === null || live !== null || answered.has(current.key)
       ? null
@@ -268,8 +271,9 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
       }),
     });
   };
+  // Triage acts only on an item still waiting; a gone one shows no buttons to act with.
   const eliminate = () => {
-    if (current === null || pendingKey !== null) return;
+    if (current === null || live === null || pendingKey !== null) return;
     if (eliminateArmed !== current.key) {
       setEliminateArmed(current.key);
       return;
@@ -289,7 +293,8 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
         )
       : [];
   const park = (list: BoardParkList) => {
-    if (current === null || pendingKey !== null || !boardInboxCanPark(current)) return;
+    if (current === null || live === null || pendingKey !== null || !boardInboxCanPark(current))
+      return;
     triage(
       current.key,
       parkActions.park({ cardId: current.cardId, key: current.cardKey }, list, {
@@ -329,7 +334,7 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
       // Option+letter types a character on macOS, and an answer sent mid-reply has no undo.
       if (list !== "needs-you" || current === null || isTypingTarget(event.target)) return;
       event.preventDefault();
-      if (pendingKey !== null) return;
+      if (pendingKey !== null || live === null) return;
       if (command === "inbox.snooze") setSnoozeOpen(true);
       else if (command === "inbox.eliminate") eliminate();
       else if (command === "inbox.later") park("later");
@@ -431,7 +436,9 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
         onMove={move}
         busy={pendingKey !== null}
         onSwipeLater={() => park("later")}
-        onSwipeSnooze={() => setSnoozeOpen(true)}
+        onSwipeSnooze={() => {
+          if (live !== null && pendingKey === null) setSnoozeOpen(true);
+        }}
         total={needsYou.length}
       >
         {pane}

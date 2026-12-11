@@ -342,6 +342,40 @@ describe("BoardInboxPage", () => {
       .toBeVisible();
   });
 
+  it("never triages an item shown as gone, nor keeps one it answered itself", async () => {
+    vi.clearAllMocks();
+    await page.viewport(1280, 800);
+    state.view = view([cardItem]);
+    actions.eliminateCard.mockResolvedValue(true);
+    await using screen = await render(<BoardInboxPage />, { router: "/inbox" });
+    const pane = screen.getByRole("region", { name: "Inbox item" });
+    await expect.element(pane.getByRole("button", { name: /^Eliminate/ })).toBeVisible();
+
+    pushView(view([]));
+    await expect.element(pane.getByText(/No longer waiting/)).toBeVisible();
+    for (let press = 0; press < 2; press++) {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "e", code: "KeyE", altKey: true, bubbles: true }),
+      );
+    }
+    await expect.element(pane.getByText(/No longer waiting/)).toBeVisible();
+    expect(actions.eliminateCard).not.toHaveBeenCalled();
+
+    // The last item, acknowledged here: once it leaves, the pane holds nothing to act on.
+    actions.acknowledge.mockResolvedValue(true);
+    pushView(view([threadItem]));
+    await screen
+      .getByRole("button", { name: /Tidy the changelog/ })
+      .first()
+      .click();
+    await pane.getByRole("button", { name: /^Acknowledge/ }).click();
+    await vi.waitFor(() => expect(actions.acknowledge).toHaveBeenCalledTimes(1));
+    pushView(view([]));
+    await expect
+      .element(screen.getByRole("button", { name: /^Acknowledge/ }))
+      .not.toBeInTheDocument();
+  });
+
   it("windows the rows from a remounted list's own scroll offset", async () => {
     vi.clearAllMocks();
     await page.viewport(1280, 800);
