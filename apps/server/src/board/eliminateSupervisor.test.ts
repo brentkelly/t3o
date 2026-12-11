@@ -28,6 +28,7 @@ import {
   movedToBuilding,
   readyWorktree,
   settingsWith,
+  stepCompleted,
   userInputResolved,
   withGovernor,
   type Harness,
@@ -69,7 +70,7 @@ const currentCard = (h: Pick<Harness, "board">) =>
   Effect.map(h.board, (board) => board.cards.find((card) => card.id === CARD)!);
 
 /** A suspension as the decider records it, delivered as the event the reactor reacts to. */
-const suspend = (h: Harness, change: "started" | "undone", sequence: number) =>
+const suspend = (h: Harness, change: "started" | "undone", sequence: number, since?: string) =>
   Effect.gen(function* () {
     const state = boardCardStepState(yield* h.board, CARD);
     const resumeStep = state?.status === "running";
@@ -87,7 +88,11 @@ const suspend = (h: Harness, change: "started" | "undone", sequence: number) =>
       payload: {
         cardId: CARD,
         card,
-        suspensionChange: { kind: "eliminating", change },
+        suspensionChange: {
+          kind: "eliminating",
+          change,
+          ...(since === undefined ? {} : { since }),
+        },
       },
     } as unknown as HarnessEvent);
   });
@@ -172,6 +177,23 @@ describe("suspension in the supervisor", () => {
         }));
         yield* h.pumpRuntime(humanTurnStartRequested(threadId));
         assert.isUndefined((yield* currentCard(h)).suspension);
+      }),
+    ),
+  );
+
+  it.effect("a step that finishes while suspended moves the card only on the lift", () =>
+    withGovernor({ ...oneBuildCard, settings: settings() }, (h) =>
+      Effect.gen(function* () {
+        yield* startBuild(h);
+        yield* suspend(h, "started", 2);
+        // The agent's in-flight report lands after the suspension paused its step.
+        yield* h.pumpDomain(stepCompleted(CARD, "succeeded", 3));
+        const held = yield* currentCard(h);
+        assert.strictEqual(boardCardStepState(yield* h.board, CARD)?.status, "succeeded");
+        assert.strictEqual(held.stage, BOARD_SEED_STAGE_IDS.building);
+        assert.isDefined(held.suspension);
+        yield* suspend(h, "undone", 4, EPOCH);
+        assert.strictEqual((yield* currentCard(h)).stage, BOARD_SEED_STAGE_IDS.review);
       }),
     ),
   );

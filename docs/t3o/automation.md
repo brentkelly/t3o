@@ -56,8 +56,9 @@ included.
   eliminated or is parked in Later or Someday/Maybe (`T3O-160`), `boardGateDue` answers no for it, scheduled starts and the build queue skip it, and
   its running step is paused; only a merged card still moves to Done. Automation never lifts a
   suspension: an undo, a promote, a stage move, archiving or a human turn does. A park's return
-  date is not a lift: the tick moves the card back to Later, still parked. The held gates fire on the next
-  tick after the lift.
+  date is not a lift: the tick moves the card back to Later, still parked. A step that finishes
+  while the card is suspended settles but does not advance it. The held gates fire on the next
+  tick after the lift, and the lift itself runs what the finished step held back.
 - **Never stall silently.** When a toggle cannot act (dependencies not met, no capacity, a refused
   move, a merge it cannot resolve), the card shows why, in the status colour for that state
   (`docs/t3o/status-colours.md`), and the gate acts by itself once the obstacle clears.

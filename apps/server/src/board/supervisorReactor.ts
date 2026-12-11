@@ -7801,6 +7801,10 @@ const make = Effect.gen(function* () {
   }) {
     const { card, state } = input;
     const board = yield* readBoard;
+    // T3o: what runs next, an advance above all, would lift a suspension by automation; it waits
+    // for the lift, which runs it then (`continueStageHeldBySuspension`).
+    const live = board.cards.find((candidate) => candidate.id === card.id);
+    if (live !== undefined && isBoardCardSuspended(live)) return;
     const stage = boardStageById(board, card.stage);
     if (stage === null) return;
     // The step in `state` just settled `succeeded`; we do not re-guard on its
@@ -13149,6 +13153,12 @@ const make = Effect.gen(function* () {
       }
       yield* steerAutoPlanAfterLift(event.payload.cardId);
       yield* advanceCiPassedWhileSuspended(event.payload.cardId);
+      if (suspensionChange !== "stage-change") {
+        yield* continueStageHeldBySuspension(
+          event.payload.cardId,
+          event.payload.suspensionChange?.since,
+        );
+      }
     }
     // A suspension frees the card's merge queue turn; a lift may make it the next one woken.
     if (suspensionChange !== undefined) yield* hintMergeQueue(event.payload.cardId);
@@ -13194,6 +13204,31 @@ const make = Effect.gen(function* () {
         runtimeMode: state.runtimeMode,
       });
       yield* resumeParkedStep(state.threadId);
+    },
+  );
+
+  /**
+   * T3o: a step that succeeded while its card was suspended had its continuation held
+   * (`continueStage`); the lift runs it now. A stage-change lift left that stage behind.
+   */
+  const continueStageHeldBySuspension = Effect.fn("board-supervisor-continueStageHeldBySuspension")(
+    function* (cardId: BoardCardId, since: string | undefined) {
+      if (since === undefined) return;
+      const board = yield* readBoard;
+      const card = board.cards.find((candidate) => candidate.id === cardId);
+      const state = boardCardStepState(board, cardId);
+      if (card === undefined || card.archivedAt !== null || isBoardCardSuspended(card)) return;
+      if (state === null || state.status !== "succeeded") return;
+      const settledDuring = boardCardStepCompletions(board, cardId).some(
+        (completion) =>
+          completion.stepId === state.stepId &&
+          completion.outcome === "succeeded" &&
+          Date.parse(completion.completedAt) >= Date.parse(since),
+      );
+      if (!settledDuring) return;
+      yield* continueStage({ card, state });
+      yield* releaseFinishedThreads;
+      yield* schedule();
     },
   );
 
@@ -14345,7 +14380,7 @@ const make = Effect.gen(function* () {
       hasSucceeded,
     });
     // T3o: a suspension applied while this step's worker was away paused nothing there; a step
-    // still working is stopped now (T3O-159). A finished one advances, which ends the suspension.
+    // still working is stopped now (T3O-159). A finished one settles; what follows waits for the lift.
     if (
       decision.kind !== "advance" &&
       isBoardCardSuspended(card) &&
