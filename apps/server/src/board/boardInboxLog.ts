@@ -7,6 +7,7 @@
 import {
   BOARD_INBOX_MEASURES_WINDOW_DAYS,
   parseBoardInboxCardItemKey,
+  type BoardCard,
   type BoardInboxMeasures,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -16,6 +17,10 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlSchema from "effect/sql/SqlSchema";
 
 const OpenRow = Schema.Struct({ id: Schema.Number, itemKey: Schema.String });
+
+/** Why a wait ended. Only `resolved` (the cause cleared or a person answered) is a wait the
+    measures count; a park or an Eliminate set the request aside unanswered. */
+export type BoardInboxLogCloseReason = "resolved" | "parked" | "eliminated" | "archived";
 const ClosedRow = Schema.Struct({ openedAt: Schema.String, closedAt: Schema.String });
 
 export interface BoardInboxLogItem {
@@ -28,6 +33,8 @@ export interface BoardInboxLogDiff {
   readonly opened: ReadonlyArray<BoardInboxLogItem>;
   /** Open rows whose item is gone. */
   readonly closedIds: ReadonlyArray<number>;
+  /** Each closed row's reason, by id. */
+  readonly closedBy: ReadonlyMap<number, BoardInboxLogCloseReason>;
 }
 
 /**
@@ -39,6 +46,8 @@ export function diffBoardInboxLog(
   open: ReadonlyArray<{ readonly id: number; readonly itemKey: string }>,
   items: ReadonlyArray<BoardInboxLogItem>,
   uncertainCardIds: ReadonlySet<string> = new Set(),
+  /** Cards whose items left because a person set the card aside, and how. */
+  setAside: ReadonlyMap<string, Exclude<BoardInboxLogCloseReason, "resolved">> = new Map(),
 ): BoardInboxLogDiff {
   const openKeys = new Set(open.map((row) => row.itemKey));
   const liveKeys = new Set(items.map((item) => item.itemKey));
@@ -46,12 +55,32 @@ export function diffBoardInboxLog(
     const cardId = parseBoardInboxCardItemKey(itemKey)?.cardId;
     return cardId !== undefined && uncertainCardIds.has(cardId);
   };
+  const closed = open.filter((row) => !liveKeys.has(row.itemKey) && !uncertain(row.itemKey));
   return {
     opened: items.filter((item) => !openKeys.has(item.itemKey)),
-    closedIds: open
-      .filter((row) => !liveKeys.has(row.itemKey) && !uncertain(row.itemKey))
-      .map((row) => row.id),
+    closedIds: closed.map((row) => row.id),
+    closedBy: new Map(
+      closed.map((row) => {
+        const cardId = parseBoardInboxCardItemKey(row.itemKey)?.cardId;
+        return [row.id, (cardId === undefined ? undefined : setAside.get(cardId)) ?? "resolved"];
+      }),
+    ),
   };
+}
+
+/** The cards a person set aside, and how, so their open waits close as not answered. */
+export function inboxLogSetAside(
+  cards: ReadonlyArray<Pick<BoardCard, "id" | "archivedAt" | "suspension" | "worktree">>,
+): ReadonlyMap<string, Exclude<BoardInboxLogCloseReason, "resolved">> {
+  const setAside = new Map<string, Exclude<BoardInboxLogCloseReason, "resolved">>();
+  for (const card of cards) {
+    const eliminated =
+      card.suspension?.kind === "eliminating" || card.worktree?.removal === "eliminate";
+    if (eliminated) setAside.set(card.id, "eliminated");
+    else if (card.archivedAt !== null) setAside.set(card.id, "archived");
+    else if (card.suspension != null) setAside.set(card.id, "parked");
+  }
+  return setAside;
 }
 
 /** The median of a non-empty list of numbers. */
@@ -111,33 +140,39 @@ export function makeBoardInboxLogQueries(sql: SqlClient.SqlClient) {
     execute: ({ since }) => sql`
       SELECT opened_at AS "openedAt", closed_at AS "closedAt"
       FROM board_inbox_item_log
-      WHERE closed_at IS NOT NULL AND closed_at >= ${since}
+      WHERE closed_at IS NOT NULL AND closed_at >= ${since} AND closed_by = 'resolved'
     `,
   });
+  const trimClosedBefore = SqlSchema.void({
+    Request: Schema.Struct({ before: Schema.String }),
+    execute: ({ before }) => sql`
+      DELETE FROM board_inbox_item_log WHERE closed_at IS NOT NULL AND closed_at < ${before}
+    `,
+  });
+  const windowStart = (now: number) =>
+    DateTime.formatIso(DateTime.makeUnsafe(now - BOARD_INBOX_MEASURES_WINDOW_DAYS * 86_400_000));
 
   return {
     listOpen: () => listOpen(undefined),
-    /** Opens and closes rows so the open set matches `items`; returns what it changed. */
+    /** Opens and closes rows so the open set matches `items`, and drops closed rows older than
+        the measures window; returns what it changed. */
     sync: Effect.fnUntraced(function* (input: {
       readonly items: ReadonlyArray<BoardInboxLogItem>;
       readonly now: string;
       readonly uncertainCardIds?: ReadonlySet<string>;
+      readonly setAside?: ReadonlyMap<string, Exclude<BoardInboxLogCloseReason, "resolved">>;
     }) {
       const open = yield* listOpen(undefined);
-      const diff = diffBoardInboxLog(open, input.items, input.uncertainCardIds);
-      // `resolved` until a server-handled command says otherwise (A2's eliminate, B's park).
+      const diff = diffBoardInboxLog(open, input.items, input.uncertainCardIds, input.setAside);
       for (const id of diff.closedIds) {
-        yield* close({ id, closedAt: input.now, closedBy: "resolved" });
+        yield* close({ id, closedAt: input.now, closedBy: diff.closedBy.get(id) ?? "resolved" });
       }
       for (const item of diff.opened) yield* insert({ ...item, openedAt: input.now });
+      yield* trimClosedBefore({ before: windowStart(Date.parse(input.now)) });
       return diff;
     }),
-    /** The last window's measures, over the waits that ended in it. */
+    /** The last window's measures, over the waits that ended in it with an answer. */
     measures: (now: number) =>
-      listClosedSince({
-        since: DateTime.formatIso(
-          DateTime.makeUnsafe(now - BOARD_INBOX_MEASURES_WINDOW_DAYS * 86_400_000),
-        ),
-      }).pipe(Effect.map(boardInboxMeasuresFromRows)),
+      listClosedSince({ since: windowStart(now) }).pipe(Effect.map(boardInboxMeasuresFromRows)),
   };
 }

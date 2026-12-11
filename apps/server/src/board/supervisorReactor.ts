@@ -277,6 +277,7 @@ import {
 } from "./ThreadGateway.ts";
 import type { BoardCommand } from "./decider.ts";
 import { boardCardInboxItemsForServer, boardThreadStateSource } from "./boardInboxServer.ts";
+import { inboxLogSetAside } from "./boardInboxLog.ts";
 import { syncCardThreadPullRequests } from "./cardThreadPullRequests.ts";
 import {
   confirmsRenamedRepositoryTarget,
@@ -15499,6 +15500,7 @@ const make = Effect.gen(function* () {
         .map((item) => ({ itemKey: item.key, cardId: item.cardId, type: item.type })),
       now: yield* nowIso,
       uncertainCardIds,
+      setAside: inboxLogSetAside(board.cards),
     });
   }).pipe(
     Effect.catchCause((cause) =>

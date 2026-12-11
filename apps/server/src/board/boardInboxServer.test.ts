@@ -23,7 +23,11 @@ import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 
 import { BoardQueries } from "./BoardQueries.ts";
-import { boardInboxMeasuresFromRows, diffBoardInboxLog } from "./boardInboxLog.ts";
+import {
+  boardInboxMeasuresFromRows,
+  diffBoardInboxLog,
+  inboxLogSetAside,
+} from "./boardInboxLog.ts";
 import {
   boardCardInboxItemsForServer,
   boardCardInboxShellsForServer,
@@ -255,6 +259,13 @@ describe("boardCardInboxItemsForServer", () => {
   });
 });
 
+const parkedLater = {
+  kind: "later",
+  at: NOW,
+  until: null,
+  resumeStep: false,
+} as BoardCard["suspension"];
+
 describe("wait log", () => {
   it("opens new items, closes gone ones, and leaves an unreadable card's rows open", () => {
     const open = [
@@ -272,6 +283,32 @@ describe("wait log", () => {
     );
     expect(diff.opened.map((item) => item.itemKey)).toEqual(["card:d:failed:building"]);
     expect(diff.closedIds).toEqual([2]);
+    expect(diff.closedBy.get(2)).toBe("resolved");
+  });
+
+  it("closes a set-aside card's waits by how it was set aside", () => {
+    const setAside = inboxLogSetAside([
+      { id: BoardCardId.make("p"), archivedAt: null, suspension: parkedLater },
+      { id: BoardCardId.make("a"), archivedAt: NOW as BoardCard["archivedAt"] },
+      { id: BoardCardId.make("l"), archivedAt: null },
+    ]);
+    expect([...setAside]).toEqual([
+      ["p", "parked"],
+      ["a", "archived"],
+    ]);
+    const diff = diffBoardInboxLog(
+      [
+        { id: 1, itemKey: "card:p:question:building" },
+        { id: 2, itemKey: "card:l:question:building" },
+      ],
+      [],
+      new Set(),
+      setAside,
+    );
+    expect([...diff.closedBy]).toEqual([
+      [1, "parked"],
+      [2, "resolved"],
+    ]);
   });
 
   it("measures the median and total of the waits that ended", () => {
@@ -403,7 +440,7 @@ it.layer(makeBoardStackTestLayer("t3o-board-inbox-c-test-"))("inbox C on the sta
       expect(opened.opened).toHaveLength(1);
       // Listed again (a snooze, the silence cycles of one stall): the same row stays open.
       const again = yield* queries.boardInboxLogSync({ items: [item], now: NOW });
-      expect(again).toEqual({ opened: [], closedIds: [] });
+      expect(again).toEqual({ opened: [], closedIds: [], closedBy: new Map() });
       const closed = yield* queries.boardInboxLogSync({ items: [], now: LATER });
       expect(closed.closedIds).toHaveLength(1);
       const measures = yield* queries.boardInboxMeasures(Date.parse(LATER));
@@ -411,6 +448,24 @@ it.layer(makeBoardStackTestLayer("t3o-board-inbox-c-test-"))("inbox C on the sta
       // Outside the window, nothing counts.
       const later = yield* queries.boardInboxMeasures(Date.parse(LATER) + 8 * 86_400_000);
       expect(later.count).toBe(0);
+
+      // A wait a person set aside closes as such and is no answered wait.
+      const parked = { itemKey: "card:y:question:building", cardId: "y", type: "question" };
+      yield* queries.boardInboxLogSync({ items: [parked], now: NOW });
+      const setAside = yield* queries.boardInboxLogSync({
+        items: [],
+        now: LATER,
+        setAside: new Map([["y", "parked"]]),
+      });
+      expect([...setAside.closedBy.values()]).toEqual(["parked"]);
+      expect((yield* queries.boardInboxMeasures(Date.parse(LATER))).count).toBe(1);
+
+      // A sync past the window drops the closed rows, so the log stays bounded.
+      const pastWindow = DateTime.formatIso(
+        DateTime.makeUnsafe(Date.parse(LATER) + 8 * 86_400_000),
+      );
+      yield* queries.boardInboxLogSync({ items: [], now: pastWindow });
+      expect((yield* queries.boardInboxMeasures(Date.parse(LATER))).count).toBe(0);
     }),
   );
 });

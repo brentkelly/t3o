@@ -114,6 +114,7 @@ import { makeBoardEventStore } from "./boardEventStore.ts";
 import { boardInboxShellFromRows, makeBoardInboxQueries } from "./boardInboxStore.ts";
 import {
   makeBoardInboxLogQueries,
+  type BoardInboxLogCloseReason,
   type BoardInboxLogDiff,
   type BoardInboxLogItem,
 } from "./boardInboxLog.ts";
@@ -202,7 +203,7 @@ const BoardCardDbRow = Schema.Struct({
   pendingSplitApproval: Schema.NullOr(Schema.fromJsonString(BoardPendingSplitApproval)),
   // T3o: NULL before migration 083's backfill, and when no gate attempt is blocked (T3O-115).
   stageEnteredAt: Schema.NullOr(IsoDateTime),
-  // T3o: NULL before migration 089 and on every card not in focus (T3O-161).
+  // T3o: NULL before migration 090 and on every card not in focus (T3O-161).
   focusedAt: Schema.NullOr(IsoDateTime),
   gateBlock: Schema.NullOr(Schema.fromJsonString(BoardCardGateBlock)),
   // T3o: NULL before migration 089 and whenever the card is not suspended (T3O-159).
@@ -558,7 +559,7 @@ const BoardCardStepStateDbRow = Schema.Struct({
   autoAnsweredAt: Schema.NullOr(IsoDateTime),
   // T3o: NULL before migration 088 and while the step is not parked (T3O-158).
   parkedAt: Schema.NullOr(IsoDateTime),
-  // T3o: NULL before migration 089 and outside a stall episode (T3O-161).
+  // T3o: NULL before migration 090 and outside a stall episode (T3O-161).
   stallSince: Schema.NullOr(IsoDateTime),
   humanInLoop: Schema.Int,
   maxAttempts: BoardCardStepState.fields.maxAttempts,
@@ -5099,6 +5100,7 @@ export interface BoardQueriesShape {
     readonly items: ReadonlyArray<BoardInboxLogItem>;
     readonly now: string;
     readonly uncertainCardIds?: ReadonlySet<string>;
+    readonly setAside?: ReadonlyMap<string, Exclude<BoardInboxLogCloseReason, "resolved">>;
   }) => Effect.Effect<BoardInboxLogDiff, ProjectionRepositoryError>;
   /** T3o: the inbox header's wait measures (T3O-161). */
   readonly boardInboxMeasures: (
