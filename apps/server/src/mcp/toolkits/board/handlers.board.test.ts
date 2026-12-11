@@ -2668,6 +2668,49 @@ it.layer(makeLayer("t3o-board-mcp-test-"))("board mcp toolkit", (it) => {
   // The card lifecycle verbs take an explicit card id, so each case works on a card of its own
   // (`seedOwnCard`), never the shared `card-1` that earlier tests assert on.
 
+  it.effect("board_inbox_act snoozes a card's item by its key and brings it back (T3O-158)", () =>
+    Effect.gen(function* () {
+      const { ownCard } = yield* seedOwnCard("inbox-act");
+      const stageOf = Effect.map(
+        (yield* BoardEngine).getReadModel,
+        (model) => model.board?.cards.find((card) => card.id === ownCard)?.stage,
+      );
+      const stage = yield* stageOf;
+      const snoozed = yield* boardHandlers
+        .board_inbox_act({
+          itemKey: `card:CARD-1:plan:${stage}`,
+          action: "snooze",
+          until: "2099-01-01T09:00:00.000Z",
+        })
+        .pipe(withScope(orphanThread));
+      assert.strictEqual(snoozed.itemKey, `card:${ownCard}:plan:${stage}`);
+      assert.strictEqual(snoozed.key, "CARD-1");
+      const inboxOf = Effect.map((yield* BoardEngine).getReadModel, (model) => model.board?.inbox);
+      assert.deepStrictEqual(
+        (yield* inboxOf)?.snoozes.map((entry) => [entry.itemKey, entry.count]),
+        [[snoozed.itemKey, 1]],
+      );
+
+      yield* boardHandlers
+        .board_inbox_act({ itemKey: snoozed.itemKey, action: "unsnooze" })
+        .pipe(withScope(orphanThread));
+      assert.isUndefined(yield* inboxOf);
+
+      const malformed = yield* Effect.flip(
+        boardHandlers
+          .board_inbox_act({ itemKey: "CARD-1", action: "acknowledge" })
+          .pipe(withScope(orphanThread)),
+      );
+      assert.strictEqual(malformed.code, "invalid-input");
+      // Only an Info item is acknowledged; a plan item is refused.
+      yield* Effect.flip(
+        boardHandlers
+          .board_inbox_act({ itemKey: snoozed.itemKey, action: "acknowledge" })
+          .pipe(withScope(orphanThread)),
+      );
+    }),
+  );
+
   it.effect(
     "board_archive_card takes the card off the board, board_unarchive_card puts it back",
     () =>
