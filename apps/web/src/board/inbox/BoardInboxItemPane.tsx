@@ -10,6 +10,7 @@ import {
   liveBoardCardDependents,
   type BoardInboxCardItem,
   type BoardInboxItem,
+  type BoardParkList,
   type EnvironmentId,
   type ProjectIconColor,
   type ProjectId,
@@ -28,11 +29,15 @@ import { useEnvironmentThread } from "../../state/threads";
 import { BoardInboxSnoozePopover } from "./BoardInboxSnoozePopover";
 import { BoardInboxTag, BoardInboxTypeLabel, useBoardInboxThreadRef } from "./BoardInboxRow";
 import {
-  BOARD_INBOX_NUDGE_TEXT,
+  BOARD_INBOX_RECHECK_TEXT,
   boardInboxAge,
+  boardInboxAskedBeforePark,
+  boardInboxCanPark,
+  BOARD_INBOX_NUDGE_TEXT,
   boardInboxLastNudgeAt,
   boardInboxNudgeable,
   boardInboxEliminateCopy,
+  boardInboxParkEffect,
   boardInboxPrompt,
   boardInboxRetryAction,
   boardInboxWait,
@@ -72,6 +77,8 @@ export interface BoardInboxPaneShortcuts {
   readonly answer: string | null;
   readonly snooze: string | null;
   readonly eliminate: string | null;
+  readonly later: string | null;
+  readonly someday: string | null;
 }
 
 function TriageButton({
@@ -154,6 +161,46 @@ function EliminateConfirm({
   );
 }
 
+/** T3o: a structured request asked before the card was parked (T3O-160). The promote left it
+    pending; this says so and offers the re-check turn. Subscribes to the card's detail only for
+    an item that holds such a request. */
+function AskedBeforeParking({
+  item,
+  boardEnvironmentId,
+  askedAt,
+  now,
+  disabled,
+  onRecheck,
+}: {
+  readonly item: BoardInboxCardItem;
+  readonly boardEnvironmentId: EnvironmentId;
+  readonly askedAt: string;
+  readonly now: number;
+  readonly disabled: boolean;
+  readonly onRecheck: () => void;
+}) {
+  const detail = useAtomValue(
+    boardEnvironment.cardDetailValueAtom({
+      environmentId: boardEnvironmentId,
+      cardId: BoardCardId.make(item.cardId),
+    }),
+  );
+  if (detail === null || boardInboxAskedBeforePark(detail.activity, askedAt) === null) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted px-3 py-2 text-board-12-5 text-muted-foreground">
+      <span className="flex-1">
+        Asked before parking ({boardInboxAge(Date.parse(askedAt), now)} ago)
+      </span>
+      <TriageButton
+        disabled={disabled}
+        effect="Asks the agent whether the question still stands"
+        label="Ask agent to re-check"
+        onClick={onRecheck}
+      />
+    </div>
+  );
+}
+
 export function BoardInboxItemPane({
   item,
   gone,
@@ -168,6 +215,7 @@ export function BoardInboxItemPane({
   eliminateArmed,
   eliminateOtherItems,
   onEliminate,
+  onPark,
   onOpen,
   onAnswered,
   replyRef,
@@ -188,6 +236,8 @@ export function BoardInboxItemPane({
   /** The card's other open items, named in its Eliminate confirmation. */
   readonly eliminateOtherItems: ReadonlyArray<string>;
   readonly onEliminate: () => void;
+  /** T3o: park the item's card (T3O-160). */
+  readonly onPark: (list: BoardParkList) => void;
   readonly onOpen: () => void;
   readonly onAnswered: () => void;
   readonly replyRef?: (element: HTMLTextAreaElement | null) => void;
@@ -418,6 +468,25 @@ export function BoardInboxItemPane({
             )}
           </div>
         ) : null}
+        {card !== null && gone === null && userInput !== null && ref !== null && shell !== null ? (
+          <AskedBeforeParking
+            askedAt={userInput.createdAt}
+            boardEnvironmentId={boardEnvironmentId}
+            disabled={sending}
+            item={card}
+            now={now}
+            onRecheck={() =>
+              run(() =>
+                actions.sendInstruction(
+                  ref.environmentId,
+                  ref.threadId as ThreadId,
+                  BOARD_INBOX_RECHECK_TEXT,
+                  shell,
+                ),
+              )
+            }
+          />
+        ) : null}
         {userInput !== null && question === null ? (
           <p className="text-board-12-5 text-muted-foreground">
             The agent asked {userInput.questions.length} questions. Open the thread to answer them.
@@ -563,6 +632,24 @@ export function BoardInboxItemPane({
             open={snoozeOpen}
             shortcut={shortcuts.snooze}
           />
+        ) : null}
+        {gone === null && boardInboxCanPark(item) ? (
+          <>
+            <TriageButton
+              disabled={sending}
+              effect={boardInboxParkEffect(item.cardKey, "later", eliminateOtherItems.length)}
+              label="Later"
+              onClick={() => onPark("later")}
+              shortcut={shortcuts.later}
+            />
+            <TriageButton
+              disabled={sending}
+              effect={boardInboxParkEffect(item.cardKey, "someday", eliminateOtherItems.length)}
+              label="Someday/Maybe"
+              onClick={() => onPark("someday")}
+              shortcut={shortcuts.someday}
+            />
+          </>
         ) : null}
         {item.kind === "thread" && gone === null ? (
           <TriageButton

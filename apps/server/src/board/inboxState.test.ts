@@ -19,6 +19,7 @@ import * as Layer from "effect/Layer";
 import { assert, describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
+import { boardInboxShellFromRows } from "./boardInboxStore.ts";
 import { boardDecidedEvents, type BoardCommand } from "./decider.ts";
 import { decideBoardCommandOnModel } from "./decisionContext.testkit.ts";
 import { projectBoardEvent, type BoardReadModel } from "./projector.ts";
@@ -259,6 +260,38 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("operator inbox s
           ),
         );
         assert.strictEqual(refused._tag, "BoardCommandInvariantError");
+      }),
+    );
+  });
+
+  describe("review reminders (T3O-160)", () => {
+    it.effect("review-done is kept through a card's stage change and read back from its rows", () =>
+      Effect.gen(function* () {
+        const { model } = yield* run({ board: baseBoard() }, snooze(KEY));
+        const reviewed = yield* run(model, {
+          type: "board.inbox.review-done",
+          commandId: CommandId.make("cmd-review-done"),
+          list: "later",
+          createdAt: NOW,
+        });
+        const review = { list: "later", doneAt: NOW, snoozedUntil: null };
+        expect(reviewed.model.board?.inbox?.reviews).toEqual([review]);
+        const card = reviewed.model.board?.cards.find(
+          (entry) => entry.id === "card-1",
+        ) as BoardCard;
+        const moved = yield* foldCard(
+          reviewed.model,
+          { ...card, stage: BoardStageId.make("review") },
+          "board.card-moved",
+        );
+        expect(moved.board?.inbox).toEqual({ snoozes: [], acknowledged: [], reviews: [review] });
+        expect(
+          boardInboxShellFromRows([
+            { key: "epoch", value: JSON.stringify(NOW) },
+            { key: "review:later", value: JSON.stringify(review) },
+            { key: "review:someday", value: "not json" },
+          ]),
+        ).toEqual({ epoch: NOW, snoozes: [], acknowledged: [], reviews: [review] });
       }),
     );
   });

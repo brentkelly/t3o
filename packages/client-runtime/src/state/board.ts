@@ -143,6 +143,16 @@ import {
   uneliminateBoardCard,
   type EliminateBoardCardInput,
   type UneliminateBoardCardInput,
+  parkBoardCard,
+  promoteBoardCard,
+  setBoardCardPark,
+  markBoardInboxReviewDone,
+  snoozeBoardInboxReview,
+  type ParkBoardCardInput,
+  type PromoteBoardCardInput,
+  type SetBoardCardParkInput,
+  type BoardInboxReviewDoneInput,
+  type SnoozeBoardInboxReviewInput,
   undeleteBoardLabel,
   unlinkBoardCardThread,
   updateBoardCard,
@@ -1366,6 +1376,19 @@ export function createBoardEnvironmentAtoms<R, ER>(
       label: "environment-data:commands:board:uneliminate-card",
       execute: (input: UneliminateBoardCardInput) => uneliminateBoardCard(input),
     }),
+    // T3o: park, promote and re-park (T3O-160).
+    parkCard: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:board:park-card",
+      execute: (input: ParkBoardCardInput) => parkBoardCard(input),
+    }),
+    promoteCard: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:board:promote-card",
+      execute: (input: PromoteBoardCardInput) => promoteBoardCard(input),
+    }),
+    setCardPark: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:board:set-card-park",
+      execute: (input: SetBoardCardParkInput) => setBoardCardPark(input),
+    }),
     /** Irreversible: the card, its threads, its worktree and its branches all
         go. Only ever wire this to a confirmed user action. */
     deleteCard: createEnvironmentCommand(runtime, {
@@ -1404,6 +1427,15 @@ export function createBoardEnvironmentAtoms<R, ER>(
     unacknowledgeInboxItems: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:board:inbox-unacknowledge",
       execute: (input: UnacknowledgeBoardInboxItemsInput) => unacknowledgeBoardInboxItems(input),
+    }),
+    // T3o: the parked lists' review reminders (T3O-160).
+    markInboxReviewDone: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:board:inbox-review-done",
+      execute: (input: BoardInboxReviewDoneInput) => markBoardInboxReviewDone(input),
+    }),
+    snoozeInboxReview: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:board:inbox-snooze-review",
+      execute: (input: SnoozeBoardInboxReviewInput) => snoozeBoardInboxReview(input),
     }),
     // T3o: the operator's focus cards (T3O-161).
     setCardFocus: createEnvironmentCommand(runtime, {

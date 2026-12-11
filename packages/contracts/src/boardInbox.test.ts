@@ -6,6 +6,7 @@ import {
   BOARD_SEED_STAGE_IDS,
   BOARD_SEED_STAGES,
   BoardCardId,
+  CommandId,
   ProjectId,
   ThreadId,
   withBoardStepParkStamp,
@@ -13,12 +14,18 @@ import {
   type BoardCardStepState,
 } from "./index.ts";
 import {
+  BOARD_INBOX_REVIEW_INTERVAL_MS,
   BOARD_INBOX_THREAD_STALL_MS,
   boardCardFocusActive,
   boardCardInboxItem,
   boardCardInboxWorking,
   boardCardStallNeedsHuman,
   boardInboxFocusCardIds,
+  boardInboxReviewClock,
+  boardInboxReviewStates,
+  boardParkedCards,
+  decideBoardInboxCommand,
+  normalizeBoardInboxState,
   boardInboxClockPass,
   boardInboxOlderThreadCount,
   boardInboxRecommendedOption,
@@ -517,6 +524,172 @@ describe("withBoardStepParkStamp", () => {
     );
     expect(resumed.parkedAt).toBeUndefined();
     expect(withBoardStepParkStamp(resumed, step("paused"), LATER).parkedAt).toBe(LATER);
+  });
+});
+
+describe("parked lists and their reviews (T3O-160)", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const at = isoAt;
+  const epochMs = Date.parse(EPOCH);
+  const parked = (
+    id: string,
+    list: "later" | "someday",
+    parkedAt: number,
+    until: number | null = null,
+  ): BoardCardShell =>
+    shell({
+      cardId: BoardCardId.make(id),
+      key: id,
+      suspension: list,
+      park: [at(parkedAt), until === null ? null : at(until)],
+    });
+
+  it("a parked card raises no item and is not Working", () => {
+    const card = parked("c-1", "later", epochMs);
+    expect(boardCardInboxItem({ ...card, awaitingInput: true }, ctx())).toBe(null);
+    expect(boardCardInboxWorking({ ...card, queued: true })).toBe(false);
+  });
+
+  it("lists a list's cards oldest first, keeping dated ones apart", () => {
+    const cards = [
+      parked("new", "later", epochMs + 2 * DAY),
+      parked("old", "later", epochMs),
+      parked("dated", "later", epochMs + DAY, epochMs + 9 * DAY),
+      parked("other", "someday", epochMs),
+      shell({ cardId: BoardCardId.make("plain") }),
+    ];
+    const { undated, dated } = boardParkedCards(cards, "later");
+    expect(undated.map((card) => card.cardId)).toEqual(["old", "new"]);
+    expect(dated.map((card) => card.cardId)).toEqual(["dated"]);
+  });
+
+  it("Later falls due a week after the last review and is overdue at two", () => {
+    const cards = [parked("c-1", "later", epochMs), parked("c-2", "later", epochMs + DAY)];
+    const states = boardInboxReviewStates({ cards, reviews: undefined, epoch: EPOCH });
+    expect(states).toHaveLength(1);
+    const [state] = states;
+    expect(state!.dueAt).toBe(epochMs + BOARD_INBOX_REVIEW_INTERVAL_MS.later);
+    const before = boardInboxReviewClock(states, epochMs + 6 * DAY);
+    expect(before.items).toEqual([]);
+    expect(before.nextBoundary).toBe(epochMs + 7 * DAY);
+    const due = boardInboxReviewClock(states, epochMs + 7 * DAY);
+    expect(due.items.map((item) => [item.key, item.count, item.overdue])).toEqual([
+      ["review:later", 2, false],
+    ]);
+    expect(due.overdue).toEqual([]);
+    expect(due.nextBoundary).toBe(epochMs + 14 * DAY);
+    const overdue = boardInboxReviewClock(states, epochMs + 14 * DAY);
+    expect(overdue.items[0]?.overdue).toBe(true);
+    expect(overdue.overdue.map((item) => item.oldestAt)).toEqual([at(epochMs)]);
+  });
+
+  it("counts from the oldest park when that is later than the last review", () => {
+    // The epoch is 20 days old when the first card is parked: no reminder, no overdue chip.
+    const parkedAt = epochMs + 20 * DAY;
+    const states = boardInboxReviewStates({
+      cards: [parked("c-1", "later", parkedAt)],
+      reviews: undefined,
+      epoch: EPOCH,
+    });
+    const atPark = boardInboxReviewClock(states, parkedAt);
+    expect(atPark.items).toEqual([]);
+    expect(atPark.overdue).toEqual([]);
+    expect(atPark.nextBoundary).toBe(parkedAt + 7 * DAY);
+    expect(boardInboxReviewClock(states, parkedAt + 7 * DAY).items).toHaveLength(1);
+    expect(boardInboxReviewClock(states, parkedAt + 14 * DAY).overdue).toHaveLength(1);
+  });
+
+  it("Someday/Maybe falls due at 30 days, counted from its last review", () => {
+    const cards = [parked("c-1", "someday", epochMs)];
+    const doneAt = epochMs + 40 * DAY;
+    const states = boardInboxReviewStates({
+      cards,
+      reviews: [{ list: "someday", doneAt: at(doneAt), snoozedUntil: null }],
+      epoch: EPOCH,
+    });
+    expect(boardInboxReviewClock(states, doneAt + 29 * DAY).items).toEqual([]);
+    expect(boardInboxReviewClock(states, doneAt + 30 * DAY).items).toHaveLength(1);
+    expect(boardInboxReviewClock(states, doneAt + 60 * DAY).overdue).toHaveLength(1);
+  });
+
+  it("raises no reminder while the list has nothing reviewable", () => {
+    const dated = [parked("c-1", "later", epochMs, epochMs + 30 * DAY)];
+    expect(boardInboxReviewStates({ cards: dated, reviews: undefined, epoch: EPOCH })).toEqual([]);
+    expect(boardInboxReviewStates({ cards: [], reviews: undefined, epoch: EPOCH })).toEqual([]);
+  });
+
+  it("a snooze hides a due reminder until it ends, but not the overdue chip", () => {
+    const cards = [parked("c-1", "later", epochMs)];
+    const now = epochMs + 15 * DAY;
+    const states = boardInboxReviewStates({
+      cards,
+      reviews: [{ list: "later", doneAt: null, snoozedUntil: at(now + DAY) }],
+      epoch: EPOCH,
+    });
+    const snoozed = boardInboxReviewClock(states, now);
+    expect(snoozed.items).toEqual([]);
+    expect(snoozed.overdue).toHaveLength(1);
+    expect(snoozed.nextBoundary).toBe(now + DAY);
+    expect(boardInboxReviewClock(states, now + DAY).items).toHaveLength(1);
+  });
+
+  const board = { cards: [], inbox: { snoozes: [], acknowledged: [] } };
+
+  it("review-done records now and clears a snooze; other inbox commands keep it", () => {
+    const done = decideBoardInboxCommand(board, {
+      type: "board.inbox.review-done",
+      commandId: CommandId.make("cmd-1"),
+      list: "someday",
+      createdAt: LATER,
+    });
+    if ("error" in done) throw new Error(done.error);
+    expect(done.state.reviews).toEqual([{ list: "someday", doneAt: LATER, snoozedUntil: null }]);
+    expect(normalizeBoardInboxState(done.state)).toEqual(done.state);
+    const acknowledged = {
+      ...done.state,
+      acknowledged: [
+        {
+          itemKey: "card:x:info:done",
+          cardId: BoardCardId.make("x"),
+          stageId: BOARD_SEED_STAGE_IDS.done,
+        },
+      ],
+    };
+    const unacknowledged = decideBoardInboxCommand(
+      { cards: [], inbox: acknowledged },
+      {
+        type: "board.inbox.unacknowledge",
+        commandId: CommandId.make("cmd-2"),
+        itemKeys: ["card:x:info:done"],
+        createdAt: LATER,
+      },
+    );
+    if ("error" in unacknowledged) throw new Error(unacknowledged.error);
+    expect(unacknowledged.state.acknowledged).toEqual([]);
+    expect(unacknowledged.state.reviews).toEqual(done.state.reviews);
+  });
+
+  it("a review snooze caps at a day and must end in the future", () => {
+    const now = Date.parse(LATER);
+    const capped = decideBoardInboxCommand(board, {
+      type: "board.inbox.snooze-review",
+      commandId: CommandId.make("cmd-1"),
+      list: "later",
+      until: at(now + 3 * DAY),
+      createdAt: LATER,
+    });
+    if ("error" in capped) throw new Error(capped.error);
+    expect(capped.state.reviews).toEqual([
+      { list: "later", doneAt: null, snoozedUntil: at(now + DAY) },
+    ]);
+    const past = decideBoardInboxCommand(board, {
+      type: "board.inbox.snooze-review",
+      commandId: CommandId.make("cmd-2"),
+      list: "later",
+      until: EARLIER,
+      createdAt: LATER,
+    });
+    expect("error" in past).toBe(true);
   });
 });
 

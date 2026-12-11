@@ -348,7 +348,9 @@ function withBoardInbox(
   const pruned = pruneBoardInboxForCard(board.inbox, cardId, liveStage);
   if (pruned === board.inbox) return board;
   const { inbox: _previous, ...rest } = board;
-  return pruned.snoozes.length === 0 && pruned.acknowledged.length === 0
+  return pruned.snoozes.length === 0 &&
+    pruned.acknowledged.length === 0 &&
+    pruned.reviews === undefined
     ? rest
     : { ...rest, inbox: pruned };
 }
@@ -853,7 +855,10 @@ export function projectBoardEvent<M extends BoardReadModel>(
         Effect.map((payload) => {
           const { inbox: _previous, ...rest } = model.board ?? EMPTY_BOARD_STATE;
           const state = normalizeBoardInboxState(payload.state);
-          const empty = state.snoozes.length === 0 && state.acknowledged.length === 0;
+          const empty =
+            state.snoozes.length === 0 &&
+            state.acknowledged.length === 0 &&
+            state.reviews === undefined;
           return { ...model, board: empty ? rest : { ...rest, inbox: state } };
         }),
       );

@@ -159,6 +159,9 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "alt+a", command: "inbox.answer", when: "inboxFocus" },
   { key: "alt+s", command: "inbox.snooze", when: "inboxFocus" },
   { key: "alt+e", command: "inbox.eliminate", when: "inboxFocus" },
+  // T3o: park the item's card (T3O-160).
+  { key: "alt+l", command: "inbox.later", when: "inboxFocus" },
+  { key: "alt+m", command: "inbox.someday", when: "inboxFocus" },
 ];
 
 function normalizeKeyToken(token: string): string {

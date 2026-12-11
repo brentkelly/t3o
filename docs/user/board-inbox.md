@@ -71,6 +71,38 @@ back as it was. Moving the card,
 or typing into its thread, also calls it off. After that it is an archived card: restore it from
 the archive (its worktree is not recreated until it needs one).
 
+## Later and Someday/Maybe
+
+**Later** and **Someday/Maybe** park a card you are not going to deal with now. Snooze hides one
+request for a few hours; parking puts the whole card aside. A parked card stays in its stage with its
+branch, worktree and pull request, but nothing runs on it: its agent is paused, no automation moves
+it, and a scheduled start is cleared. Its snoozed items leave the inbox with it. The card shows a
+**Parked** mark on the board.
+
+Park a card from its inbox item (a question, an approval, a failure or a stall), from the card
+itself, from its right-click menu or from the command palette. On a phone, swipe left to park in
+Later. **Promote** puts it back where it was: a paused step carries on, and if the agent asked a
+question before the park, it is asked to check whether the question still stands. A card in Later
+can also wait until a date: on that date it comes back to the Later list, still parked, rather
+than starting work on its own. You can't park a group, or a card already split into cards: park
+its cards instead.
+
+The **Later** and **Someday/Maybe** pills list what is parked, oldest first, with where each card
+stopped and what it kept.
+
+### Reviews
+
+Each list asks to be reviewed: Later every week, Someday/Maybe every month. When one is due, a
+**Review** row appears at the end of Needs you; at twice the interval the inbox header shows an
+amber **review overdue** chip. **Tomorrow** puts the reminder off for a day.
+
+The review walks the list oldest first. For each card choose **Promote**, **Keep**, **Move** to the
+other list, **Eliminate**, or **Park until** a date. A decided row shows what you chose, with
+**Undo**; undoing an Eliminate parks the card again. Tick several cards to move or eliminate them
+together (eliminating asks once). Cards parked until a date are listed apart: they come back on
+their own. The weekly Later review also lists what is snoozed. **Review done** restarts the
+list's clock.
+
 Snooze, acknowledge and archive can be undone for a few seconds with the toast's undo or
 <kbd>Ctrl</kbd>+<kbd>Z</kbd> (<kbd>⌘</kbd>+<kbd>Z</kbd> on a Mac). An answer cannot be undone: the
 agent has it.
@@ -102,19 +134,27 @@ wait and the total.
 | <kbd>Alt</kbd>+<kbd>A</kbd>             | Answer with the recommended option, or acknowledge |
 | <kbd>Alt</kbd>+<kbd>S</kbd>             | Snooze                                             |
 | <kbd>Alt</kbd>+<kbd>E</kbd>, twice      | Archive a plain thread, or eliminate a card        |
+| <kbd>Alt</kbd>+<kbd>L</kbd>             | Park the card in Later                             |
+| <kbd>Alt</kbd>+<kbd>M</kbd>             | Park the card in Someday/Maybe                     |
 | <kbd>R</kbd>                            | Write a reply                                      |
-| <kbd>Tab</kbd>                          | Switch between Needs you, Working and Snoozed      |
+| <kbd>Tab</kbd>                          | Switch between the lists                           |
 | <kbd>Esc</kbd>                          | Back to the list from an item on a phone           |
 
 The <kbd>Alt</kbd> keys can be changed in [Keybindings](./keybindings.md) (`inbox.answer`,
-`inbox.snooze`, `inbox.eliminate`).
+`inbox.snooze`, `inbox.eliminate`, `inbox.later`, `inbox.someday`).
+
+In a review, <kbd>↑</kbd> / <kbd>↓</kbd> move between cards, and <kbd>Alt</kbd> with
+<kbd>P</kbd>, <kbd>K</kbd>, <kbd>M</kbd>, <kbd>E</kbd> or <kbd>U</kbd> promotes, keeps, moves,
+eliminates or parks the card until a date. <kbd>Alt</kbd>+<kbd>D</kbd> finishes the review.
 
 ## On a phone
 
 An item opens full screen with previous and next buttons and the actions in a bar at the bottom.
-Swipe right to snooze.
+Swipe right to snooze, left to park in Later. A review is one column, with the snoozed items
+below the cards.
 
 ## Agents
 
-An agent can read your inbox, set or clear a card's focus, and snooze, bring back or acknowledge a
-card's inbox item when you ask it to. Answering stays in the item's own thread.
+An agent can read your inbox, set or clear a card's focus, snooze, bring back or acknowledge a
+card's inbox item, and park or promote a card when you ask it to. Answering stays in the item's
+own thread.

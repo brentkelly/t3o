@@ -2383,12 +2383,43 @@ export type BoardCardGateBlock = typeof BoardCardGateBlock.Type;
  * archives the card once `commitAt` has passed. `resumeStep` says a running or stalled step was
  * paused by the suspension, so lifting it requeues that step.
  */
-export const BoardCardSuspension = Schema.Struct({
+export const BoardCardEliminatingSuspension = Schema.Struct({
   kind: Schema.Literal("eliminating"),
   at: IsoDateTime,
   commitAt: IsoDateTime,
   resumeStep: Schema.Boolean,
+  /** T3o: the park an Eliminate replaced (T3O-160), so its Undo parks the card again. */
+  parked: Schema.optionalKey(
+    Schema.Struct({
+      list: Schema.Literals(["later", "someday"]),
+      at: IsoDateTime,
+      until: Schema.NullOr(IsoDateTime),
+    }),
+  ),
 });
+
+/** T3o: the two lists a card can be parked in (T3O-160). The UI says "parked"; in code it is a
+    suspension, since `BOARD_PARKED_STEP_STATUSES` already names a stalled or paused step. */
+export const BoardParkList = Schema.Literals(["later", "someday"]);
+export type BoardParkList = typeof BoardParkList.Type;
+
+/**
+ * T3o: a card parked by a human in Later or Someday/Maybe (T3O-160). It keeps its stage, thread
+ * and worktree and resumes at the same step on promote. While `until` is in the future the card
+ * skips reviews; once it passes, the tick clears it and moves the card to Later, never resuming.
+ */
+export const BoardCardParkSuspension = Schema.Struct({
+  kind: BoardParkList,
+  at: IsoDateTime,
+  until: Schema.NullOr(IsoDateTime),
+  resumeStep: Schema.Boolean,
+});
+export type BoardCardParkSuspension = typeof BoardCardParkSuspension.Type;
+
+export const BoardCardSuspension = Schema.Union([
+  BoardCardEliminatingSuspension,
+  BoardCardParkSuspension,
+]);
 export type BoardCardSuspension = typeof BoardCardSuspension.Type;
 export type BoardCardSuspensionKind = BoardCardSuspension["kind"];
 
@@ -2417,6 +2448,14 @@ export function boardSuspensionPausesStep(
     (state.status === "stalled" &&
       (state.stalledReason === "waiting-retry" || state.stalledReason === "usage-limit"))
   );
+}
+
+/** T3o: the card's park, or null when it is not parked (T3O-160). */
+export function boardCardPark(card: {
+  readonly suspension?: BoardCardSuspension | null | undefined;
+}): BoardCardParkSuspension | null {
+  const suspension = card.suspension;
+  return suspension != null && suspension.kind !== "eliminating" ? suspension : null;
 }
 
 /** Whether a card is in Eliminate's undo window. */
@@ -3392,10 +3431,40 @@ export const BOARD_SYSTEM_ACTOR: BoardActivityActor = {
  */
 /** T3o: what happened to a card's suspension (T3O-159): it began, or how it ended. */
 export const BoardCardSuspensionChange = Schema.Struct({
-  kind: Schema.Literal("eliminating"),
-  change: Schema.Literals(["started", "undone", "human-turn", "stage-change"]),
+  kind: Schema.Literals(["eliminating", "later", "someday"]),
+  /** T3o (T3O-160): `promoted` lifts a park; `changed` moves it between lists or changes its
+      date and lifts nothing; `returned` is the tick moving a park whose date passed to Later. */
+  change: Schema.Literals([
+    "started",
+    "undone",
+    "human-turn",
+    "stage-change",
+    "promoted",
+    "changed",
+    "returned",
+  ]),
+  /** T3o: when the lifted suspension began (T3O-160), so a promote can say how long it was parked. */
+  since: Schema.optionalKey(IsoDateTime),
 });
 export type BoardCardSuspensionChange = typeof BoardCardSuspensionChange.Type;
+
+/** T3o: how long a park stays undoable from its toast (T3O-160). */
+export const BOARD_PARK_UNDO_MS = 8_000;
+
+/**
+ * T3o: whether a promote lifted a park so soon it was that park's Undo (T3O-160): the toast's
+ * window plus slack for a slow round trip. Nothing waited, so nothing needs re-checking.
+ */
+export function boardPromoteIsParkUndo(since: string | undefined, liftedAt: string): boolean {
+  if (since === undefined) return false;
+  const parkedFor = Date.parse(liftedAt) - Date.parse(since);
+  return Number.isFinite(parkedFor) && parkedFor < BOARD_PARK_UNDO_MS * 4;
+}
+
+/** T3o: whether a suspension change ended it (T3O-160); `changed` and `returned` re-park. */
+export function isBoardSuspensionLift(change: BoardCardSuspensionChange["change"]): boolean {
+  return change !== "started" && change !== "changed" && change !== "returned";
+}
 
 export const BoardCardEditSummary = Schema.Struct({
   briefEdit: Schema.optionalKey(Schema.Literals(["appended", "section-replaced"])),
@@ -3891,11 +3960,23 @@ export const BoardInboxAcknowledgement = Schema.Struct({
 });
 export type BoardInboxAcknowledgement = typeof BoardInboxAcknowledgement.Type;
 
+/** T3o: a parked list's review reminder (T3O-160). A null `doneAt` means the inbox epoch: no
+    review has been done yet. A review snooze caps at a day. */
+export const BoardInboxReview = Schema.Struct({
+  list: BoardParkList,
+  doneAt: Schema.NullOr(IsoDateTime),
+  snoozedUntil: Schema.NullOr(IsoDateTime),
+});
+export type BoardInboxReview = typeof BoardInboxReview.Type;
+
 /** Inbox-only state, bounded: entries leave when their card changes stage or is archived.
     Both lists in item-key order so replay equals rehydration. */
 export const BoardInboxState = Schema.Struct({
   snoozes: Schema.Array(BoardInboxSnooze),
   acknowledged: Schema.Array(BoardInboxAcknowledgement),
+  /** T3o: the review reminders' state (T3O-160), in list order. Absent until a review is done
+      or snoozed. */
+  reviews: Schema.optionalKey(Schema.Array(BoardInboxReview)),
 });
 export type BoardInboxState = typeof BoardInboxState.Type;
 
@@ -6123,6 +6204,46 @@ export const BoardCardUneliminateCommand = Schema.Struct({
 export type BoardCardUneliminateCommand = typeof BoardCardUneliminateCommand.Type;
 
 /**
+ * T3o: park a card in Later or Someday/Maybe (T3O-160): it stops where it stands and resumes at the
+ * same step on promote. Replaces an existing park; refused while eliminating and on a group or
+ * split parent with live children. Clears a scheduled start and the card's inbox snoozes.
+ */
+export const BoardCardParkCommand = Schema.Struct({
+  type: Schema.Literal("board.card.park"),
+  commandId: CommandId,
+  cardId: BoardCardId,
+  list: BoardParkList,
+  /** Parked until this date: the card skips reviews until then, then returns to Later. */
+  until: Schema.optionalKey(IsoDateTime),
+  /** An Undo re-parking a card keeps the park's original time, and so its age; never future. */
+  parkedAt: Schema.optionalKey(IsoDateTime),
+  createdAt: IsoDateTime,
+});
+export type BoardCardParkCommand = typeof BoardCardParkCommand.Type;
+
+/** T3o: lift a park (T3O-160); the step it paused is requeued. Also a park's Undo. */
+export const BoardCardPromoteCommand = Schema.Struct({
+  type: Schema.Literal("board.card.promote"),
+  commandId: CommandId,
+  cardId: BoardCardId,
+  createdAt: IsoDateTime,
+});
+export type BoardCardPromoteCommand = typeof BoardCardPromoteCommand.Type;
+
+/** T3o: move a parked card between lists or change its date (T3O-160); a null `until` clears it.
+    `returned` is the tick's: accepted only once `until` has passed, and it moves the card to Later. */
+export const BoardCardSetParkCommand = Schema.Struct({
+  type: Schema.Literal("board.card.set-park"),
+  commandId: CommandId,
+  cardId: BoardCardId,
+  list: Schema.optionalKey(BoardParkList),
+  until: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  returned: Schema.optionalKey(Schema.Literal(true)),
+  createdAt: IsoDateTime,
+});
+export type BoardCardSetParkCommand = typeof BoardCardSetParkCommand.Type;
+
+/**
  * Cancel a started leaf's work and make it a parent (decision 12):
  * confirmed by the card's own key. Its threads stop, its pull request closes,
  * its branch is kept until its worktree is reclaimed, and the card becomes an
@@ -6680,6 +6801,25 @@ export const BoardInboxUnacknowledgeCommand = Schema.Struct({
   createdAt: IsoDateTime,
 });
 export type BoardInboxUnacknowledgeCommand = typeof BoardInboxUnacknowledgeCommand.Type;
+
+/** T3o: a parked list's review is done (T3O-160); untouched cards count as kept. */
+export const BoardInboxReviewDoneCommand = Schema.Struct({
+  type: Schema.Literal("board.inbox.review-done"),
+  commandId: CommandId,
+  list: BoardParkList,
+  createdAt: IsoDateTime,
+});
+export type BoardInboxReviewDoneCommand = typeof BoardInboxReviewDoneCommand.Type;
+
+/** T3o: put a review reminder off, for at most a day (T3O-160). */
+export const BoardInboxSnoozeReviewCommand = Schema.Struct({
+  type: Schema.Literal("board.inbox.snooze-review"),
+  commandId: CommandId,
+  list: BoardParkList,
+  until: IsoDateTime,
+  createdAt: IsoDateTime,
+});
+export type BoardInboxSnoozeReviewCommand = typeof BoardInboxSnoozeReviewCommand.Type;
 
 /** T3o: Undo a split approved after review, before it fires (T3O-105). */
 export const BoardSplitCancelApprovalCommand = Schema.Struct({
@@ -8553,7 +8693,10 @@ export const BoardCardShell = Schema.Struct({
   gateBlock: Schema.optionalKey(BoardCardGateBlock),
   /** T3o: the kind of suspension the card is in (T3O-159), absent otherwise. Card-aggregate
       data, so both producers carry it. Only the kind rides: the mark needs nothing else. */
-  suspension: Schema.optionalKey(BoardCardSuspension.fields.kind),
+  suspension: Schema.optionalKey(Schema.Literals(["eliminating", "later", "someday"])),
+  /** T3o: a park's start and its return date (T3O-160), present only on a parked card. A pair
+      rather than two keys so it fits the inbox's shell allowance. */
+  park: Schema.optionalKey(Schema.Tuple([IsoDateTime, Schema.NullOr(IsoDateTime)])),
   /** T3o: waiting its turn in its base's merge queue this stay (T3O-128); absent otherwise. */
   mergeQueued: Schema.optionalKey(Schema.Boolean),
   /** When auto-merge was first refused, absent when nothing is held (key-optional for the
@@ -8976,7 +9119,7 @@ export function makeBoardCardShell(input: {
   readonly autoPlanPending?: boolean | null | undefined;
   readonly splitApproved?: boolean | null | undefined;
   readonly gateBlock?: BoardCardGateBlock | null | undefined;
-  readonly suspension?: { readonly kind: BoardCardSuspensionKind } | null | undefined;
+  readonly suspension?: BoardCardSuspension | null | undefined;
   readonly mergeQueued?: boolean | undefined;
   /** The auto-merge hold's shell facts. On the card
       aggregate, so BOTH producers — the SQL snapshot query
@@ -9096,6 +9239,9 @@ export function makeBoardCardShell(input: {
     ...(input.splitApproved === true ? { splitApproved: true } : {}),
     ...(input.gateBlock == null ? {} : { gateBlock: input.gateBlock }),
     ...(input.suspension == null ? {} : { suspension: input.suspension.kind }),
+    ...(input.suspension == null || input.suspension.kind === "eliminating"
+      ? {}
+      : { park: [input.suspension.at, input.suspension.until] as const }),
     ...(input.mergeQueued === true ? { mergeQueued: true } : {}),
     // The auto-merge hold: three byte-cheap facts, each omitted
     // when it has nothing to say, so a board that has never held a merge is
@@ -9491,6 +9637,10 @@ const BOARD_CLIENT_COMMANDS = [
   // T3o: Eliminate and its Undo (T3O-159).
   BoardCardEliminateCommand,
   BoardCardUneliminateCommand,
+  // T3o: park, promote and re-park (T3O-160).
+  BoardCardParkCommand,
+  BoardCardPromoteCommand,
+  BoardCardSetParkCommand,
   BoardCardDeleteCommand,
   // Cancel a started leaf's work to make it a parent.
   BoardCardCancelWorkCommand,
@@ -9519,6 +9669,8 @@ const BOARD_CLIENT_COMMANDS = [
   BoardInboxUnsnoozeCommand,
   BoardInboxAcknowledgeCommand,
   BoardInboxUnacknowledgeCommand,
+  BoardInboxReviewDoneCommand,
+  BoardInboxSnoozeReviewCommand,
   // T3o: the operator's focus cards (T3O-161).
   BoardCardSetFocusCommand,
   BoardCardClearFocusCommand,

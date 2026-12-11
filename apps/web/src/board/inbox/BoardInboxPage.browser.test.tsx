@@ -62,6 +62,12 @@ const view = (items: BoardInboxView["ranked"]): BoardInboxView => ({
   focusCardIds: new Set(),
   now: Date.parse("2026-11-11T00:00:00.000Z"),
   clock: { needsYou: items, snoozed: [], returnCounts: new Map(), nextBoundary: null },
+  parked: {
+    later: { undated: [], dated: [] },
+    someday: { undated: [], dated: [] },
+  },
+  reviewStates: [],
+  reviews: { items: [], overdue: [] },
 });
 
 const state = vi.hoisted(() => ({
@@ -147,6 +153,30 @@ describe("BoardInboxPage", () => {
     await expect.element(screen.getByText("Snoozed T3-7")).toBeVisible();
     await screen.getByRole("button", { name: /undo/i }).click();
     expect(actions.unsnooze).toHaveBeenCalledWith(cardItem);
+  });
+
+  it("parks a card's question in Later with Alt+L, then offers the undo", async () => {
+    vi.clearAllMocks();
+    commands.calls.length = 0;
+    await page.viewport(1280, 800);
+    const question = {
+      ...cardItem,
+      key: "card:card-1:question:planning",
+      type: "question" as const,
+    };
+    state.view = view([question]);
+    await using screen = await render(<BoardInboxPage />, { router: "/inbox" });
+
+    await expect.element(screen.getByRole("button", { name: /^Later/ })).toBeVisible();
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "¬", code: "KeyL", altKey: true, bubbles: true }),
+    );
+    await vi.waitFor(() =>
+      expect(
+        commands.calls.filter((call) => call.label.endsWith(":park-card")).map((c) => c.input),
+      ).toEqual([{ cardId: "card-1", list: "later" }]),
+    );
+    await expect.element(screen.getByText("Parked T3-7 in Later")).toBeVisible();
   });
 
   it("archives a plain thread only on the second press", async () => {

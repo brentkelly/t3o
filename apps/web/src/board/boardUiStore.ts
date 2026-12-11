@@ -3,6 +3,7 @@
  * per-column collapse. Board-owned because `uiStateStore.ts` is upstream's; same
  * persistence shape as the app's other stores so client-settings restore covers it.
  */
+import type { BoardCardId, BoardParkList } from "@t3tools/contracts";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
@@ -75,6 +76,13 @@ export function isModeTabDestination(mode: WorkspaceMode, href: string): boolean
   return modeForHref(href) === mode && !isTablessLocation(href);
 }
 
+/** T3o: the open card's park state, as the palette reads it (T3O-160). */
+export interface BoardPaletteParkCard {
+  readonly cardId: BoardCardId;
+  readonly key: string;
+  readonly park: BoardParkList | null;
+}
+
 /** One board action the command palette lists. */
 export interface BoardPaletteAction {
   readonly id: string;
@@ -126,6 +134,10 @@ interface BoardUiStore extends BoardUiState {
       so the palette never subscribes to the board itself. */
   paletteActions: ReadonlyArray<BoardPaletteAction>;
   setPaletteActions: (actions: ReadonlyArray<BoardPaletteAction>) => void;
+  /** T3o: the open card the palette offers Park and Promote for (T3O-160); null when no card
+      sheet is open or the card cannot be parked. Transient. */
+  paletteParkCard: BoardPaletteParkCard | null;
+  setPaletteParkCard: (card: BoardPaletteParkCard | null) => void;
   recordModeLocation: (mode: WorkspaceMode, href: string) => void;
   setColumnCollapsed: (stageKey: string, collapsed: boolean) => void;
   setUtilityMenuCollapsed: (collapsed: boolean) => void;
@@ -212,6 +224,22 @@ export const useBoardUiStore = create<BoardUiStore>()(
             ? state
             : { paletteActions: actions },
         ),
+      paletteParkCard: null,
+      setPaletteParkCard: (card) =>
+        set((state) => {
+          const current = state.paletteParkCard;
+          if (current === card) return state;
+          if (
+            current !== null &&
+            card !== null &&
+            current.cardId === card.cardId &&
+            current.key === card.key &&
+            current.park === card.park
+          ) {
+            return state;
+          }
+          return { paletteParkCard: card };
+        }),
       setBoardQuery: (boardKey, query) =>
         set((state) =>
           (state.queryByBoard[boardKey] ?? "") === query

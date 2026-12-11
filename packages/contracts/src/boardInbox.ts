@@ -22,6 +22,10 @@ import {
   type BoardInboxState,
   type BoardInboxUnacknowledgeCommand,
   type BoardInboxUnsnoozeCommand,
+  type BoardInboxReview,
+  type BoardInboxReviewDoneCommand,
+  type BoardInboxSnoozeReviewCommand,
+  type BoardParkList,
   type BoardState,
   type BoardStageId,
   type BoardCardShell,
@@ -149,10 +153,14 @@ const byItemKey = (a: { readonly itemKey: string }, b: { readonly itemKey: strin
 
 /** Canonical order, so the fold, the projection and the client agree byte for byte. */
 export function normalizeBoardInboxState(state: BoardInboxState): BoardInboxState {
+  const reviews = state.reviews ?? [];
   return {
     // Spread-then-sort: Hermes (mobile) has no `Array#toSorted`.
     snoozes: [...state.snoozes].sort(byItemKey),
     acknowledged: [...state.acknowledged].sort(byItemKey),
+    ...(reviews.length === 0
+      ? {}
+      : { reviews: [...reviews].sort((a, b) => (a.list < b.list ? -1 : a.list > b.list ? 1 : 0)) }),
   };
 }
 
@@ -183,6 +191,7 @@ function pruneBoardInboxState(
   };
   if (state.snoozes.every(keep) && state.acknowledged.every(keep)) return state;
   return {
+    ...state,
     snoozes: state.snoozes.filter(keep),
     acknowledged: state.acknowledged.filter(keep),
   };
@@ -730,7 +739,7 @@ function boardInboxItemTier(
 ): BoardInboxTier {
   if (item.kind === "card" && item.priority === "urgent") return "urgent";
   if (item.kind === "card" && ctx.focusCardIds?.has(item.cardId) === true) return "focus";
-  // B adds the review tier.
+  // B's review reminders are their own items, listed after every ranked one (tier 5).
   return BOARD_INBOX_BLOCKING_TYPES.has(item.type) ? "blocked" : "info";
 }
 
@@ -844,13 +853,167 @@ export function boardInboxClockPass<T extends BoardInboxItem>(
   return { needsYou, snoozed, returnCounts, nextBoundary };
 }
 
+// ── Parked lists and their reviews (T3O-160) ──────────────────────────────
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** How often each parked list is reviewed; a reminder is overdue at twice this. */
+export const BOARD_INBOX_REVIEW_INTERVAL_MS: Readonly<Record<BoardParkList, number>> = {
+  later: 7 * DAY_MS,
+  someday: 30 * DAY_MS,
+};
+
+const BOARD_PARK_LISTS: ReadonlyArray<BoardParkList> = ["later", "someday"];
+
+/** A parked card as the lists read it: its shell, which carries the park pair. */
+export type BoardParkedCardInput = Pick<
+  BoardCardShell,
+  "cardId" | "archivedAt" | "suspension" | "park"
+>;
+
+/** A list's parked cards, oldest park first. Dated ones (`until` set) are kept apart: they skip
+    reviews until the tick returns them to Later. */
+export function boardParkedCards<T extends BoardParkedCardInput>(
+  cards: ReadonlyArray<T>,
+  list: BoardParkList,
+): { readonly undated: ReadonlyArray<T>; readonly dated: ReadonlyArray<T> } {
+  const parked = cards
+    .filter((card) => card.archivedAt === null && card.suspension === list && card.park != null)
+    .sort((a, b) => Date.parse(a.park![0]) - Date.parse(b.park![0]));
+  return {
+    undated: parked.filter((card) => card.park![1] === null),
+    dated: parked.filter((card) => card.park![1] !== null),
+  };
+}
+
+/** One list's review reminder, before the clock: when it falls due and how big the list is. */
+export interface BoardInboxReviewState {
+  readonly list: BoardParkList;
+  /** Reviewable cards: parked in this list with no return date. */
+  readonly count: number;
+  /** When the oldest reviewable card was parked. */
+  readonly oldestAt: string | null;
+  readonly dueAt: number;
+  readonly overdueAt: number;
+  readonly snoozedUntil: number | null;
+}
+
+/** Each list's reminder state. Clock-free: `boardInboxReviewClock` applies the boundaries. A list
+    with nothing reviewable has no reminder. */
+export function boardInboxReviewStates(input: {
+  readonly cards: ReadonlyArray<BoardParkedCardInput>;
+  readonly reviews: ReadonlyArray<BoardInboxReview> | undefined;
+  readonly epoch: string | null;
+}): ReadonlyArray<BoardInboxReviewState> {
+  return BOARD_PARK_LISTS.flatMap((list) => {
+    const { undated } = boardParkedCards(input.cards, list);
+    const first = undated[0];
+    if (first === undefined) return [];
+    const review = input.reviews?.find((entry) => entry.list === list);
+    // Measured from the later of the last review and the oldest reviewable park, so parking a
+    // card never raises a reminder (or the overdue chip) at once.
+    const parkedAt = Date.parse(first.park![0]);
+    const reviewedAt = Date.parse(review?.doneAt ?? input.epoch ?? first.park![0]);
+    const doneAt = Number.isFinite(reviewedAt) ? Math.max(reviewedAt, parkedAt) : parkedAt;
+    if (!Number.isFinite(doneAt)) return [];
+    const interval = BOARD_INBOX_REVIEW_INTERVAL_MS[list];
+    const snoozed = review?.snoozedUntil == null ? Number.NaN : Date.parse(review.snoozedUntil);
+    return [
+      {
+        list,
+        count: undated.length,
+        oldestAt: first.park![0],
+        dueAt: doneAt + interval,
+        overdueAt: doneAt + 2 * interval,
+        snoozedUntil: Number.isFinite(snoozed) ? snoozed : null,
+      },
+    ];
+  });
+}
+
+/** A due review: a tier-5 item whose primary action opens the review view. */
+export interface BoardInboxReviewItem {
+  readonly kind: "review";
+  readonly key: `review:${BoardParkList}`;
+  readonly list: BoardParkList;
+  readonly count: number;
+  readonly oldestAt: string | null;
+  /** When it fell due, ISO. */
+  readonly waitingSince: string;
+  readonly overdue: boolean;
+}
+
+/** The reminders the clock says are due (a snooze hides one; overdue shows regardless of it, as
+    the header chip), and the next instant the answer changes. */
+export function boardInboxReviewClock(
+  states: ReadonlyArray<BoardInboxReviewState>,
+  now: number,
+): {
+  readonly items: ReadonlyArray<BoardInboxReviewItem>;
+  readonly overdue: ReadonlyArray<BoardInboxReviewItem>;
+  readonly nextBoundary: number | null;
+} {
+  const items: Array<BoardInboxReviewItem> = [];
+  const overdue: Array<BoardInboxReviewItem> = [];
+  let nextBoundary: number | null = null;
+  const boundary = (at: number) => {
+    if (at > now && (nextBoundary === null || at < nextBoundary)) nextBoundary = at;
+  };
+  for (const state of states) {
+    boundary(state.dueAt);
+    boundary(state.overdueAt);
+    if (now < state.dueAt) continue;
+    const item: BoardInboxReviewItem = {
+      kind: "review",
+      key: `review:${state.list}`,
+      list: state.list,
+      count: state.count,
+      oldestAt: state.oldestAt,
+      waitingSince: DateTime.formatIso(DateTime.makeUnsafe(state.dueAt)),
+      overdue: now >= state.overdueAt,
+    };
+    if (item.overdue) overdue.push(item);
+    if (state.snoozedUntil !== null && now < state.snoozedUntil) {
+      boundary(state.snoozedUntil);
+      continue;
+    }
+    items.push(item);
+  }
+  return { items, overdue, nextBoundary };
+}
+
 // ── Commands ───────────────────────────────────────────────────────────────
 
 export type BoardInboxCommand =
   | BoardInboxSnoozeCommand
   | BoardInboxUnsnoozeCommand
   | BoardInboxAcknowledgeCommand
-  | BoardInboxUnacknowledgeCommand;
+  | BoardInboxUnacknowledgeCommand
+  | BoardInboxReviewDoneCommand
+  | BoardInboxSnoozeReviewCommand;
+
+/** The aggregate review commands record against: they name a list, not a card. */
+const BOARD_INBOX_REVIEW_AGGREGATE = "inbox" as BoardCardId;
+
+/** A review snooze puts the reminder off by at most this. */
+export const BOARD_INBOX_REVIEW_SNOOZE_MAX_MS = 24 * 60 * 60 * 1000;
+
+function withReview(
+  inbox: BoardInboxState,
+  list: BoardParkList,
+  change: (previous: BoardInboxReview) => BoardInboxReview,
+): BoardInboxState {
+  const reviews = inbox.reviews ?? [];
+  const previous = reviews.find((entry) => entry.list === list) ?? {
+    list,
+    doneAt: null,
+    snoozedUntil: null,
+  };
+  return normalizeBoardInboxState({
+    ...inbox,
+    reviews: [...reviews.filter((entry) => entry.list !== list), change(previous)],
+  });
+}
 
 /**
  * The inbox state a snooze or acknowledgement leaves, and the card it is recorded against,
@@ -892,8 +1055,8 @@ export function decideBoardInboxCommand(
       return {
         cardId: parsed.cardId,
         state: normalizeBoardInboxState({
+          ...inbox,
           snoozes: [...inbox.snoozes.filter((entry) => entry.itemKey !== snooze.itemKey), snooze],
-          acknowledged: inbox.acknowledged,
         }),
       };
     }
@@ -904,10 +1067,7 @@ export function decideBoardInboxCommand(
       }
       return {
         cardId: previous.cardId,
-        state: {
-          snoozes: inbox.snoozes.filter((entry) => entry !== previous),
-          acknowledged: inbox.acknowledged,
-        },
+        state: { ...inbox, snoozes: inbox.snoozes.filter((entry) => entry !== previous) },
       };
     }
     case "board.inbox.acknowledge": {
@@ -925,7 +1085,7 @@ export function decideBoardInboxCommand(
       return {
         cardId: first.cardId,
         state: normalizeBoardInboxState({
-          snoozes: inbox.snoozes,
+          ...inbox,
           acknowledged: [...inbox.acknowledged, ...added],
         }),
       };
@@ -940,9 +1100,32 @@ export function decideBoardInboxCommand(
       return {
         cardId: first.cardId,
         state: {
-          snoozes: inbox.snoozes,
+          ...inbox,
           acknowledged: inbox.acknowledged.filter((entry) => !keys.has(entry.itemKey)),
         },
+      };
+    }
+    case "board.inbox.review-done":
+      return {
+        cardId: BOARD_INBOX_REVIEW_AGGREGATE,
+        state: withReview(inbox, command.list, (previous) => ({
+          ...previous,
+          doneAt: command.createdAt,
+          snoozedUntil: null,
+        })),
+      };
+    case "board.inbox.snooze-review": {
+      const now = Date.parse(command.createdAt);
+      const until = Date.parse(command.until);
+      if (until <= now) return { error: "A snooze must end in the future." };
+      const capped = Math.min(until, now + BOARD_INBOX_REVIEW_SNOOZE_MAX_MS);
+      return {
+        cardId: BOARD_INBOX_REVIEW_AGGREGATE,
+        state: withReview(inbox, command.list, (previous) => ({
+          ...previous,
+          snoozedUntil:
+            capped === until ? command.until : DateTime.formatIso(DateTime.makeUnsafe(capped)),
+        })),
       };
     }
   }

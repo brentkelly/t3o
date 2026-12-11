@@ -3,9 +3,12 @@
  * without rendering.
  */
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { boardPromoteIsParkUndo } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import type {
+  BoardCardActivityEntry,
   BoardCardId,
+  BoardParkList,
   BoardCardShell,
   BoardCardThreadShell,
   BoardInboxCardItem,
@@ -161,7 +164,7 @@ export interface BoardInboxWorkingRow {
   readonly card: BoardCardShell;
   /** Epoch millis of the active thread's last output; null when its shell is not to hand. */
   readonly lastOutputAt: number | null;
-  /** Quiet longer than this turns amber: half the stage's timeout. */
+  /** Quiet longer than this turns amber: half the stage's timeout; never for a dependency wait. */
   readonly quietWarnMs: number;
   readonly preview: string | null;
   readonly todo: {
@@ -174,6 +177,26 @@ export interface BoardInboxWorkingRow {
 interface WorkingThread {
   readonly updatedAt: string;
   readonly source: { readonly latestVisibleMessage?: { readonly text: string } | null | undefined };
+}
+
+/**
+ * The first of a card's dependencies that is parked, which is why it waits: the Working row names
+ * it instead of a generic dependency wait. Shells carry the park; the detail carries the edges.
+ */
+export function boardInboxParkedBlocker(input: {
+  readonly dependencies: ReadonlyArray<{ readonly cardId: BoardCardId; readonly key: string }>;
+  readonly shellOf: (
+    cardId: BoardCardId,
+  ) => Pick<BoardCardShell, "archivedAt" | "suspension"> | undefined;
+}): { readonly cardId: BoardCardId; readonly key: string; readonly list: BoardParkList } | null {
+  for (const dependency of input.dependencies) {
+    const shell = input.shellOf(dependency.cardId);
+    if (shell === undefined || shell.archivedAt != null) continue;
+    if (shell.suspension === "later" || shell.suspension === "someday") {
+      return { cardId: dependency.cardId, key: dependency.key, list: shell.suspension };
+    }
+  }
+  return null;
 }
 
 /** Used when a card's stage timeout is unknown, e.g. a stage missing from the settings. */
@@ -197,8 +220,13 @@ export function boardInboxWorkingRows(input: {
     return {
       card,
       lastOutputAt: Number.isFinite(parsed) ? parsed : null,
+      // A card waiting on a dependency has no agent to go quiet: it is never flagged as stalled.
       quietWarnMs:
-        timeoutMs === null || timeoutMs <= 0 ? BOARD_INBOX_QUIET_WARN_FALLBACK_MS : timeoutMs / 2,
+        card.blocked && card.dependencyCount > 0
+          ? Number.POSITIVE_INFINITY
+          : timeoutMs === null || timeoutMs <= 0
+            ? BOARD_INBOX_QUIET_WARN_FALLBACK_MS
+            : timeoutMs / 2,
       preview: thread?.source.latestVisibleMessage?.text.replace(/\s+/g, " ").trim() || null,
       todo:
         link === null || total === 0
@@ -301,4 +329,53 @@ export function boardInboxEliminateCopy(input: {
     lines.push(`${input.dependents.join(", ")} will stop waiting on it.`);
   }
   return lines;
+}
+
+// ── Parking (T3O-160) ──────────────────────────────────────────────────────
+
+/** The items that can be parked from the inbox: requests, failures and stalls. */
+export function boardInboxCanPark(item: BoardInboxItem): item is BoardInboxCardItem {
+  return (
+    item.kind === "card" &&
+    (item.type === "question" ||
+      item.type === "approval" ||
+      item.type === "failed" ||
+      item.type === "stalled")
+  );
+}
+
+/** What a park button does, said on the button's hint. */
+export function boardInboxParkEffect(
+  cardKey: string,
+  list: BoardParkList,
+  otherItemCount: number,
+): string {
+  const others =
+    otherItemCount === 0
+      ? ""
+      : ` and its ${String(otherItemCount)} other open ${otherItemCount === 1 ? "request" : "requests"}`;
+  return `Parks ${cardKey}${others} in ${list === "later" ? "Later" : "Someday/Maybe"}: it stops where it stands until promoted`;
+}
+
+/** The turn "Ask agent to re-check" sends into a question asked before a park. */
+export const BOARD_INBOX_RECHECK_TEXT =
+  "This card was parked after you asked this, and has now been promoted. Before I answer: does the question still stand? If it does, ask it again; if it no longer applies, withdraw it and continue.";
+
+/**
+ * When the card was last parked, if the open request was asked before that park: the pane then
+ * says so and offers the re-check. Read from the card's Activity rail, newest last.
+ */
+export function boardInboxAskedBeforePark(
+  activity: ReadonlyArray<Pick<BoardCardActivityEntry, "kind" | "payload" | "createdAt">>,
+  askedAt: string,
+): string | null {
+  for (let index = activity.length - 1; index >= 0; index -= 1) {
+    const entry = activity[index]!;
+    if (entry.kind !== "card-suspension") continue;
+    const change = entry.payload.suspension;
+    if (change?.change !== "promoted" || change.since === undefined) continue;
+    if (boardPromoteIsParkUndo(change.since, entry.createdAt)) continue;
+    return Date.parse(askedAt) < Date.parse(change.since) ? change.since : null;
+  }
+  return null;
 }

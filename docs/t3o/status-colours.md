@@ -94,6 +94,11 @@ is violet-500 light / violet-700 foreground, lifting to violet-400 in dark, exac
   reason — the card is held mid-move until someone retries or picks another worker. Connecting and
   cloning are running, so they are blue; a finished checkout is green; a worker that is simply
   online is the steady state and makes no claim, so it is neutral.
+- **A parked card is neutral; an overdue review is amber (T3O-160).** Parking in Later or
+  Someday/Maybe is a human's choice to put the card aside, not a stall, so the `Parked` mark is
+  `bg-muted text-muted-foreground`: amber would read as blocked, violet as waiting on you. The
+  review reminder for a list is neutral while due and amber once overdue (twice the interval):
+  the list is then stuck until someone reviews it.
 - **No colour without a claim.** A colour asserts something about work happening right now, so an
   indicator that cannot make that assertion stays neutral (`bg-muted text-muted-foreground`) and
   says why in words. The review pane is the case that forced the rule: its loop and round state are

@@ -29,6 +29,7 @@ import { Route as ChatPullRequestsRouteImport } from './routes/_chat.pull-reques
 import { Route as ChatNewRouteImport } from './routes/_chat.new'
 import { Route as ChatIssuesRouteImport } from './routes/_chat.issues'
 import { Route as ThreadsEnvironmentIdThreadIdRouteImport } from './routes/threads.$environmentId.$threadId'
+import { Route as InboxReviewListRouteImport } from './routes/inbox_.review.$list'
 import { Route as ChatSettingsWorktreesRouteImport } from './routes/_chat.settings.worktrees'
 import { Route as ChatSettingsVoiceRouteImport } from './routes/_chat.settings.voice'
 import { Route as ChatSettingsToolsRouteImport } from './routes/_chat.settings.tools'
@@ -167,6 +168,11 @@ const ThreadsEnvironmentIdThreadIdRoute =
     path: '/threads/$environmentId/$threadId',
     getParentRoute: () => rootRouteImport,
   } as any)
+const InboxReviewListRoute = InboxReviewListRouteImport.update({
+  id: '/inbox_/review/$list',
+  path: '/inbox/review/$list',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ChatSettingsWorktreesRoute = ChatSettingsWorktreesRouteImport.update({
   id: '/worktrees',
   path: '/worktrees',
@@ -415,6 +421,7 @@ export interface FileRoutesByFullPath {
   '/settings/tools': typeof ChatSettingsToolsRoute
   '/settings/voice': typeof ChatSettingsVoiceRoute
   '/settings/worktrees': typeof ChatSettingsWorktreesRoute
+  '/inbox/review/$list': typeof InboxReviewListRoute
   '/threads/$environmentId/$threadId': typeof ThreadsEnvironmentIdThreadIdRoute
   '/settings/board/pipeline': typeof ChatSettingsBoardPipelineRoute
   '/settings/board/workers': typeof ChatSettingsBoardWorkersRoute
@@ -472,6 +479,7 @@ export interface FileRoutesByTo {
   '/settings/tools': typeof ChatSettingsToolsRoute
   '/settings/voice': typeof ChatSettingsVoiceRoute
   '/settings/worktrees': typeof ChatSettingsWorktreesRoute
+  '/inbox/review/$list': typeof InboxReviewListRoute
   '/threads/$environmentId/$threadId': typeof ThreadsEnvironmentIdThreadIdRoute
   '/settings/board/pipeline': typeof ChatSettingsBoardPipelineRoute
   '/settings/board/workers': typeof ChatSettingsBoardWorkersRoute
@@ -532,6 +540,7 @@ export interface FileRoutesById {
   '/_chat/settings/tools': typeof ChatSettingsToolsRoute
   '/_chat/settings/voice': typeof ChatSettingsVoiceRoute
   '/_chat/settings/worktrees': typeof ChatSettingsWorktreesRoute
+  '/inbox_/review/$list': typeof InboxReviewListRoute
   '/threads/$environmentId/$threadId': typeof ThreadsEnvironmentIdThreadIdRoute
   '/_chat/settings/board/pipeline': typeof ChatSettingsBoardPipelineRoute
   '/_chat/settings/board/workers': typeof ChatSettingsBoardWorkersRoute
@@ -592,6 +601,7 @@ export interface FileRouteTypes {
     | '/settings/tools'
     | '/settings/voice'
     | '/settings/worktrees'
+    | '/inbox/review/$list'
     | '/threads/$environmentId/$threadId'
     | '/settings/board/pipeline'
     | '/settings/board/workers'
@@ -649,6 +659,7 @@ export interface FileRouteTypes {
     | '/settings/tools'
     | '/settings/voice'
     | '/settings/worktrees'
+    | '/inbox/review/$list'
     | '/threads/$environmentId/$threadId'
     | '/settings/board/pipeline'
     | '/settings/board/workers'
@@ -708,6 +719,7 @@ export interface FileRouteTypes {
     | '/_chat/settings/tools'
     | '/_chat/settings/voice'
     | '/_chat/settings/worktrees'
+    | '/inbox_/review/$list'
     | '/threads/$environmentId/$threadId'
     | '/_chat/settings/board/pipeline'
     | '/_chat/settings/board/workers'
@@ -730,6 +742,7 @@ export interface RootRouteChildren {
   WelcomeRoute: typeof WelcomeRoute
   BoardParentCardIdRoute: typeof BoardParentCardIdRoute
   ProjectsProjectKeyRoute: typeof ProjectsProjectKeyRoute
+  InboxReviewListRoute: typeof InboxReviewListRoute
   ThreadsEnvironmentIdThreadIdRoute: typeof ThreadsEnvironmentIdThreadIdRoute
 }
 
@@ -873,6 +886,13 @@ declare module '@tanstack/react-router' {
       path: '/threads/$environmentId/$threadId'
       fullPath: '/threads/$environmentId/$threadId'
       preLoaderRoute: typeof ThreadsEnvironmentIdThreadIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/inbox_/review/$list': {
+      id: '/inbox_/review/$list'
+      path: '/inbox/review/$list'
+      fullPath: '/inbox/review/$list'
+      preLoaderRoute: typeof InboxReviewListRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_chat/settings/worktrees': {
@@ -1267,6 +1287,7 @@ const rootRouteChildren: RootRouteChildren = {
   WelcomeRoute: WelcomeRoute,
   BoardParentCardIdRoute: BoardParentCardIdRoute,
   ProjectsProjectKeyRoute: ProjectsProjectKeyRoute,
+  InboxReviewListRoute: InboxReviewListRoute,
   ThreadsEnvironmentIdThreadIdRoute: ThreadsEnvironmentIdThreadIdRoute,
 }
 export const routeTree = rootRouteImport

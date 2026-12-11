@@ -1,14 +1,15 @@
 /**
  * T3o /inbox route: the operator inbox, everything waiting on a human across the board and
  * plain threads. Lazy, like `/board`. `?project` scopes it like the board, `?list` picks the
- * Working or Snoozed list, and `?item` opens one item full screen at phone width.
+ * Working, Snoozed, Later or Someday/Maybe list, and `?item` opens one item full screen at phone width.
  */
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { Suspense, lazy } from "react";
 
 const BoardInboxPage = lazy(() => import("../board/inbox/BoardInboxPage"));
 
-export type BoardInboxList = "needs-you" | "working" | "snoozed";
+// T3o: "later" and "someday" are the parked lists (T3O-160).
+export type BoardInboxList = "needs-you" | "working" | "snoozed" | "later" | "someday";
 
 export interface BoardInboxSearch {
   readonly project?: string;
@@ -20,7 +21,13 @@ export function validateBoardInboxSearch(search: Record<string, unknown>): Board
   const nonEmpty = (value: unknown): string | undefined =>
     typeof value === "string" && value.length > 0 ? value : undefined;
   const project = nonEmpty(search.project);
-  const list = search.list === "working" || search.list === "snoozed" ? search.list : undefined;
+  const list =
+    search.list === "working" ||
+    search.list === "snoozed" ||
+    search.list === "later" ||
+    search.list === "someday"
+      ? search.list
+      : undefined;
   const item = nonEmpty(search.item);
   return {
     ...(project === undefined ? {} : { project }),
