@@ -1007,6 +1007,8 @@ const make = Effect.gen(function* () {
   // T3o: this server's own threads, board or not, to keep builds off a busy board server (T3O-143).
   const localThreads = yield* Effect.serviceOption(LocalThreadGateway);
 
+  // T3o: what `clear-stall`'s recovered event is told apart by (T3O-161).
+  const CLEAR_STALL_COMMAND_PREFIX = "server:board-clear-stall:";
   const commandId = (tag: string) =>
     crypto.uuidV4().pipe(Effect.map((uuid) => CommandId.make(`server:board-${tag}:${uuid}`)));
   const freshThreadId = crypto.uuidV4().pipe(Effect.map((uuid) => ThreadId.make(`thread-${uuid}`)));
@@ -14533,6 +14535,8 @@ const make = Effect.gen(function* () {
         // the row until some unrelated step boundary happened to run a pass.
         return schedule();
       case "board.card-step-recovered":
+        // T3o: ending a stall episode resumes nothing (T3O-161).
+        if (String(event.commandId).startsWith(CLEAR_STALL_COMMAND_PREFIX)) return Effect.void;
         // A resume overtakes a schedule: every way out of a parked step publishes this event, so
         // one clear covers them all. Safe against a recovery nudge: a card with a future schedule
         // has no running step to nudge.
@@ -15051,6 +15055,7 @@ const make = Effect.gen(function* () {
         commandId: yield* commandId("clear-stall"),
         cardId: state.cardId,
         stepId: state.stepId,
+        stallSince: since,
         createdAt: yield* nowIso,
       });
     }

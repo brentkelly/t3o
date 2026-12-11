@@ -4,6 +4,7 @@ import type {
   BoardInboxThreadItem,
   EnvironmentId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -12,7 +13,7 @@ import {
   boardInboxWorkingRows,
   boardInboxCustomSnooze,
   boardInboxMeasuresLabel,
-  boardInboxNudgeKey,
+  boardInboxLastNudgeAt,
   boardInboxNudgeable,
   boardInboxRetryAction,
   boardInboxSnoozePresets,
@@ -181,10 +182,21 @@ describe("stall episodes and measures (T3O-161)", () => {
     ).toBe(true);
   });
 
-  it("keys a nudge to its episode, so the next episode starts without the note", () => {
-    expect(boardInboxNudgeKey(card({}))).not.toBe(
-      boardInboxNudgeKey(card({ waitingSince: "2026-11-11T01:00:00.000Z" })),
+  it("reads the last nudge from the thread, inside this wait only", () => {
+    const at = (iso: string) => DateTime.makeUnsafe(Date.parse(iso));
+    const messages = [
+      { role: "user", createdAt: at("2026-11-11T00:30:00.000Z") },
+      { role: "assistant", createdAt: at("2026-11-11T00:31:00.000Z") },
+    ];
+    const since = "2026-11-11T00:10:00.000Z";
+    expect(boardInboxLastNudgeAt(messages, { waitingSince: since })).toBe(
+      Date.parse("2026-11-11T00:30:00.000Z"),
     );
+    // The next episode starts after that turn: no note until it is nudged too.
+    expect(
+      boardInboxLastNudgeAt(messages, { waitingSince: "2026-11-11T01:00:00.000Z" }),
+    ).toBeNull();
+    expect(boardInboxLastNudgeAt([], { waitingSince: since })).toBeNull();
   });
 
   it("labels the week's card requests, and says nothing before one closes", () => {

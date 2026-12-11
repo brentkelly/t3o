@@ -7358,6 +7358,8 @@ export const BoardCardClearStallCommand = Schema.Struct({
   commandId: CommandId,
   cardId: BoardCardId,
   stepId: TrimmedNonEmptyString,
+  /** The episode the tick saw progress in; a later one is refused, not cleared. */
+  stallSince: IsoDateTime,
   createdAt: IsoDateTime,
 });
 export type BoardCardClearStallCommand = typeof BoardCardClearStallCommand.Type;

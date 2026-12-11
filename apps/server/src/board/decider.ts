@@ -6544,14 +6544,21 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
     }
 
     // T3o: real progress since the stall began ends the episode (T3O-161). Idempotent: a step
-    // with no episode, or another step, is refused so a stale tick read changes nothing.
+    // with no episode, another episode, or a step that cannot progress is refused, so a stale
+    // tick read changes nothing.
     case "board.card.clear-stall": {
       yield* requireActiveBoardCard({ board, command });
       const current = yield* requireLiveStepState({ board, command, stepId: command.stepId });
-      if (current.stallSince === undefined) {
+      if (current.stallSince !== command.stallSince) {
         return yield* invariant(
           command,
-          `Card '${command.cardId}' step '${command.stepId}' has no stall to clear.`,
+          `Card '${command.cardId}' step '${command.stepId}' has no stall from ${command.stallSince} to clear.`,
+        );
+      }
+      if (current.status !== "running" && current.status !== "queued") {
+        return yield* invariant(
+          command,
+          `Card '${command.cardId}' step '${command.stepId}' is ${current.status}; its stall stays.`,
         );
       }
       return {

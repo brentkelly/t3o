@@ -151,13 +151,11 @@ export function startBoardCardNotifications(
     return pathname.startsWith("/board") && (search as { card?: string }).card === cardId;
   };
   // T3o: the operator already sees a request on the thread they have open (T3O-161).
-  const cardThreadOpen = (environmentId: EnvironmentId, threadId: ThreadId | null) => {
+  // Matched on the thread id alone: a worker's thread is routed under the worker's environment.
+  const cardThreadOpen = (threadId: ThreadId | null) => {
     if (threadId === null) return false;
-    const params = (router.state.matches.at(-1)?.params ?? {}) as {
-      environmentId?: string;
-      threadId?: string;
-    };
-    return params.environmentId === environmentId && params.threadId === threadId;
+    const params = (router.state.matches.at(-1)?.params ?? {}) as { threadId?: string };
+    return params.threadId === threadId;
   };
 
   const present = (environmentId: EnvironmentId, { card, reason }: BoardCardNotificationFiring) => {
@@ -173,7 +171,7 @@ export function startBoardCardNotifications(
       if (
         !inAppNotificationsEnabled ||
         cardDetailOpen(card.cardId) ||
-        cardThreadOpen(environmentId, card.activeThreadId)
+        cardThreadOpen(card.activeThreadId)
       ) {
         return;
       }

@@ -26,7 +26,7 @@ import { BoardInboxTag, BoardInboxTypeLabel, useBoardInboxThreadRef } from "./Bo
 import {
   BOARD_INBOX_NUDGE_TEXT,
   boardInboxAge,
-  boardInboxNudgeKey,
+  boardInboxLastNudgeAt,
   boardInboxNudgeable,
   boardInboxPrompt,
   boardInboxRetryAction,
@@ -45,8 +45,6 @@ export interface BoardInboxPaneHandle {
 
 const OPTION_ATTRIBUTE = "data-inbox-option";
 
-/** When each stall episode was nudged this session; the same episode still listed shows the note. */
-const nudgedEpisodes = new Map<string, number>();
 /** How long a nudge gets to show progress before the pane says it had none. */
 const NUDGE_NOTE_AFTER_MS = 60_000;
 
@@ -206,28 +204,20 @@ export function BoardInboxItemPane({
   const heading = question?.question ?? approval?.detail ?? boardInboxPrompt(item);
   const card: BoardInboxCardItem | null = item.kind === "card" ? item : null;
   const nudgeable = boardInboxNudgeable(item);
-  const nudgeKey = boardInboxNudgeKey(item);
-  const [nudgedAt, setNudgedAt] = useState(() => nudgedEpisodes.get(nudgeKey) ?? null);
+  // The last turn sent to the step's thread inside this wait, the operator's or the board's.
+  const nudgedAt = nudgeable ? boardInboxLastNudgeAt(projection?.messages ?? [], item) : null;
   const retry = card === null || nudgeable ? null : boardInboxRetryAction(card);
   // The step's thread, idle or not, takes the nudge as a turn; a card step whose thread is gone
   // goes back in the queue, which carries no message, so the operator's text stays to send.
   const nudge = () => {
     const text = reply.trim() === "" ? BOARD_INBOX_NUDGE_TEXT : reply.trim();
-    const markNudged = () => {
-      const at = Date.now();
-      nudgedEpisodes.set(nudgeKey, at);
-      setNudgedAt(at);
-    };
     if (ref !== null && shell !== null) {
       run(
         () => actions.sendInstruction(ref.environmentId, ref.threadId as ThreadId, text, shell),
-        () => {
-          markNudged();
-          setReply("");
-        },
+        () => setReply(""),
       );
     } else if (card !== null) {
-      run(() => actions.requeue(card), markNudged);
+      run(() => actions.requeue(card));
     }
   };
   // The card gate's own answer: what a person does on the board for this item.
@@ -356,7 +346,7 @@ export function BoardInboxItemPane({
         now - nudgedAt >= NUDGE_NOTE_AFTER_MS &&
         gone === null ? (
           <p className="text-board-12-5 text-warning-foreground" role="status">
-            Still no progress after your nudge ({boardInboxAge(nudgedAt, now)} ago). Restart the
+            Still no progress after the last nudge ({boardInboxAge(nudgedAt, now)} ago). Restart the
             step, or open the thread to look.
           </p>
         ) : null}

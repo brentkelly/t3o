@@ -27,6 +27,7 @@ import { projectBoardEvent, type BoardReadModel } from "./projector.ts";
 
 const NOW = "2026-01-01T00:00:00.000Z";
 const LATER = "2026-01-02T00:00:00.000Z";
+const EARLIER_EPISODE = "2025-12-31T00:00:00.000Z";
 const projectId = ProjectId.make("project-1");
 
 function makeCard(
@@ -239,11 +240,24 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("operator inbox C
     it.effect("ends on clear-stall, which rides the card-stalled delta's absence", () =>
       Effect.gen(function* () {
         const model = boardWith(makeStep({ stallSince: NOW }));
+        // A tick that saw progress in an earlier episode leaves this one alone.
+        const stale = yield* Effect.flip(
+          run(model, {
+            type: "board.card.clear-stall",
+            commandId: nextId("clear"),
+            cardId: BoardCardId.make("card-1"),
+            stepId: "building",
+            stallSince: EARLIER_EPISODE,
+            createdAt: LATER,
+          }),
+        );
+        assert.strictEqual(stale._tag, "BoardCommandInvariantError");
         const cleared = yield* run(model, {
           type: "board.card.clear-stall",
           commandId: nextId("clear"),
           cardId: BoardCardId.make("card-1"),
           stepId: "building",
+          stallSince: NOW,
           createdAt: LATER,
         });
         expect(cleared.events.map((event) => event.type)).toEqual(["board.card-step-recovered"]);
@@ -255,6 +269,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("operator inbox C
             commandId: nextId("clear"),
             cardId: BoardCardId.make("card-1"),
             stepId: "building",
+            stallSince: NOW,
             createdAt: LATEST,
           }),
         );

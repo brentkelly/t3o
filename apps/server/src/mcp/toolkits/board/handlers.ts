@@ -2984,24 +2984,33 @@ const rawBoardHandlers = {
     const inbox = yield* deps.board.boardInboxShell().pipe(Effect.mapError(internalError));
     const threadByCard = new Map<string, BoardThreadStateSource>();
     const signalByThread = new Map<string, string | null>();
-    for (const card of board.cards) {
-      if (card.archivedAt !== null) continue;
-      const threadId = activeBoardCardThreadId(card.threadLinks);
-      if (threadId === null) continue;
-      const state = yield* deps.threads
-        .threadState(threadId)
-        .pipe(Effect.orElseSucceed(() => null));
-      if (state !== null && state !== "unknown") {
-        threadByCard.set(card.id, boardThreadStateSource(state));
-      }
-      const step = boardCardStepState(board, card.id);
-      if (step?.stallSince !== undefined && step.status === "running" && step.threadId !== null) {
-        signalByThread.set(
-          step.threadId,
-          yield* deps.threads.lastSignalAt(step.threadId).pipe(Effect.orElseSucceed(() => null)),
-        );
-      }
-    }
+    // As the wait log reads them: only a running step's thread can raise a request or go silent.
+    yield* Effect.forEach(
+      board.cards,
+      (card) =>
+        Effect.gen(function* () {
+          if (card.archivedAt !== null) return;
+          const step = boardCardStepState(board, card.id);
+          if (step?.status !== "running") return;
+          const threadId = activeBoardCardThreadId(card.threadLinks);
+          if (threadId === null) return;
+          const state = yield* deps.threads
+            .threadState(threadId)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (state !== null && state !== "unknown") {
+            threadByCard.set(card.id, boardThreadStateSource(state));
+          }
+          if (step.stallSince !== undefined && step.threadId !== null) {
+            signalByThread.set(
+              step.threadId,
+              yield* deps.threads
+                .lastSignalAt(step.threadId)
+                .pipe(Effect.orElseSucceed(() => null)),
+            );
+          }
+        }),
+      { concurrency: 4, discard: true },
+    );
     const ranked = boardCardInboxItemsForServer({
       board,
       boardWideAutoMerge: boardWideAutoMergeOn(board, settings),

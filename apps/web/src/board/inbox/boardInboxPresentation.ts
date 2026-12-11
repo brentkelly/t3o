@@ -3,6 +3,7 @@
  * without rendering.
  */
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import * as DateTime from "effect/DateTime";
 import type {
   BoardCardId,
   BoardCardShell,
@@ -239,7 +240,22 @@ export const BOARD_INBOX_NUDGE_TEXT =
   "You seem to have stopped making progress. Continue the task, or say what is blocking you.";
 
 /** One stall episode: a nudge on it, then the same episode still listed, earns the note. */
-export const boardInboxNudgeKey = (item: BoardInboxItem) => `${item.key}|${item.waitingSince}`;
+/**
+ * When the step's thread last took a turn inside this wait (epoch millis), or null. A turn
+ * before the wait began belongs to an earlier episode, so the next episode starts without the
+ * note. Read from the thread itself, so it survives a reload and shows on every device.
+ */
+export function boardInboxLastNudgeAt(
+  messages: ReadonlyArray<{ readonly role: string; readonly createdAt: DateTime.Utc }>,
+  item: Pick<BoardInboxItem, "waitingSince">,
+): number | null {
+  const sinceMs = item.waitingSince === null ? Number.NaN : Date.parse(item.waitingSince);
+  if (!Number.isFinite(sinceMs)) return null;
+  const last = messages.findLast((message) => message.role === "user");
+  if (last === undefined) return null;
+  const at = DateTime.toEpochMillis(last.createdAt);
+  return at >= sinceMs ? at : null;
+}
 
 /** A card item's thread lives on the worker its link names, else on the board's own server. */
 export function boardInboxThreadRef(

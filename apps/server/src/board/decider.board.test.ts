@@ -3208,6 +3208,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("board decider", 
           commandId: CommandId.make("cmd-clear-stall"),
           cardId: BoardCardId.make("card-recover"),
           stepId: "s1",
+          stallSince: NOW,
           createdAt: NOW,
         },
         "board.card.set-focus": {
