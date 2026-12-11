@@ -62,6 +62,7 @@ import {
   boardStalledWords,
   boardSplitFingerprint,
   boardCardPark,
+  boardCardFocusActive,
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { Debouncer } from "@tanstack/react-pacer";
@@ -3275,10 +3276,10 @@ export function BoardCardDetailPanel(props: BoardCardDetailPanelProps) {
           {/* The card's own merge strategy. Shown whenever the card has
               one, even one equal to the default, because it pins the card if the
               default moves. Neutral, like the models pill. */}
-          {card.focusedAt == null || props.onFocusToggle === undefined ? null : (
+          {!boardCardFocusActive(card) || props.onFocusToggle === undefined ? null : (
             <BoardHint label="This card has your focus: it ranks first in the inbox. Click to clear.">
               <button
-                className="inline-flex h-[18px] shrink-0 items-center gap-1 rounded-md border border-info/40 bg-info/8 px-1.75 text-board-10-5 font-medium text-info-foreground hover:bg-info/14"
+                className="inline-flex h-[18px] shrink-0 items-center gap-1 rounded-md border border-border bg-accent px-1.75 text-board-10-5 font-medium text-foreground hover:bg-accent/70"
                 onClick={() => props.onFocusToggle?.(false)}
                 type="button"
               >
