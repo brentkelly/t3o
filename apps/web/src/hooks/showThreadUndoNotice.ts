@@ -247,16 +247,36 @@ export function showThreadUndoNotice(options: UndoOptions) {
   if (!options.claim.isCurrent()) return;
   liveUndos.push(options);
   shortcutClaimed = true;
+  // T3o: an inbox undo keeps its own window, matching the server's (T3O-157); thread undos
+  // still all run to 5s after the newest, as upstream does.
+  const now = Date.now();
+  if (options.inbox !== undefined) deadlines.set(options, now + options.inbox.expiresMs);
+  for (const entry of liveUndos) {
+    if (entry.inbox === undefined) deadlines.set(entry, now + 5_000);
+  }
   refreshNotice();
+  scheduleExpiry();
+}
+
+// T3o: per-entry deadlines, so one notice never stretches or cuts another's window (T3O-157).
+const deadlines = new WeakMap<UndoOptions, number>();
+
+function scheduleExpiry() {
   clearTimeout(expiry);
-  expiry = setTimeout(() => {
-    const expired = liveUndos;
-    liveUndos = [];
-    for (const { claim, commit } of expired) {
-      claim.finish();
-      commit?.();
-    }
-    refreshNotice();
-    // T3o: each notice sets its own expiry; the inbox's is longer (T3O-158).
-  }, options.inbox?.expiresMs ?? 5_000);
+  const next = Math.min(...liveUndos.map((entry) => deadlines.get(entry) ?? 0));
+  if (!Number.isFinite(next)) return;
+  expiry = setTimeout(
+    () => {
+      const now = Date.now();
+      const expired = liveUndos.filter((entry) => (deadlines.get(entry) ?? 0) <= now);
+      liveUndos = liveUndos.filter((entry) => !expired.includes(entry));
+      for (const { claim, commit } of expired) {
+        claim.finish();
+        commit?.();
+      }
+      refreshNotice();
+      scheduleExpiry();
+    },
+    Math.max(0, next - Date.now()),
+  );
 }
