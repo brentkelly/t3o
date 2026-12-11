@@ -3881,7 +3881,8 @@ const make = Effect.gen(function* () {
     // the worker, so the card may have been archived since `schedule` snapshot
     // it — admitting would be rejected AFTER the slot was acquired.
     const fresh = board.cards.find((candidate) => candidate.id === card.id);
-    if (fresh === undefined || fresh.archivedAt !== null) return;
+    // T3o: nor parked since, which the schedule's skip read too early to see (T3O-159).
+    if (fresh === undefined || fresh.archivedAt !== null || isBoardCardSuspended(fresh)) return;
     // A step being RE-admitted already owns its thread (a paused step
     // resumed through the queue keeps the conversation it had), so counting it
     // alongside the `board-admit:` sentinel below would be counting the same
@@ -4008,6 +4009,9 @@ const make = Effect.gen(function* () {
     readonly state: BoardCardStepState;
   }) {
     const { card, state } = input;
+    // T3o: re-read, as a build step does: a park may have landed since the schedule's snapshot.
+    const fresh = (yield* readBoard).cards.find((candidate) => candidate.id === card.id);
+    if (fresh === undefined || fresh.archivedAt !== null || isBoardCardSuspended(fresh)) return;
     // A paused plan-mode step resumes its existing thread like a build step. It holds no slot, so
     // a refusal leaks nothing and leaves the step queued.
     const resumed = yield* resumeExistingStepThread({ card, state });
@@ -14327,7 +14331,10 @@ const make = Effect.gen(function* () {
 
   const handleTurnStartRequested = Effect.fn("board-supervisor-handleTurnStartRequested")(
     function* (signal: Extract<ThreadSignal, { type: "turn-requested" }>) {
-      yield* resumeParkedStep(signal.threadId, { byHuman: !signal.byBoard });
+      // T3o: another agent's turn resumes like the board's own: it never lifts a suspension.
+      yield* resumeParkedStep(signal.threadId, {
+        byHuman: !signal.byBoard && signal.byAgent !== true,
+      });
       // After the resume: a turn typed into a paused step both resumes and steers it.
       yield* noteHumanTurn(signal);
     },
@@ -15065,9 +15072,10 @@ const make = Effect.gen(function* () {
         // parked step goes back to work that no turn request sees. A
         // cancellation resolves the question too, and must not resume.
         if (!signal.answered) return Effect.void;
+        // T3o: an agent's answer resumes the step but never lifts a suspension (T3O-157).
         return signal.byBoard === true
           ? resumeParkedStep(signal.threadId)
-          : resumeParkedStep(signal.threadId, { byHuman: true }).pipe(
+          : resumeParkedStep(signal.threadId, { byHuman: signal.byAgent !== true }).pipe(
               Effect.andThen(humanAnsweredPlanning(signal.threadId)),
             );
       case "todos-changed":

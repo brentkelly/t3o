@@ -4100,9 +4100,22 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
         until: command.until ?? null,
       };
       // A park replacing a park keeps the first one's resume: its pause is still in force.
+      const fresh = applyCardSuspension({ board, card, suspension, at: command.createdAt });
+      // The park clears a scheduled start, and the schedule was the step's resume: it moves to
+      // the park, so promote requeues the step the schedule paused.
+      const stepState = boardCardStepState(board, card.id);
+      const scheduleResumes = card.scheduledStartAt !== null && stepState?.status === "paused";
       const applied =
         previous === null
-          ? applyCardSuspension({ board, card, suspension, at: command.createdAt })
+          ? scheduleResumes && fresh.card.suspension !== undefined
+            ? {
+                ...fresh,
+                card: {
+                  ...fresh.card,
+                  suspension: { ...fresh.card.suspension, resumeStep: true },
+                },
+              }
+            : fresh
           : {
               card: {
                 ...card,
@@ -6531,6 +6544,17 @@ const decideBoardCommandCore = Effect.fn("decideBoardCommandCore")(function* ({
           command,
           `Card '${command.cardId}' step '${command.stepId}' was admitted without a thread.`,
         );
+      }
+      // T3o: a suspended card's step waits queued until the lift (T3O-159); the schedule's skip
+      // reads a snapshot, so a park that lands after it is refused here.
+      if (command.admitted) {
+        const card = board.cards.find((candidate) => candidate.id === command.cardId);
+        if (card !== undefined && isBoardCardSuspended(card)) {
+          return yield* invariant(
+            command,
+            `Card '${command.cardId}' is suspended; its step waits until the suspension lifts.`,
+          );
+        }
       }
       const state: BoardCardStepState = command.admitted
         ? {

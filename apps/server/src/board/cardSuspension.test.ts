@@ -670,6 +670,44 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("card suspension"
       }),
     );
 
+    it.effect(
+      "a step paused by a scheduled start is requeued by promote, as the schedule would",
+      () =>
+        Effect.gen(function* () {
+          const scheduled = board({
+            cards: [makeCard({ id: "card-1", scheduledStartAt: LATER_ON })],
+            step: step("paused", { slotHeld: false }),
+          });
+          const parked = yield* run(scheduled, park("later"));
+          expect(cardOf(parked.model)).toMatchObject({
+            scheduledStartAt: null,
+            suspension: { kind: "later", resumeStep: true },
+          });
+          const { model } = yield* run(parked.model, promote());
+          assert.strictEqual(stepOf(model)?.status, "queued");
+          assert.strictEqual(stepOf(model)?.threadId, "thread-1");
+        }),
+    );
+
+    it.effect("a suspended card's step is never admitted, so it waits queued for the lift", () =>
+      Effect.gen(function* () {
+        const parked = yield* run(
+          board({ step: step("queued", { slotHeld: false, threadId: null }) }),
+          park("later"),
+        );
+        const admit = command("board.card.admit-step", {
+          cardId,
+          stepId: "building",
+          admitted: true,
+          threadId: ThreadId.make("thread-2"),
+        });
+        expect(yield* refused(parked.model, admit)).toContain("suspended");
+        const promoted = yield* run(parked.model, promote());
+        const { model } = yield* run(promoted.model, admit);
+        assert.strictEqual(stepOf(model)?.status, "running");
+      }),
+    );
+
     it.effect("promote is refused on a card that is not parked", () =>
       Effect.gen(function* () {
         expect(yield* refused(board({}), promote())).toContain("not parked");

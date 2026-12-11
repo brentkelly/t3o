@@ -136,6 +136,15 @@ describe("suspension in the supervisor", () => {
           answered: true,
           byBoard: true,
         });
+        // Nor does another agent's turn or answer over MCP.
+        yield* h.pumpRuntime({ ...humanTurnStartRequested(threadId), byAgent: true });
+        yield* h.pumpRuntime({
+          type: "input-resolved",
+          threadId,
+          answered: true,
+          byBoard: false,
+          byAgent: true,
+        });
         assert.strictEqual(boardCardStepState(yield* h.board, CARD)?.status, "paused");
         assert.isDefined((yield* currentCard(h)).suspension);
         // A person typing into the thread resumes the step and lifts the suspension with it.

@@ -101,6 +101,15 @@ describe("makeSignalReader", () => {
     assert.deepStrictEqual(requestRun(CLIENT_COMMAND_ID, HUMAN_MESSAGE), [
       { type: "turn-requested", threadId, byBoard: false, at: "2026-10-20T00:00:00.000Z" },
     ]);
+    assert.deepStrictEqual(requestRun("mcp:3c1d2e4f-0000-4000-8000-000000000000", HUMAN_MESSAGE), [
+      {
+        type: "turn-requested",
+        threadId,
+        byBoard: false,
+        byAgent: true,
+        at: "2026-10-20T00:00:00.000Z",
+      },
+    ]);
   });
 
   it("reads a human's steer that became a follow-up run as a human turn", () => {
@@ -252,6 +261,17 @@ describe("makeSignalReader", () => {
         ),
       ),
       { type: "input-resolved", threadId, answered: true, byBoard: true },
+    );
+    // Another agent's answer over MCP is not a person's.
+    assert.deepStrictEqual(
+      read(
+        stored(
+          "runtime-request.updated",
+          request("q4", "resolved", { which: "C" }),
+          "mcp:3c1d2e4f-0000-4000-8000-000000000000",
+        ),
+      ),
+      { type: "input-resolved", threadId, answered: true, byBoard: false, byAgent: true },
     );
   });
 

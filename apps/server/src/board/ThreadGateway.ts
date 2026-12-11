@@ -254,6 +254,8 @@ export type ThreadSignal =
       readonly type: "turn-requested";
       readonly threadId: ThreadId;
       readonly byBoard: boolean;
+      /** T3o: another agent's MCP tool call (`mcp:`), which is not a person (T3O-157). */
+      readonly byAgent?: boolean;
       readonly at: string;
     }
   | { readonly type: "limit-resumed"; readonly threadId: ThreadId }
@@ -265,6 +267,8 @@ export type ThreadSignal =
       readonly threadId: ThreadId;
       readonly answered: boolean;
       readonly byBoard?: boolean;
+      /** T3o: answered by another agent's MCP tool call (T3O-157). */
+      readonly byAgent?: boolean;
     }
   | { readonly type: "session-started"; readonly threadId: ThreadId }
   | {
