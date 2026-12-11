@@ -8434,9 +8434,9 @@ export const BoardCardShell = Schema.Struct({
   splitApproved: Schema.optionalKey(Schema.Boolean),
   /** T3o: an automation gate's last attempt could not act (T3O-115); absent otherwise. */
   gateBlock: Schema.optionalKey(BoardCardGateBlock),
-  /** T3o: the card is suspended (T3O-159), absent otherwise. Card-aggregate data, so both
-      producers carry it. Only the kind rides: the mark needs nothing else. */
-  suspension: Schema.optionalKey(Schema.Struct({ kind: BoardCardSuspension.fields.kind })),
+  /** T3o: the kind of suspension the card is in (T3O-159), absent otherwise. Card-aggregate
+      data, so both producers carry it. Only the kind rides: the mark needs nothing else. */
+  suspension: Schema.optionalKey(BoardCardSuspension.fields.kind),
   /** T3o: waiting its turn in its base's merge queue this stay (T3O-128); absent otherwise. */
   mergeQueued: Schema.optionalKey(Schema.Boolean),
   /** When auto-merge was first refused, absent when nothing is held (key-optional for the
@@ -8970,7 +8970,7 @@ export function makeBoardCardShell(input: {
     ...(input.autoPlanPending === true ? { autoPlanPending: true } : {}),
     ...(input.splitApproved === true ? { splitApproved: true } : {}),
     ...(input.gateBlock == null ? {} : { gateBlock: input.gateBlock }),
-    ...(input.suspension == null ? {} : { suspension: { kind: input.suspension.kind } }),
+    ...(input.suspension == null ? {} : { suspension: input.suspension.kind }),
     ...(input.mergeQueued === true ? { mergeQueued: true } : {}),
     // The auto-merge hold: three byte-cheap facts, each omitted
     // when it has nothing to say, so a board that has never held a merge is

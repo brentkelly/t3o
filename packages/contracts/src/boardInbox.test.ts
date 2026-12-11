@@ -154,7 +154,7 @@ describe("boardCardInboxItem", () => {
   });
 
   it("raises nothing for a suspended card", () => {
-    const card = shell({ awaitingInput: true, suspension: { kind: "eliminating" } });
+    const card = shell({ awaitingInput: true, suspension: "eliminating" });
     expect(boardCardInboxItem(card, ctx())).toBeNull();
   });
 
