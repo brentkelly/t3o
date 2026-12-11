@@ -5101,6 +5101,7 @@ export interface BoardQueriesShape {
     readonly now: string;
     readonly uncertainCardIds?: ReadonlySet<string>;
     readonly setAside?: ReadonlyMap<string, Exclude<BoardInboxLogCloseReason, "resolved">>;
+    readonly knownCardIds?: ReadonlySet<string>;
   }) => Effect.Effect<BoardInboxLogDiff, ProjectionRepositoryError>;
   /** T3o: the inbox header's wait measures (T3O-161). */
   readonly boardInboxMeasures: (

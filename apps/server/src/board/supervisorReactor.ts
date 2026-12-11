@@ -15500,6 +15500,7 @@ const make = Effect.gen(function* () {
     const paused = yield* workerPausedNow;
     const inbox = yield* boardQueries.boardInboxShell();
     const threadByCard = new Map<string, BoardThreadStateSource>();
+    const signalByThread = new Map<string, string | null>();
     const uncertainCardIds = new Set<string>();
     const runningCardIds = new Set(
       (board.stepStates ?? [])
@@ -15523,6 +15524,10 @@ const make = Effect.gen(function* () {
               );
           if (state === UNKNOWN_THREAD_STATE) uncertainCardIds.add(card.id);
           else if (state !== null) threadByCard.set(card.id, boardThreadStateSource(state));
+          const step = boardCardStepState(board, card.id);
+          if (step?.stallSince !== undefined && step.threadId !== null) {
+            signalByThread.set(step.threadId, yield* threadLastSignalAt(step.threadId));
+          }
         }),
       { concurrency: 4, discard: true },
     );
@@ -15532,14 +15537,26 @@ const make = Effect.gen(function* () {
       epoch: inbox.epoch,
       acknowledged: new Set(inbox.acknowledged.map((entry) => entry.itemKey)),
       threadOf: (card) => threadByCard.get(card.id) ?? null,
+      silenceOf: (step) => ({
+        lastActivityAt: step.threadId === null ? null : (signalByThread.get(step.threadId) ?? null),
+        timeoutMs: step.timeoutMs,
+      }),
     });
+    const now = yield* nowIso;
     yield* boardQueries.boardInboxLogSync({
+      // T3o: a running step's stall waits on a person only once its silence passes the timeout;
+      // before that the board's nudge may end it, which is no wait of the operator's (T3O-157).
       items: items
-        .filter((item) => BOARD_INBOX_BLOCKING_TYPES.has(item.type))
+        .filter(
+          (item) =>
+            BOARD_INBOX_BLOCKING_TYPES.has(item.type) &&
+            (item.settleUntil === null || item.settleUntil <= Date.parse(now)),
+        )
         .map((item) => ({ itemKey: item.key, cardId: item.cardId, type: item.type })),
-      now: yield* nowIso,
+      now,
       uncertainCardIds,
       setAside: inboxLogSetAside(board.cards),
+      knownCardIds: new Set(board.cards.map((card) => String(card.id))),
     });
   }).pipe(
     Effect.catchCause((cause) =>

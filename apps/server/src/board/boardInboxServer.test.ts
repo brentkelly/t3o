@@ -187,12 +187,14 @@ describe("boardCardInboxItemsForServer", () => {
         awaitingPermission: false,
         sessionStatus: "running",
         backgroundWork: null,
+        pendingRequestAt: "2026-06-01T00:00:00.000Z",
       } as never),
     ).toEqual({
       hasPendingUserInput: true,
       hasPendingApprovals: false,
       session: { status: "running" },
       backgroundLiveness: null,
+      pendingRequestAt: "2026-06-01T00:00:00.000Z",
     });
   });
 
@@ -300,14 +302,18 @@ describe("wait log", () => {
       [
         { id: 1, itemKey: "card:p:question:building" },
         { id: 2, itemKey: "card:l:question:building" },
+        { id: 3, itemKey: "card:gone:question:building" },
       ],
       [],
       new Set(),
       setAside,
+      new Set(["p", "a", "l"]),
     );
+    // A deleted card's wait ended unanswered, so it is not counted either.
     expect([...diff.closedBy]).toEqual([
       [1, "parked"],
       [2, "resolved"],
+      [3, "archived"],
     ]);
   });
 

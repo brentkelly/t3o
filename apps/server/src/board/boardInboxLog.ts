@@ -48,6 +48,8 @@ export function diffBoardInboxLog(
   uncertainCardIds: ReadonlySet<string> = new Set(),
   /** Cards whose items left because a person set the card aside, and how. */
   setAside: ReadonlyMap<string, Exclude<BoardInboxLogCloseReason, "resolved">> = new Map(),
+  /** Every card on the board; a row whose card is gone was deleted unanswered. Absent: unknown. */
+  knownCardIds?: ReadonlySet<string>,
 ): BoardInboxLogDiff {
   const openKeys = new Set(open.map((row) => row.itemKey));
   const liveKeys = new Set(items.map((item) => item.itemKey));
@@ -62,6 +64,9 @@ export function diffBoardInboxLog(
     closedBy: new Map(
       closed.map((row) => {
         const cardId = parseBoardInboxCardItemKey(row.itemKey)?.cardId;
+        if (cardId !== undefined && knownCardIds !== undefined && !knownCardIds.has(cardId)) {
+          return [row.id, "archived" as const];
+        }
         return [row.id, (cardId === undefined ? undefined : setAside.get(cardId)) ?? "resolved"];
       }),
     ),
@@ -163,9 +168,16 @@ export function makeBoardInboxLogQueries(sql: SqlClient.SqlClient) {
       readonly now: string;
       readonly uncertainCardIds?: ReadonlySet<string>;
       readonly setAside?: ReadonlyMap<string, Exclude<BoardInboxLogCloseReason, "resolved">>;
+      readonly knownCardIds?: ReadonlySet<string>;
     }) {
       const open = yield* listOpen(undefined);
-      const diff = diffBoardInboxLog(open, input.items, input.uncertainCardIds, input.setAside);
+      const diff = diffBoardInboxLog(
+        open,
+        input.items,
+        input.uncertainCardIds,
+        input.setAside,
+        input.knownCardIds,
+      );
       for (const id of diff.closedIds) {
         yield* close({ id, closedAt: input.now, closedBy: diff.closedBy.get(id) ?? "resolved" });
       }
