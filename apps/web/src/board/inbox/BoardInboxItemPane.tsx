@@ -247,6 +247,8 @@ export function BoardInboxItemPane({
   const heading = question?.question ?? approval?.detail ?? boardInboxPrompt(item);
   const card: BoardInboxCardItem | null = item.kind === "card" ? item : null;
   const nudgeable = boardInboxNudgeable(item);
+  // A stalled item's Eliminate reads as Cancel: it stops work that is stuck, not work at a gate.
+  const stalled = item.type === "stalled";
   // The last turn sent to the step's thread inside this wait, the operator's or the board's.
   const nudgedAt = nudgeable ? boardInboxLastNudgeAt(projection?.messages ?? [], item) : null;
   const retry = card === null || nudgeable ? null : boardInboxRetryAction(card);
@@ -565,7 +567,13 @@ export function BoardInboxItemPane({
         {item.kind === "thread" && gone === null ? (
           <TriageButton
             effect="Archives the thread; it is never deleted"
-            label={eliminateArmed ? "Press again to archive" : "Archive"}
+            label={
+              eliminateArmed
+                ? `Press again to ${stalled ? "cancel" : "archive"}`
+                : stalled
+                  ? "Cancel"
+                  : "Archive"
+            }
             onClick={onEliminate}
             shortcut={shortcuts.eliminate}
             tone="danger"
@@ -574,7 +582,13 @@ export function BoardInboxItemPane({
         {card !== null && gone === null ? (
           <TriageButton
             effect="Archives the card and deletes its worktree; undo for a few seconds after"
-            label={eliminateArmed ? "Press again to eliminate" : "Eliminate"}
+            label={
+              eliminateArmed
+                ? `Press again to ${stalled ? "cancel" : "eliminate"}`
+                : stalled
+                  ? "Cancel"
+                  : "Eliminate"
+            }
             onClick={onEliminate}
             shortcut={shortcuts.eliminate}
             tone="danger"

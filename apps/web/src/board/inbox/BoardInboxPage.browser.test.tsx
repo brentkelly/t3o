@@ -164,6 +164,25 @@ describe("BoardInboxPage", () => {
     expect(actions.eliminateThread).toHaveBeenCalledWith(threadItem);
   });
 
+  it("labels a stalled card's Eliminate as Cancel", async () => {
+    vi.clearAllMocks();
+    await page.viewport(1280, 800);
+    const stalled = {
+      ...cardItem,
+      key: "card:card-1:stalled:planning",
+      type: "stalled" as const,
+      reason: "stalled" as const,
+    };
+    state.view = view([stalled]);
+    actions.eliminateCard.mockResolvedValue(true);
+    await using screen = await render(<BoardInboxPage />, { router: "/inbox" });
+
+    await screen.getByRole("button", { name: /^Cancel/ }).click();
+    expect(actions.eliminateCard).not.toHaveBeenCalled();
+    await screen.getByRole("button", { name: /Press again to cancel/ }).click();
+    await vi.waitFor(() => expect(actions.eliminateCard).toHaveBeenCalledWith(stalled));
+  });
+
   it("eliminates a card on a second Alt+E, after saying what it deletes and keeps", async () => {
     vi.clearAllMocks();
     await page.viewport(1280, 800);

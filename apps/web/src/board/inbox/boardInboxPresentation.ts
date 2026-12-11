@@ -239,7 +239,6 @@ export function boardInboxNudgeable(item: BoardInboxItem): boolean {
 export const BOARD_INBOX_NUDGE_TEXT =
   "You seem to have stopped making progress. Continue the task, or say what is blocking you.";
 
-/** One stall episode: a nudge on it, then the same episode still listed, earns the note. */
 /**
  * When the step's thread last took a turn inside this wait (epoch millis), or null. A turn
  * before the wait began belongs to an earlier episode, so the next episode starts without the
