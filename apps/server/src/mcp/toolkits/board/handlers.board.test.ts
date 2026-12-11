@@ -2315,6 +2315,37 @@ it.layer(makeLayer("t3o-board-mcp-test-"))("board mcp toolkit", (it) => {
     }),
   );
 
+  it.effect("refuses the operator's triage from an unattended or delegated run (T3O-157)", () =>
+    Effect.gen(function* () {
+      yield* seed();
+      const own = yield* seedOwnCard("unattended-triage");
+      yield* startStep({ ...own, suffix: "unattended-triage" });
+      const leaf = yield* boardHandlers
+        .board_create_card({ projectId, title: "Other", stage: BoardStageId.make("backlog") })
+        .pipe(withScope(orphanThread));
+      const triage = [
+        boardHandlers.board_update_card({ cardId: leaf.cardId, park: { list: "later" } }),
+        boardHandlers.board_set_focus({ card: leaf.key, focus: true }),
+        boardHandlers.board_inbox_act({
+          itemKey: `card:${leaf.cardId}:failed:backlog`,
+          action: "snooze",
+          until: "2099-01-01T09:00:00.000Z",
+        }),
+      ];
+      for (const call of triage) {
+        for (const scope of [withScope(own.ownThread), withSubagentScope(orphanThread)]) {
+          const failure = yield* Effect.flip(call.pipe(scope));
+          assert.strictEqual(failure.code, "invalid-input");
+          assert.include(failure.message, "the operator's call");
+        }
+      }
+      const cards = yield* readCards;
+      const card = cards.find((candidate) => candidate.id === leaf.cardId);
+      assert.isUndefined(card?.suspension);
+      assert.isUndefined(card?.focusedAt);
+    }),
+  );
+
   it.effect("regroups: create inside, indent, outdent, group into new, settings", () =>
     Effect.gen(function* () {
       yield* seed();

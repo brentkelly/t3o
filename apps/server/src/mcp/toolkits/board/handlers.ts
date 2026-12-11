@@ -1033,6 +1033,10 @@ const refuseUnattendedApproval = Effect.fn("BoardToolkit.refuseUnattendedApprova
   }
 });
 
+/** T3o: the operator's triage (park, promote, focus, snooze) is a person's call (T3O-157). */
+const UNATTENDED_TRIAGE_REFUSAL =
+  "This run is unattended or delegated, and parking, promoting, focusing or snoozing is the operator's call. Leave it and mention it in your summary for a human to do.";
+
 const GROUP_FLAG_LABELS = {
   autoPlan: "Auto-plan",
   autoSignOff: "Auto sign-off",
@@ -2018,6 +2022,15 @@ const rawBoardHandlers = {
     // The target takes a key as readily as its dependency fields do.
     const target = yield* findCardByKeyOrId(board, input.cardId);
     const cardId = target.id;
+    // T3o: a park or promote is a person's call, refused before any field edit lands (T3O-160).
+    if (input.park !== undefined) {
+      yield* refuseUnattendedApproval(
+        deps,
+        UNATTENDED_TRIAGE_REFUSAL,
+        target,
+        UNATTENDED_TRIAGE_REFUSAL,
+      );
+    }
     const labels =
       input.labels === undefined ? undefined : yield* resolveLabelIds(board, input.labels);
     // An added label must be live. A removed one must name a catalogue label (deleted ones
@@ -3033,6 +3046,12 @@ const rawBoardHandlers = {
       });
     }
     const card = yield* findCardByKeyOrId(board, ref);
+    yield* refuseUnattendedApproval(
+      deps,
+      UNATTENDED_TRIAGE_REFUSAL,
+      card,
+      UNATTENDED_TRIAGE_REFUSAL,
+    );
     const itemKey = `card:${card.id}:${type}:${stageId}`;
     const createdAt = yield* nowIso;
     const commandId = yield* mintCommandId;
@@ -3106,6 +3125,12 @@ const rawBoardHandlers = {
     const deps = yield* boardToolDeps;
     const board = yield* readBoardState(deps);
     const card = yield* findCardByKeyOrId(board, input.card);
+    yield* refuseUnattendedApproval(
+      deps,
+      UNATTENDED_TRIAGE_REFUSAL,
+      card,
+      UNATTENDED_TRIAGE_REFUSAL,
+    );
     if ((card.focusedAt !== undefined) === input.focus)
       return { key: card.key, focus: input.focus };
     yield* dispatch(deps, {
