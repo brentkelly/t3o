@@ -225,12 +225,8 @@ describe("inbox agrees with the card face", () => {
       "question",
     ],
     [
-      "a stall waiting to retry",
-      shell("building", {
-        stalled: true,
-        stalledReason: "waiting-retry",
-        stallSince: iso(T0 - 60_000),
-      }),
+      "a stalled step queued again",
+      shell("building", { stallSince: iso(T0 - 60_000) }),
       "stalled",
       "stalled",
     ],
