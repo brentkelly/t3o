@@ -625,7 +625,7 @@ describe("Stalled card items", () => {
   it("raises nothing for a suspended card or a dependency block", () => {
     expect(
       boardCardInboxItem(
-        { ...shell({ stallSince: EPOCH, stalled: true }), suspension: { kind: "later" } },
+        shell({ stallSince: EPOCH, stalled: true, suspension: "eliminating" }),
         ctx(),
       ),
     ).toBeNull();
@@ -681,6 +681,7 @@ describe("focus", () => {
     expect(boardCardFocusActive({ focusedAt: EPOCH, suspension: { kind: "eliminating" } })).toBe(
       true,
     );
+    expect(boardCardFocusActive({ focusedAt: EPOCH, suspension: "eliminating" })).toBe(true);
   });
 
   it("collects live focus cards, which rank below Urgent and above the rest", () => {

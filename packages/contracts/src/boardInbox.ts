@@ -322,8 +322,10 @@ export function boardCardFocusActive(card: {
   readonly suspension?: unknown;
 }): boolean {
   if (card.focusedAt == null) return false;
-  const suspension = card.suspension as { readonly kind?: unknown } | null | undefined;
-  return suspension == null || suspension.kind === "eliminating";
+  // A summary carries only the kind string; a full card carries the suspension object.
+  const suspension = card.suspension as string | { readonly kind?: unknown } | null | undefined;
+  if (suspension == null) return true;
+  return (typeof suspension === "string" ? suspension : suspension.kind) === "eliminating";
 }
 
 /** The card ids whose focus is active, for ranking and the header's chips. */
