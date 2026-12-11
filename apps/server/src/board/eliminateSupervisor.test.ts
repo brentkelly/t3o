@@ -137,7 +137,13 @@ describe("suspension in the supervisor", () => {
           byBoard: true,
         });
         // Nor does another agent's turn or answer over MCP.
-        yield* h.pumpRuntime({ ...humanTurnStartRequested(threadId), byAgent: true });
+        yield* h.pumpRuntime({
+          type: "turn-requested",
+          threadId,
+          byBoard: false,
+          byAgent: true,
+          at: EPOCH,
+        });
         yield* h.pumpRuntime({
           type: "input-resolved",
           threadId,
