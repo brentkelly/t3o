@@ -657,7 +657,11 @@ export function BoardInboxItemPane({
         {item.kind === "thread" && gone === null ? (
           <TriageButton
             disabled={busy}
-            effect="Archives the thread; it is never deleted"
+            effect={
+              stalled
+                ? "Stops the stuck run; the thread is kept"
+                : "Archives the thread; it is never deleted"
+            }
             label={
               eliminateArmed
                 ? `Press again to ${stalled ? "cancel" : "archive"}`

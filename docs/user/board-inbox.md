@@ -62,7 +62,7 @@ read: only opening the thread or **Acknowledge** clears an Info item.
   confirms. The branch is kept, so the work can still be found. Uncommitted changes are saved to a
   recovery ref before the worktree goes; if they can't all be saved, the worktree is kept and the
   card says why. A group, or a card already split into cards, can't be eliminated. On a stalled
-  item it is labelled **Cancel**, and on a stalled plain thread Cancel archives the thread.
+  item it is labelled **Cancel**, and on a stalled plain thread Cancel stops the run and keeps the thread.
 
 Eliminate waits at least 8 seconds before it does anything, and up to about 40: the toast's undo
 lasts 8 seconds, and the card's **Eliminating…** mark stays until the board next checks, within the

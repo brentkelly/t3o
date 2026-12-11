@@ -208,6 +208,31 @@ describe("BoardInboxPage", () => {
     expect(actions.eliminateThread).toHaveBeenCalledWith(threadItem);
   });
 
+  it("cancels a stalled plain thread by stopping its run, never archiving it", async () => {
+    vi.clearAllMocks();
+    commands.calls.length = 0;
+    state.realActions = true;
+    try {
+      await page.viewport(1280, 800);
+      const stalled = { ...threadItem, type: "stalled" as const, reason: "stalled" as const };
+      state.view = view([stalled]);
+      await using screen = await render(<BoardInboxPage />, { router: "/inbox" });
+
+      await screen.getByRole("button", { name: /^Cancel/ }).click();
+      await screen.getByRole("button", { name: /Press again to cancel/ }).click();
+      await vi.waitFor(() =>
+        expect(commands.calls).toEqual([
+          {
+            label: "environment-data:commands:thread:interrupt-turn",
+            input: { threadId: "thread-9" },
+          },
+        ]),
+      );
+    } finally {
+      state.realActions = false;
+    }
+  });
+
   it("labels a stalled card's Eliminate as Cancel", async () => {
     vi.clearAllMocks();
     await page.viewport(1280, 800);

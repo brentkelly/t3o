@@ -31,6 +31,7 @@ import { showThreadUndoNotice } from "../../hooks/showThreadUndoNotice";
 import { useThreadActions } from "../../hooks/useThreadActions";
 import { newMessageId } from "../../lib/utils";
 import { boardEnvironment } from "../../state/board";
+import { readThreadShell } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { describeBoardCommandFailure } from "../boardCommandFeedback";
@@ -92,6 +93,7 @@ export function useBoardInboxActions(boardEnvironmentId: EnvironmentId) {
     boardEnvironment.projectStageConfigsAtom(boardEnvironmentId),
   );
   const startTurn = useAtomCommand(threadEnvironment.startTurn, { reportFailure: false });
+  const interruptTurn = useAtomCommand(threadEnvironment.interruptTurn, { reportFailure: false });
   const threadActions = useThreadActions();
 
   const report = (title: string) => (result: { readonly _tag: string }) => {
@@ -196,9 +198,30 @@ export function useBoardInboxActions(boardEnvironmentId: EnvironmentId) {
     return settled;
   };
 
-  /** Archives a plain thread; never deletes. Its undo is unarchive. */
-  const eliminateThread = async (item: BoardInboxThreadItem): Promise<boolean> =>
-    report("The thread was not archived")(await threadActions.archiveThread(threadRef(item)));
+  /** Archives a plain thread; never deletes. Its undo is unarchive. A stalled thread is still
+      running, which archive refuses, so its Cancel stops the run and keeps the thread. */
+  const eliminateThread = async (item: BoardInboxThreadItem): Promise<boolean> => {
+    if (item.type === "stalled") {
+      return report("The run was not stopped")(
+        await interruptTurn({
+          environmentId: item.environmentId as EnvironmentId,
+          input: { threadId: item.threadId as ThreadId },
+        }),
+      );
+    }
+    // Archive reports success for a thread it cannot find; nothing was archived then.
+    if (readThreadShell(threadRef(item)) === null) {
+      boardToast({
+        title: "The thread was not archived",
+        description: "It is no longer on this device.",
+        tone: "error",
+      });
+      return false;
+    }
+    return report("The thread was not archived")(
+      await threadActions.archiveThread(threadRef(item)),
+    );
+  };
 
   /** Starts a card's Eliminate: the board commits it once the undo window has passed, so the
       toast's Undo is `uneliminate`, never an unarchive. */
