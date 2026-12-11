@@ -490,3 +490,29 @@ describe("boardInboxSwipeStartsOnItem", () => {
     }
   });
 });
+
+describe("BoardInboxSnoozePopover", () => {
+  it("reads the clock when opened without its trigger, as by Alt+S", async () => {
+    vi.clearAllMocks();
+    await page.viewport(1280, 800);
+    state.view = view([threadItem]);
+    actions.snooze.mockResolvedValue(true);
+    const mounted = Date.parse("2026-11-11T09:00:00.000Z");
+    const now = vi.spyOn(Date, "now").mockReturnValue(mounted);
+    try {
+      await using screen = await render(<BoardInboxPage />, { router: "/inbox" });
+      await expect.element(screen.getByRole("button", { name: /^Snooze/ })).toBeVisible();
+      const later = mounted + 3 * 60 * 60 * 1000;
+      now.mockReturnValue(later);
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "s", code: "KeyS", altKey: true, bubbles: true }),
+      );
+      await page.getByRole("button", { name: "In 1 hour" }).click();
+      await vi.waitFor(() =>
+        expect(actions.snooze).toHaveBeenCalledWith(threadItem, later + 60 * 60 * 1000),
+      );
+    } finally {
+      now.mockRestore();
+    }
+  });
+});

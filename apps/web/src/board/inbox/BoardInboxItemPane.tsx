@@ -211,7 +211,7 @@ export function BoardInboxItemPane({
   accentNameFor,
   actions,
   shortcuts,
-  snoozeOpen,
+  snoozeOpenedAt,
   onSnoozeOpenChange,
   eliminateArmed,
   eliminateOtherItems,
@@ -233,7 +233,7 @@ export function BoardInboxItemPane({
   readonly accentNameFor: (projectId: ProjectId) => ProjectIconColor | null;
   readonly actions: Actions;
   readonly shortcuts: BoardInboxPaneShortcuts;
-  readonly snoozeOpen: boolean;
+  readonly snoozeOpenedAt: number | null;
   readonly onSnoozeOpenChange: (open: boolean) => void;
   readonly eliminateArmed: boolean;
   /** The card's other open items, named in its Eliminate confirmation. */
@@ -632,7 +632,7 @@ export function BoardInboxItemPane({
           <BoardInboxSnoozePopover
             onOpenChange={onSnoozeOpenChange}
             onSnooze={(until) => run(() => actions.snooze(item, until))}
-            open={snoozeOpen}
+            openedAt={snoozeOpenedAt}
             shortcut={shortcuts.snooze}
           />
         ) : null}

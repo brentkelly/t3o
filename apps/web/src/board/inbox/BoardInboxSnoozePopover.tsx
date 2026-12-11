@@ -11,34 +11,35 @@ import { BoardPopoverPopup } from "../ui/BoardPopoverPopup";
 import { boardInboxCustomSnooze, boardInboxSnoozePresets } from "./boardInboxPresentation";
 
 export function BoardInboxSnoozePopover({
-  open,
+  openedAt,
   onOpenChange,
   onSnooze,
   className,
   shortcut,
 }: {
-  readonly open: boolean;
+  /** When it opened, by any route (trigger, Alt+S, a swipe): the presets count from it. Null
+      while closed. */
+  readonly openedAt: number | null;
   readonly onOpenChange: (open: boolean) => void;
   readonly onSnooze: (until: number) => void;
   readonly className?: string;
   readonly shortcut: string | null;
 }) {
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const open = openedAt !== null;
+  const nowMs = openedAt ?? 0;
   const [custom, setCustom] = useState("");
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (!open) setCustom("");
+  }
   const customUntil = boardInboxCustomSnooze(custom, nowMs);
   const choose = (until: number) => {
     onOpenChange(false);
     onSnooze(until);
   };
   return (
-    <Popover
-      onOpenChange={(next) => {
-        if (next) setNowMs(Date.now());
-        else setCustom("");
-        onOpenChange(next);
-      }}
-      open={open}
-    >
+    <Popover onOpenChange={onOpenChange} open={open}>
       <PopoverTrigger
         render={
           <button

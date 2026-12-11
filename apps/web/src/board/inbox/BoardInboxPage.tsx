@@ -169,7 +169,8 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
   );
   const paneRef = useRef<BoardInboxPaneHandle | null>(null);
   // Keyed by item, so an open snooze never carries over to the item shown next.
-  const [snoozeOpenFor, setSnoozeOpenFor] = useState<string | null>(null);
+  // When it opened too: the presets count from the moment it opens, whichever way it opens.
+  const [snoozeOpenFor, setSnoozeOpenFor] = useState<{ key: string; at: number } | null>(null);
   const [eliminateArmed, setEliminateArmed] = useState<string | null>(null);
   // The item a park or eliminate is in flight for; triage waits for it.
   const [pendingKey, setPendingKey] = useState<string | null>(null);
@@ -205,8 +206,15 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
         ? "answered"
         : "cleared";
   const index = current === null ? -1 : needsYou.findIndex((item) => item.key === current.key);
-  const snoozeOpen = current !== null && snoozeOpenFor === current.key;
-  const setSnoozeOpen = (open: boolean) => setSnoozeOpenFor(open ? (current?.key ?? null) : null);
+  const snoozeOpenedAt =
+    current !== null && snoozeOpenFor?.key === current.key ? snoozeOpenFor.at : null;
+  const setSnoozeOpen = (open: boolean) =>
+    setSnoozeOpenFor(
+      open && current !== null
+        ? // oxlint-disable-next-line react/purity -- runs only from the handlers that open the snooze, never in render.
+          { key: current.key, at: Date.now() }
+        : null,
+    );
 
   const select = (key: string | null) => {
     setEliminateArmed(null);
@@ -423,7 +431,7 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
           replyRef.current = element;
         }}
         shortcuts={shortcuts}
-        snoozeOpen={snoozeOpen}
+        snoozeOpenedAt={snoozeOpenedAt}
         stageLabel={stageLabelOf(current)}
       />
     );
