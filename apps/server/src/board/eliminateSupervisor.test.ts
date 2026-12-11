@@ -125,7 +125,12 @@ describe("suspension in the supervisor", () => {
         yield* suspend(h, "started", 2);
         // The board's own nudge, and board-answered input, wake nothing.
         yield* h.pumpRuntime(boardTurnStartRequested(threadId));
-        yield* h.pumpRuntime({ ...userInputResolved(threadId), byBoard: true });
+        yield* h.pumpRuntime({
+          type: "input-resolved",
+          threadId,
+          answered: true,
+          byBoard: true,
+        });
         assert.strictEqual(boardCardStepState(yield* h.board, CARD)?.status, "paused");
         assert.isDefined((yield* currentCard(h)).suspension);
         // A person typing into the thread resumes the step and lifts the suspension with it.
@@ -372,8 +377,9 @@ describe("Eliminate's commit", () => {
         } as const),
     ],
   ];
-  for (const [label, snapshot] of unsaved) {
-    it.effect(`${label} keeps the worktree and records why, on every later pass`, () => {
+  it.effect.each(unsaved)(
+    "%s keeps the worktree and records why, on every later pass",
+    ([, snapshot]) => {
       const retires: Array<string> = [];
       return withGovernor(
         {
@@ -401,6 +407,6 @@ describe("Eliminate's commit", () => {
             assert.strictEqual((yield* currentCard(h)).worktree?.status, "ready");
           }),
       );
-    });
-  }
+    },
+  );
 });

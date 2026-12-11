@@ -230,7 +230,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("card suspension"
           [undefined, false],
         ] as const;
         for (const [state, resumeStep] of cases) {
-          const { model } = yield* run(board({ step: state }), eliminate());
+          const { model } = yield* run(board(state ? { step: state } : {}), eliminate());
           assert.strictEqual(cardOf(model).suspension?.resumeStep, resumeStep, state?.status);
         }
       }),
