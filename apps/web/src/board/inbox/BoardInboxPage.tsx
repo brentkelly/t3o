@@ -15,7 +15,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { useNavigate, useSearch } from "@tanstack/react-router";
-import { ChevronLeftIcon, ChevronRightIcon, Undo2Icon } from "lucide-react";
+import { ChevronLeftIcon, ChevronRightIcon, CrosshairIcon, Undo2Icon } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { SidebarInset } from "../../components/ui/sidebar";
@@ -35,13 +35,16 @@ import { boardEnvironment } from "../../state/board";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { resolveShortcutCommand } from "../../keybindings";
+import { BoardHint } from "../BoardHint";
 import { BoardProjectFilter } from "../BoardProjectFilter";
 import { parseBoardProjectScope, serializeBoardProjectScope } from "../boardProjectScope";
 import { BoardServerUnavailableNotice } from "../BoardServerSettings";
 import { boardStageLabel } from "../boardStages";
 import { BoardTopBar } from "../BoardTopBar";
 import { projectIconColorOf } from "../projectAccent";
+import { useBoardCardFocus } from "../useBoardCardFocus";
 import { useBoardEnvironment, useBoardSettings } from "../useBoardEnvironmentId";
+import { BoardInboxFocusBar } from "./BoardInboxFocusBar";
 import { BoardInboxItemPane, type BoardInboxPaneHandle } from "./BoardInboxItemPane";
 import {
   BoardInboxCardKeyTag,
@@ -415,6 +418,7 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
           selection={selection}
         />
       </div>
+      <BoardInboxFocusBar environmentId={environmentId} inScope={inScope} view={view} />
       <InboxNotes olderThreadCount={view.olderThreadCount} />
       {list === "needs-you" ? (
         <div className="flex min-h-0 flex-1">
@@ -444,6 +448,7 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
                     <BoardInboxRow
                       accentNameFor={accentNameFor}
                       boardEnvironmentId={environmentId}
+                      focus={item.kind === "card" && view.focusCardIds.has(item.cardId)}
                       item={item}
                       key={item.key}
                       next={listStart + offset === 0}
@@ -465,6 +470,7 @@ function InboxLists({ view }: { readonly view: BoardInboxView }) {
           accentNameFor={accentNameFor}
           cards={working}
           environmentId={environmentId}
+          focusCardIds={view.focusCardIds}
           now={view.now}
           stages={view.stages}
         />
@@ -589,9 +595,11 @@ function WorkingList({
   stages,
   now,
   accentNameFor,
+  focusCardIds,
 }: {
   readonly cards: ReadonlyArray<BoardCardShell>;
   readonly environmentId: EnvironmentId;
+  readonly focusCardIds: ReadonlySet<string>;
   readonly stages: BoardInboxView["stages"];
   readonly now: number;
   readonly accentNameFor: (projectId: ProjectId) => ReturnType<typeof projectIconColorOf>;
@@ -622,6 +630,7 @@ function WorkingList({
       ).timeoutMs,
   });
   const { ref, onScroll, start, end, padTop, padBottom } = useInboxRowWindow(rows.length);
+  const toggleFocus = useBoardCardFocus(environmentId);
   if (cards.length === 0) {
     return (
       <p className="p-6 text-center text-board-13 text-muted-foreground">
@@ -639,8 +648,10 @@ function WorkingList({
           {rows.slice(start, end).map((row) => (
             <WorkingRow
               accentNameFor={accentNameFor}
+              focus={focusCardIds.has(row.card.cardId)}
               key={row.card.cardId}
               now={now}
+              onToggleFocus={() => toggleFocus(row.card.cardId, !focusCardIds.has(row.card.cardId))}
               row={row}
               stages={stages}
             />
@@ -656,8 +667,12 @@ function WorkingRow({
   stages,
   now,
   accentNameFor,
+  focus,
+  onToggleFocus,
 }: {
   readonly row: BoardInboxWorkingRow;
+  readonly focus: boolean;
+  readonly onToggleFocus: () => void;
   readonly stages: BoardInboxView["stages"];
   readonly now: number;
   readonly accentNameFor: (projectId: ProjectId) => ReturnType<typeof projectIconColorOf>;
@@ -670,54 +685,83 @@ function WorkingRow({
     card.roundCurrent !== undefined && card.roundMax !== undefined && card.roundMax > 0
       ? { current: card.roundCurrent, max: card.roundMax }
       : null;
+  const stallSinceMs = card.stallSince == null ? Number.NaN : Date.parse(card.stallSince);
   return (
-    <button
-      className="flex h-[60px] w-full min-w-0 flex-col justify-center gap-1 overflow-hidden border-b border-border/60 px-3 text-left hover:bg-accent/60"
-      onClick={() => void navigate({ to: "/board", search: { card: card.cardId } })}
-      type="button"
+    <div
+      className={cn(
+        "flex h-[60px] w-full min-w-0 items-center border-b border-border/60",
+        focus ? "bg-info/6" : null,
+      )}
     >
-      <span className="flex min-w-0 items-center gap-2">
-        <BoardInboxCardKeyTag
-          accentNameFor={accentNameFor}
-          cardKey={card.key}
-          projectId={card.projectId}
-        />
-        <span className="min-w-0 flex-1 truncate text-board-13 text-foreground">{card.title}</span>
-        {lastOutputAt === null ? null : (
-          <span
-            className={cn(
-              "shrink-0 text-board-11 tabular-nums",
-              quietLong ? "text-warning-foreground" : "text-muted-foreground",
-            )}
-          >
-            <span className="sr-only">Time since the agent's last output: </span>
-            quiet {boardInboxAge(lastOutputAt, now)}
+      <button
+        className="flex h-full min-w-0 flex-1 flex-col justify-center gap-1 overflow-hidden px-3 text-left hover:bg-accent/60"
+        onClick={() => void navigate({ to: "/board", search: { card: card.cardId } })}
+        type="button"
+      >
+        <span className="flex min-w-0 items-center gap-2">
+          <BoardInboxCardKeyTag
+            accentNameFor={accentNameFor}
+            cardKey={card.key}
+            projectId={card.projectId}
+          />
+          <span className="min-w-0 flex-1 truncate text-board-13 text-foreground">
+            {card.title}
           </span>
-        )}
-      </span>
-      <span className="flex min-w-0 items-center gap-2 text-board-12 text-muted-foreground">
-        <span className="shrink-0">
-          {card.stepLabel ?? boardStageLabel(stages, card.stage)}
-          {round === null ? null : ` · round ${round.current} of ${round.max}`}
-        </span>
-        {todo === null ? null : (
-          <span
-            aria-label={`${todo.done} of ${todo.total} todos done`}
-            className="h-1 w-10 shrink-0 overflow-hidden rounded-full bg-muted"
-            role="img"
-          >
+          {Number.isFinite(stallSinceMs) ? (
+            <span className="shrink-0 text-board-11 text-warning-foreground tabular-nums">
+              stalled {boardInboxAge(stallSinceMs, now)} ago
+            </span>
+          ) : null}
+          {lastOutputAt === null ? null : (
             <span
-              className="block h-full bg-info"
-              style={{ width: `${(todo.done / todo.total) * 100}%` }}
-            />
+              className={cn(
+                "shrink-0 text-board-11 tabular-nums",
+                quietLong ? "text-warning-foreground" : "text-muted-foreground",
+              )}
+            >
+              <span className="sr-only">Time since the agent's last output: </span>
+              quiet {boardInboxAge(lastOutputAt, now)}
+            </span>
+          )}
+        </span>
+        <span className="flex min-w-0 items-center gap-2 text-board-12 text-muted-foreground">
+          <span className="shrink-0">
+            {card.stepLabel ?? boardStageLabel(stages, card.stage)}
+            {round === null ? null : ` · round ${round.current} of ${round.max}`}
           </span>
-        )}
-        {card.blocked && card.dependencyCount > 0 ? (
-          <span className="shrink-0">· waiting on a dependency</span>
-        ) : null}
-        <span className="min-w-0 flex-1 truncate">{todo?.current ?? preview ?? ""}</span>
-      </span>
-    </button>
+          {todo === null ? null : (
+            <span
+              aria-label={`${todo.done} of ${todo.total} todos done`}
+              className="h-1 w-10 shrink-0 overflow-hidden rounded-full bg-muted"
+              role="img"
+            >
+              <span
+                className="block h-full bg-info"
+                style={{ width: `${(todo.done / todo.total) * 100}%` }}
+              />
+            </span>
+          )}
+          {card.blocked && card.dependencyCount > 0 ? (
+            <span className="shrink-0">· waiting on a dependency</span>
+          ) : null}
+          <span className="min-w-0 flex-1 truncate">{todo?.current ?? preview ?? ""}</span>
+        </span>
+      </button>
+      <BoardHint label={focus ? "Clear focus" : "Focus on this card"}>
+        <button
+          aria-label={focus ? `Clear focus on ${card.key}` : `Focus on ${card.key}`}
+          aria-pressed={focus}
+          className={cn(
+            "mr-2 inline-flex size-8 shrink-0 items-center justify-center rounded-md hover:bg-accent max-sm:size-11",
+            focus ? "text-info-foreground" : "text-muted-foreground",
+          )}
+          onClick={onToggleFocus}
+          type="button"
+        >
+          <CrosshairIcon aria-hidden className="size-3.5" />
+        </button>
+      </BoardHint>
+    </div>
   );
 }
 

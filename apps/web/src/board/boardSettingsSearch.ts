@@ -20,6 +20,13 @@ export const BOARD_SETTINGS_SEARCH_ITEMS = [
     targetId: "board-card-notifications",
     searchTerms: ["notification thread completed usage limit card"],
   },
+  {
+    id: "board-focus-quiet",
+    title: "Quiet while focused",
+    to: "/settings/general",
+    targetId: "board-card-notifications",
+    searchTerms: ["notification focus card quiet mute inbox"],
+  },
   // Which server's board this device shows.
   {
     id: "board-server",

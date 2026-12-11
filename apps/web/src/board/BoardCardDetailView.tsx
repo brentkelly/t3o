@@ -74,6 +74,7 @@ import {
   ChevronLeftIcon,
   CircleAlertIcon,
   ClockIcon,
+  CrosshairIcon,
   EllipsisVerticalIcon,
   ExternalLinkIcon,
   LinkIcon,
@@ -694,6 +695,8 @@ export interface BoardCardDetailViewProps {
   readonly onRemoveWorktree?: (() => void) | undefined;
   readonly removingWorktree?: boolean | undefined;
   readonly onArchiveToggle: () => void;
+  /** Sets or clears the card's focus (T3O-161); absent where focus cannot be changed. */
+  readonly onFocusToggle?: ((focus: boolean) => void) | undefined;
   /** Purge the card outright. Always behind `BoardDeleteConfirmDialog` — the
       server does not ask, so this must never be reachable without one. */
   readonly onDelete: () => void;
@@ -3236,6 +3239,18 @@ export function BoardCardDetailPanel(props: BoardCardDetailPanelProps) {
           {/* The card's own merge strategy. Shown whenever the card has
               one, even one equal to the default, because it pins the card if the
               default moves. Neutral, like the models pill. */}
+          {card.focusedAt == null || props.onFocusToggle === undefined ? null : (
+            <BoardHint label="This card has your focus: it ranks first in the inbox. Click to clear.">
+              <button
+                className="inline-flex h-[18px] shrink-0 items-center gap-1 rounded-md border border-info/40 bg-info/8 px-1.75 text-board-10-5 font-medium text-info-foreground hover:bg-info/14"
+                onClick={() => props.onFocusToggle?.(false)}
+                type="button"
+              >
+                <CrosshairIcon className="size-2.5" />
+                Focus
+              </button>
+            </BoardHint>
+          )}
           {archived ||
           done ||
           mergeStrategy.pill === null ||
@@ -3310,7 +3325,17 @@ export function BoardCardDetailPanel(props: BoardCardDetailPanelProps) {
                   </span>
                 </MenuItem>
               )}
-              {modelRows.length > 0 || onSetMergeStrategy !== undefined ? <MenuSeparator /> : null}
+              {archived || done || props.onFocusToggle === undefined ? null : (
+                <MenuItem onClick={() => props.onFocusToggle?.(card.focusedAt == null)}>
+                  <CrosshairIcon />
+                  {card.focusedAt == null ? "Focus on this card" : "Clear focus"}
+                </MenuItem>
+              )}
+              {modelRows.length > 0 ||
+              onSetMergeStrategy !== undefined ||
+              (!archived && !done && props.onFocusToggle !== undefined) ? (
+                <MenuSeparator />
+              ) : null}
               <MenuItem
                 onClick={() => {
                   if (!archived && group !== null) {

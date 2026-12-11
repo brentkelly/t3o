@@ -11,6 +11,9 @@ import {
   boardInboxAnsweredPhases,
   boardInboxWorkingRows,
   boardInboxCustomSnooze,
+  boardInboxMeasuresLabel,
+  boardInboxNudgeKey,
+  boardInboxNudgeable,
   boardInboxRetryAction,
   boardInboxSnoozePresets,
   boardInboxThreadRef,
@@ -151,5 +154,51 @@ describe("boardInboxThreadRef", () => {
       threadId: "t",
     } as unknown as BoardInboxThreadItem;
     expect(boardInboxThreadRef(item, board, new Map())?.environmentId).toBe(worker);
+  });
+});
+
+describe("stall episodes and measures (T3O-161)", () => {
+  const card = (overrides: Partial<BoardInboxCardItem>): BoardInboxCardItem =>
+    ({
+      kind: "card",
+      key: "card:c:stalled:building",
+      type: "stalled",
+      reason: "stalled",
+      waitingSince: "2026-11-11T00:00:00.000Z",
+      ...overrides,
+    }) as BoardInboxCardItem;
+
+  it("nudges a stall episode and a silent thread, never a stall recovery gave up on", () => {
+    expect(boardInboxNudgeable(card({}))).toBe(true);
+    expect(boardInboxNudgeable(card({ type: "failed" }))).toBe(false);
+    expect(boardInboxNudgeable(card({ reason: "held" }))).toBe(false);
+    expect(
+      boardInboxNudgeable({
+        kind: "thread",
+        type: "stalled",
+        reason: "stalled",
+      } as BoardInboxThreadItem),
+    ).toBe(true);
+  });
+
+  it("keys a nudge to its episode, so the next episode starts without the note", () => {
+    expect(boardInboxNudgeKey(card({}))).not.toBe(
+      boardInboxNudgeKey(card({ waitingSince: "2026-11-11T01:00:00.000Z" })),
+    );
+  });
+
+  it("labels the week's card requests, and says nothing before one closes", () => {
+    expect(boardInboxMeasuresLabel(null)).toBeNull();
+    expect(
+      boardInboxMeasuresLabel({ windowDays: 7, count: 0, medianWaitMs: null, totalWaitMs: 0 }),
+    ).toBeNull();
+    expect(
+      boardInboxMeasuresLabel({
+        windowDays: 7,
+        count: 3,
+        medianWaitMs: 12 * 60_000,
+        totalWaitMs: 3 * 3_600_000,
+      }),
+    ).toBe("median 12m · 3h total");
   });
 });

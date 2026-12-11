@@ -1010,6 +1010,13 @@ export function createBoardEnvironmentAtoms<R, ER>(
     tag: BOARD_WS_METHODS.getArchivedCards,
   });
 
+  /** T3o: the inbox header's wait measures from the wait log (T3O-161). */
+  const inboxMeasuresAtom = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "environment-data:board:inbox-measures",
+    tag: BOARD_WS_METHODS.inboxMeasures,
+    staleTimeMs: 5 * 60_000,
+  });
+
   const cardDetailStateAtom = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
     label: "environment-board-card-detail",
     tag: BOARD_WS_METHODS.subscribeCard,
@@ -1120,6 +1127,7 @@ export function createBoardEnvironmentAtoms<R, ER>(
     cardsByProjectAtom,
     cardThreadsByCardAtom,
     archivedCardsAtom,
+    inboxMeasuresAtom,
     schedulesAtom,
     managedScheduleTasksAtom,
     labelCatalogueAtom,

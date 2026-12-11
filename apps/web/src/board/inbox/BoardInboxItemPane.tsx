@@ -23,7 +23,14 @@ import { BoardHint } from "../BoardHint";
 import { useEnvironmentThread } from "../../state/threads";
 import { BoardInboxSnoozePopover } from "./BoardInboxSnoozePopover";
 import { BoardInboxTag, BoardInboxTypeLabel, useBoardInboxThreadRef } from "./BoardInboxRow";
-import { boardInboxPrompt, boardInboxRetryAction, boardInboxWait } from "./boardInboxPresentation";
+import {
+  BOARD_INBOX_NUDGE_TEXT,
+  boardInboxNudgeKey,
+  boardInboxNudgeable,
+  boardInboxPrompt,
+  boardInboxRetryAction,
+  boardInboxWait,
+} from "./boardInboxPresentation";
 import type { useBoardInboxActions } from "./useBoardInboxActions";
 
 type Actions = ReturnType<typeof useBoardInboxActions>;
@@ -36,6 +43,9 @@ export interface BoardInboxPaneHandle {
 }
 
 const OPTION_ATTRIBUTE = "data-inbox-option";
+
+/** Stall episodes nudged this session; the same episode still listed shows the note. */
+const nudgedEpisodes = new Set<string>();
 
 /** Up and Down move between the question's options while one has focus. */
 function moveOptionFocus(event: React.KeyboardEvent<HTMLButtonElement>) {
@@ -192,7 +202,28 @@ export function BoardInboxItemPane({
 
   const heading = question?.question ?? approval?.detail ?? boardInboxPrompt(item);
   const card: BoardInboxCardItem | null = item.kind === "card" ? item : null;
-  const retry = card === null ? null : boardInboxRetryAction(card);
+  const nudgeable = boardInboxNudgeable(item);
+  const nudgeKey = boardInboxNudgeKey(item);
+  const [nudged, setNudged] = useState(() => nudgedEpisodes.has(nudgeKey));
+  const retry = card === null || nudgeable ? null : boardInboxRetryAction(card);
+  // A live thread takes the nudge as a turn; a card step without one goes back in the queue.
+  const threadRunning = shell !== null && shell.source.activityRunStatus != null;
+  const nudge = () => {
+    const text = reply.trim() === "" ? BOARD_INBOX_NUDGE_TEXT : reply.trim();
+    const markNudged = () => {
+      nudgedEpisodes.add(nudgeKey);
+      setNudged(true);
+      setReply("");
+    };
+    if (ref !== null && shell !== null && (threadRunning || card === null)) {
+      run(
+        () => actions.sendInstruction(ref.environmentId, ref.threadId as ThreadId, text, shell),
+        markNudged,
+      );
+    } else if (card !== null) {
+      run(() => actions.requeue(card), markNudged);
+    }
+  };
   // The card gate's own answer: what a person does on the board for this item.
   const gateAction =
     card === null
@@ -238,6 +269,10 @@ export function BoardInboxItemPane({
       }
       if (gateAction !== null) {
         run(gateAction.work);
+        return true;
+      }
+      if (nudgeable) {
+        nudge();
         return true;
       }
       if (item.type === "info") {
@@ -310,6 +345,11 @@ export function BoardInboxItemPane({
           <ArrowUpRightIcon aria-hidden className="size-3" />
         </button>
         <h2 className="text-board-15 font-semibold text-foreground">{heading}</h2>
+        {nudgeable && nudged && gone === null ? (
+          <p className="text-board-12-5 text-warning-foreground" role="status">
+            Still no progress after your nudge. Restart the step, or open the thread to look.
+          </p>
+        ) : null}
         {primary}
         {question !== null ? (
           <div className="flex flex-col gap-1.5">
@@ -426,6 +466,27 @@ export function BoardInboxItemPane({
             }
             label="Retry"
             onClick={() => run(() => actions.retry(card))}
+          />
+        ) : null}
+        {nudgeable && gone === null ? (
+          <TriageButton
+            disabled={sending || (shell === null && card === null)}
+            effect={
+              reply.trim() === ""
+                ? "Tells the agent to continue"
+                : "Sends your instruction to the agent"
+            }
+            label="Nudge"
+            onClick={nudge}
+            tone="primary"
+          />
+        ) : null}
+        {nudgeable && card !== null && gone === null ? (
+          <TriageButton
+            disabled={sending}
+            effect="Restarts the step on a new thread"
+            label="Restart step"
+            onClick={() => run(() => actions.restartStep(card))}
           />
         ) : null}
         {item.type === "info" && gone === null ? (

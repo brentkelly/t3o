@@ -11,7 +11,7 @@ import {
   type ProjectId,
 } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
-import { LockIcon } from "lucide-react";
+import { CrosshairIcon, LockIcon } from "lucide-react";
 
 import { cn } from "../../lib/utils";
 import { boardEnvironment } from "../../state/board";
@@ -101,8 +101,11 @@ export function BoardInboxRow({
   boardEnvironmentId,
   accentNameFor,
   onSelect,
+  focus = false,
 }: {
   readonly item: BoardInboxItem;
+  /** The card has the operator's focus: a target mark and a blue tint (T3O-161). */
+  readonly focus?: boolean;
   readonly next: boolean;
   readonly selected: boolean;
   readonly now: number;
@@ -122,13 +125,20 @@ export function BoardInboxRow({
       aria-current={selected ? "true" : undefined}
       className={cn(
         "flex h-[60px] w-full min-w-0 flex-col justify-center gap-1 overflow-hidden border-b border-border/60 px-3 text-left transition-colors",
-        selected ? "bg-accent" : "hover:bg-accent/60",
+        selected ? "bg-accent" : focus ? "bg-info/6 hover:bg-info/10" : "hover:bg-accent/60",
       )}
       data-inbox-item={item.key}
       onClick={onSelect}
       type="button"
     >
       <span className="flex min-w-0 items-center gap-2">
+        {focus ? (
+          <CrosshairIcon
+            aria-label="Focus card"
+            className="size-3.5 shrink-0 text-info-foreground"
+            role="img"
+          />
+        ) : null}
         <BoardInboxTag accentNameFor={accentNameFor} item={item} />
         {item.kind === "card" && item.priority === "urgent" ? (
           <span className="shrink-0 rounded-sm bg-destructive/12 px-1 font-semibold text-board-10 text-destructive-foreground uppercase">

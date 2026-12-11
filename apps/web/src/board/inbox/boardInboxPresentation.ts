@@ -11,6 +11,7 @@ import type {
   BoardInboxCardReason,
   BoardInboxItem,
   BoardInboxItemType,
+  BoardInboxMeasures,
   EnvironmentId,
   ThreadId,
 } from "@t3tools/contracts";
@@ -225,6 +226,21 @@ export function boardInboxRetryAction(
   return null;
 }
 
+/**
+ * A stall episode the operator can nudge (T3O-161): a card step making no progress, or a plain
+ * thread silent for 30 minutes. A stall recovery gave up on is Failed, and Retry's.
+ */
+export function boardInboxNudgeable(item: BoardInboxItem): boolean {
+  return item.type === "stalled" && item.reason === "stalled";
+}
+
+/** The turn Nudge sends when the operator wrote nothing. */
+export const BOARD_INBOX_NUDGE_TEXT =
+  "You seem to have stopped making progress. Continue the task, or say what is blocking you.";
+
+/** One stall episode: a nudge on it, then the same episode still listed, earns the note. */
+export const boardInboxNudgeKey = (item: BoardInboxItem) => `${item.key}|${item.waitingSince}`;
+
 /** A card item's thread lives on the worker its link names, else on the board's own server. */
 export function boardInboxThreadRef(
   item: BoardInboxItem,
@@ -242,4 +258,10 @@ export function boardInboxThreadRef(
     .get(item.cardId as BoardCardId)
     ?.find((entry) => entry.threadId === item.threadId);
   return scopeThreadRef(link?.workerId ?? boardEnvironmentId, item.threadId as ThreadId);
+}
+
+/** `median 12m · 3h total`, or null before any request has closed in the window. */
+export function boardInboxMeasuresLabel(measures: BoardInboxMeasures | null): string | null {
+  if (measures === null || measures.count === 0 || measures.medianWaitMs === null) return null;
+  return `median ${boardInboxAge(0, measures.medianWaitMs)} · ${boardInboxAge(0, measures.totalWaitMs)} total`;
 }
