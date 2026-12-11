@@ -226,9 +226,10 @@ describe("parking from the inbox (T3O-160)", () => {
   });
 
   it("knows a question was asked before the last park", () => {
-    const promoted = (since: string) => ({
+    const promoted = (since: string, createdAt = "2026-11-10T00:00:00.000Z") => ({
       kind: "card-suspension" as const,
       payload: { suspension: { kind: "later" as const, change: "promoted" as const, since } },
+      createdAt,
     });
     const activity = [promoted("2026-11-01T00:00:00.000Z"), promoted("2026-11-05T00:00:00.000Z")];
     expect(boardInboxAskedBeforePark(activity as never, "2026-11-03T00:00:00.000Z")).toBe(
@@ -236,6 +237,21 @@ describe("parking from the inbox (T3O-160)", () => {
     );
     expect(boardInboxAskedBeforePark(activity as never, "2026-11-06T00:00:00.000Z")).toBeNull();
     expect(boardInboxAskedBeforePark([], "2026-11-06T00:00:00.000Z")).toBeNull();
+  });
+
+  it("does not count a park undone from its toast as asked before parking", () => {
+    const undone = {
+      kind: "card-suspension" as const,
+      payload: {
+        suspension: {
+          kind: "later" as const,
+          change: "promoted" as const,
+          since: "2026-11-05T00:00:00.000Z",
+        },
+      },
+      createdAt: "2026-11-05T00:00:05.000Z",
+    };
+    expect(boardInboxAskedBeforePark([undone] as never, "2026-11-03T00:00:00.000Z")).toBeNull();
   });
 
   it("names the parked dependency a card waits on, skipping live and archived ones", () => {

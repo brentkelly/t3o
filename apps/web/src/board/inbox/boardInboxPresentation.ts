@@ -3,6 +3,7 @@
  * without rendering.
  */
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { boardPromoteIsParkUndo } from "@t3tools/contracts";
 import type {
   BoardCardActivityEntry,
   BoardCardId,
@@ -326,7 +327,7 @@ export const BOARD_INBOX_RECHECK_TEXT =
  * says so and offers the re-check. Read from the card's Activity rail, newest last.
  */
 export function boardInboxAskedBeforePark(
-  activity: ReadonlyArray<Pick<BoardCardActivityEntry, "kind" | "payload">>,
+  activity: ReadonlyArray<Pick<BoardCardActivityEntry, "kind" | "payload" | "createdAt">>,
   askedAt: string,
 ): string | null {
   for (let index = activity.length - 1; index >= 0; index -= 1) {
@@ -334,6 +335,7 @@ export function boardInboxAskedBeforePark(
     if (entry.kind !== "card-suspension") continue;
     const change = entry.payload.suspension;
     if (change?.change !== "promoted" || change.since === undefined) continue;
+    if (boardPromoteIsParkUndo(change.since, entry.createdAt)) continue;
     return Date.parse(askedAt) < Date.parse(change.since) ? change.since : null;
   }
   return null;

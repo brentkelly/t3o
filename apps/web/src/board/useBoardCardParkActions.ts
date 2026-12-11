@@ -4,7 +4,12 @@
  */
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
-import type { BoardCardId, BoardParkList, EnvironmentId } from "@t3tools/contracts";
+import {
+  BOARD_PARK_UNDO_MS,
+  type BoardCardId,
+  type BoardParkList,
+  type EnvironmentId,
+} from "@t3tools/contracts";
 
 import { showThreadUndoNotice } from "../hooks/showThreadUndoNotice";
 import { boardEnvironment } from "../state/board";
@@ -12,8 +17,6 @@ import { useAtomCommand } from "../state/use-atom-command";
 import { BOARD_PARK_LIST_LABELS } from "./boardCardPark";
 import { describeBoardCommandFailure } from "./boardCommandFeedback";
 import { boardToast } from "./boardToast";
-
-const PARK_UNDO_MS = 8_000;
 
 export interface BoardParkTarget {
   readonly cardId: BoardCardId;
@@ -64,7 +67,7 @@ export function useBoardCardParkActions(environmentId: EnvironmentId | null) {
         claim: ThreadUndo.begin("inbox-park", card.cardId),
         undo: () => promoteCommand({ environmentId, input: { cardId: card.cardId } }),
         failureTitle: "The park was not undone",
-        inbox: { summary, undone: `${card.key} is back`, expiresMs: PARK_UNDO_MS },
+        inbox: { summary, undone: `${card.key} is back`, expiresMs: BOARD_PARK_UNDO_MS },
       });
     } else {
       boardToast({ title: summary, action: { label: "Undo", run: () => void promote(card) } });

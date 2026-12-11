@@ -28,6 +28,8 @@ import {
 import type { BoardReadModel } from "./projector.ts";
 
 const EPOCH = "1970-01-01T00:00:00.000Z";
+// The harness clock starts at the epoch, so a park begun at it and promoted now is an Undo.
+const HOUR_BEFORE = "1969-12-31T23:00:00.000Z";
 const CARD = BoardCardId.make("card-1");
 const settings = settingsWith({ building: [codexStep], globalMaxConcurrent: 3 });
 const oneBuildCard = {
@@ -84,7 +86,7 @@ const askedThenParked = (h: Harness) =>
     return threadId;
   });
 
-const promoted = (h: Harness, sequence: number) =>
+const promoted = (h: Harness, sequence: number, since = HOUR_BEFORE) =>
   Effect.gen(function* () {
     yield* editBoard(h.model, {
       card: (card) => {
@@ -98,7 +100,7 @@ const promoted = (h: Harness, sequence: number) =>
       payload: {
         cardId: CARD,
         card: yield* currentCard(h),
-        suspensionChange: { kind: "later", change: "promoted", since: EPOCH },
+        suspensionChange: { kind: "later", change: "promoted", since },
       },
     } as unknown as HarnessEvent);
   });
@@ -117,6 +119,18 @@ describe("parking in the supervisor", () => {
         assert.include(texts, boardParkRecheckNudge(0));
         // The step goes back to work, and nothing lifted counts as a person's turn.
         assert.strictEqual(boardCardStepState(yield* h.board, CARD)?.status, "running");
+      }),
+    ),
+  );
+
+  it.effect("a park's Undo leaves the question waiting, with no re-check turn", () =>
+    withGovernor({ ...oneBuildCard, settings }, (h) =>
+      Effect.gen(function* () {
+        const threadId = yield* askedThenParked(h);
+        yield* setShell(h, threadId, idleThreadShell(threadId));
+        yield* promoted(h, 2, EPOCH);
+        assert.deepStrictEqual(yield* turnTexts(h, threadId), []);
+        assert.strictEqual(boardCardStepState(yield* h.board, CARD)?.status, "awaiting-input");
       }),
     ),
   );

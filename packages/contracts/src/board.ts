@@ -3378,6 +3378,19 @@ export const BoardCardSuspensionChange = Schema.Struct({
 });
 export type BoardCardSuspensionChange = typeof BoardCardSuspensionChange.Type;
 
+/** T3o: how long a park stays undoable from its toast (T3O-160). */
+export const BOARD_PARK_UNDO_MS = 8_000;
+
+/**
+ * T3o: whether a promote lifted a park so soon it was that park's Undo (T3O-160): the toast's
+ * window plus slack for a slow round trip. Nothing waited, so nothing needs re-checking.
+ */
+export function boardPromoteIsParkUndo(since: string | undefined, liftedAt: string): boolean {
+  if (since === undefined) return false;
+  const parkedFor = Date.parse(liftedAt) - Date.parse(since);
+  return Number.isFinite(parkedFor) && parkedFor < BOARD_PARK_UNDO_MS * 4;
+}
+
 /** T3o: whether a suspension change ended it (T3O-160); `changed` and `returned` re-park. */
 export function isBoardSuspensionLift(change: BoardCardSuspensionChange["change"]): boolean {
   return change !== "started" && change !== "changed" && change !== "returned";

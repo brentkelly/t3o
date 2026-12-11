@@ -151,6 +151,7 @@ import {
   type BoardMergeFixKind,
   isBoardCardScheduleDue,
   isBoardCardSuspended,
+  boardPromoteIsParkUndo,
   isBoardSuspensionLift,
   boardCardPark,
   boardSuspensionPausesStep,
@@ -13173,7 +13174,9 @@ const make = Effect.gen(function* () {
         Effect.catchCause(() => Effect.succeed(null)),
       );
       if (thread == null || thread.awaitingUserInput) return;
-      const now = Date.parse(yield* nowIso);
+      const nowAt = yield* nowIso;
+      if (parkedAt !== null && boardPromoteIsParkUndo(parkedAt, nowAt)) return;
+      const now = Date.parse(nowAt);
       const since = parkedAt === null ? Number.NaN : Date.parse(parkedAt);
       const days = Number.isFinite(since) ? Math.max(0, Math.floor((now - since) / 86_400_000)) : 0;
       yield* sendTurn({
