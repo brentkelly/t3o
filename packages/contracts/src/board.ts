@@ -4,6 +4,7 @@
  * with `board.`. Events after `board.card-created` carry the full post-change `card`, so the
  * shell delta is a pure function of the event and replay upserts exactly what the decider computed.
  */
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -2397,7 +2398,7 @@ export const BOARD_ELIMINATE_UNDO_MS = 8_000;
 
 /** The earliest an Eliminate started at `at` commits. */
 export function boardEliminateCommitAt(at: string): string {
-  return new Date(Date.parse(at) + BOARD_ELIMINATE_UNDO_MS).toISOString();
+  return DateTime.formatIso(DateTime.makeUnsafe(Date.parse(at) + BOARD_ELIMINATE_UNDO_MS));
 }
 
 /** The one suspension predicate: the schedule skip, the gates and scheduled starts all read it. */
