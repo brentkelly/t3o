@@ -538,9 +538,16 @@ function checksFixShellField(state: Parameters<typeof isBoardChecksFixLive>[0]):
     spread whole or not at all: a step that is not stalled
     omits both, and their ABSENCE on this delta is what clears the card's
     chip. */
-/** T3o: the step's park stamp for a `card-stalled` delta (T3O-158); absence clears it. */
-function parkShellField(state: BoardCardStepState): { readonly parkedAt?: string } {
-  return state.parkedAt === undefined ? {} : { parkedAt: state.parkedAt };
+/** T3o: the step's park stamp (T3O-158) and stall episode start (T3O-161) for a `card-stalled`
+    delta, on any status; absence clears each. */
+function parkShellField(state: BoardCardStepState): {
+  readonly parkedAt?: string;
+  readonly stallSince?: string;
+} {
+  return {
+    ...(state.parkedAt === undefined ? {} : { parkedAt: state.parkedAt }),
+    ...(state.stallSince === undefined ? {} : { stallSince: state.stallSince }),
+  };
 }
 
 function stallShellFields(state: BoardCardStepState) {

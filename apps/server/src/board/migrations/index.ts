@@ -99,6 +99,7 @@ import Migration085 from "./085_BoardEventsTypeIndex.ts";
 import Migration086 from "./086_BoardActivityActorSource.ts";
 import Migration087 from "./087_BoardCardAttachmentSource.ts";
 import Migration088 from "./088_BoardInboxState.ts";
+import Migration089 from "./089_BoardInboxStallFocus.ts";
 
 /** Ledger table for the board migration lineage, independent of upstream. */
 export const BOARD_MIGRATION_TABLE = "t3o_sql_migrations";
@@ -209,6 +210,8 @@ export const BOARD_MIGRATIONS = [
   [86, "BoardActivityActorSource", Migration086],
   [87, "BoardCardAttachmentSource", Migration087],
   [88, "BoardInboxState", Migration088],
+  // T3o: operator inbox C (T3O-161).
+  [89, "BoardInboxStallFocus", Migration089],
 ] as const;
 
 const boardLoader = Migrator.fromRecord(

@@ -15023,6 +15023,39 @@ const make = Effect.gen(function* () {
     ),
   );
 
+  /**
+   * T3o: ends a stall episode on a todo advance or commit after it, never on output alone
+   * (T3O-161). Only running or queued steps can progress; a suspended card or an unreachable
+   * worker is skipped, as the commit probe may cross to that worker.
+   */
+  const sweepStallProgress = Effect.gen(function* () {
+    const board = yield* readBoard;
+    const paused = yield* workerPausedNow;
+    for (const state of board.stepStates ?? []) {
+      const since = state.stallSince;
+      if (since === undefined) continue;
+      if (state.status !== "running" && state.status !== "queued") continue;
+      const card = board.cards.find((candidate) => candidate.id === state.cardId);
+      if (card === undefined || card.archivedAt !== null) continue;
+      if ((card as { readonly suspension?: unknown }).suspension != null) continue;
+      if (paused(slotKeyFor(board, state).workerId)) continue;
+      if (!(yield* progressedSince(state, card, since))) continue;
+      yield* dispatchOptional({
+        type: "board.card.clear-stall",
+        commandId: yield* commandId("clear-stall"),
+        cardId: state.cardId,
+        stepId: state.stepId,
+        createdAt: yield* nowIso,
+      });
+    }
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("board supervisor: stall progress sweep failed", {
+        cause: Cause.pretty(cause),
+      }),
+    ),
+  );
+
   // T3o: the 30s tick, one effect for production and tests (T3O-115).
   const tick = Effect.suspend(() =>
     // These sweeps ride the 30s tick: each is a board read plus an in-memory pass serialised
@@ -15030,6 +15063,8 @@ const make = Effect.gen(function* () {
     // again (dropped turn ends, a restart, a worker whose reconcile did not finish).
     syncWorkerReach.pipe(
       Effect.andThen(sweepTimeouts),
+      // T3o: a stall episode ends on real progress (T3O-161).
+      Effect.andThen(sweepStallProgress),
       Effect.andThen(releaseFinishedThreads),
       Effect.andThen(sweepSchedules),
       Effect.andThen(sweepGates),
@@ -15310,6 +15345,8 @@ const make = Effect.gen(function* () {
     reconcile,
     // Forge-check CI steps poll on the sweep too.
     sweep: sweepTimeouts.pipe(
+      // T3o: and a stall episode's end on real progress (T3O-161).
+      Effect.andThen(sweepStallProgress),
       Effect.andThen(sweepCiForgeSteps),
       Effect.andThen(sweepOrphanedCiPasses),
       // T3o: and worker capacity's phase rule and sync (T3O-86).
